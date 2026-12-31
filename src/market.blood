@@ -304,6 +304,17 @@ pub fn Market.name(m: Market) -> str {
     if m.lang == c.lang { where_ } else { "$where_, in ${language_name(m.lang)}" }
 }
 
+/// The languages that Google Ads knows by the same letters as DataForSEO, and the ones that it calls something else.
+const ADS_LANGUAGES: str = " ar bn bg ca hr cs da nl en et fa fi fr de el hi hu is id it ja ko lv lt ms no pl pt ro ru sr sk sl es sv tl ta te th tr uk ur vi "
+const ADS_NAMES: [(str, str); 4] = [("nb", "no"), ("he", "iw"), ("zh-CN", "zh_CN"), ("zh-TW", "zh_TW")]
+
+/// The same for Google Ads. A language that it doesn't know would spoil the question, and without one it still answers.
+pub fn Market.ads_json(m: Market) -> str {
+    let at = if m.place.len() > 0 { "\"location_name\":${std.json.encode(m.place)}" } else { "\"location_code\":${m.country}" }
+    for (ours, theirs) in ADS_NAMES { if m.lang == ours { return "$at,\"language_code\":\"$theirs\"" } }
+    if ADS_LANGUAGES.contains(" ${m.lang} ") { "$at,\"language_code\":\"${m.lang}\"" } else { at }
+}
+
 /// The part of a question that says where: a whole country, or a place in it.
 pub fn Market.json(m: Market) -> str {
     if m.place.len() > 0 { "\"location_name\":${std.json.encode(m.place)},\"language_code\":${std.json.encode(m.lang)}" } else { m.country_json() }
@@ -312,6 +323,7 @@ pub fn Market.json(m: Market) -> str {
 pub fn Market.country_json(m: Market) -> str { "\"location_code\":${m.country},\"language_code\":${std.json.encode(m.lang)}" }
 
 test "markets" {
+    assert Market { country: 2578, lang: "nb" }.ads_json().ends_with("\"no\"") && Market { country: 2008, lang: "sq" }.ads_json() == "\"location_code\":2008"
     let nl = Market { country: 2528, lang: "nl" }
     assert nl.name() == "Netherlands" && nl.json() == "\"location_code\":2528,\"language_code\":\"nl\"" && country(2826).short == "gb"
     assert Market { country: 2056, lang: "fr", place: "Ghent,Flanders,Belgium" }.name().starts_with("Ghent, Belgium") && countries().len() > 200

@@ -47,17 +47,8 @@ priv fn change_rankings(v: View, id: u64) -> Result<str, str> needs { Vault, Sou
         if words.len() == 0 { return .Err("Type at least one keyword.") }
         let where_ = v.market()
         if where_.place.len() > 0 {
-            let found: Result<Answered, NoAnswer> = try ask(places_question(country(where_.country).short))
-            match found {
-                .Err(e) => return .Err(e.say())
-                .Ok(x) => {
-                    let list = read_places(x.json, where_.place)
-                    let same = [r.0.clone() for r in list if r.0.lower() == where_.place.lower() || r.0.lower().split(",")[0] == where_.place.lower()]
-                    if list.len() == 0 { return .Err("Google doesn't know a place called ${where_.place} in ${country(where_.country).name}.") }
-                    if same.len() != 1 && list.len() > 1 { return .Err("There is more than one place like that. Choose one from the list.") }
-                    where_.place = if same.len() == 1 { same[0].clone() } else { list[0].0.clone() }
-                }
-            }
+            let found: Result<str, NoAnswer> = try exact_place(where_.country, where_.place)
+            match found { .Ok(name) => where_.place = name.clone(), .Err(e) => return .Err(e.say()) }
         }
         let t = filled_in(v, Tracker { site, market: where_ })
         for x in words { t.words.push(Tracked { w: Word { word: plain_word(x) } }) }
@@ -160,7 +151,7 @@ priv fn new_tracker(v: View, bad: Option<str>) -> http.Response needs { Vault, s
         let list = read_places(a.json, m.place)
         if list.len() > 1 { place = choose("place", "City or region", [(r.0.clone(), r.0.replace(",", ", ")) for r in list], m.place) }
     } }
-    v.page("Rankings", "/rankings", "<div class=\"top\"><h1>Rankings</h1></div>${no_answer(bad)}<div class=\"stack\"><p class=\"say\">Choose the keywords that matter, and Blood SEO looks up where you stand in Google, as often as you like. A keyword costs ${dollars(search_price(10, true))} for the first ten results, and ${dollars(0.0006)} for every ten more.</p><form method=\"post\" class=\"make\">${hidden("do", "make")}<label class=\"field\">Keywords, one on every line<textarea name=\"words\" required placeholder=\"wooden stake\nholy water\">${esc(std.text.join(saved, "\n"))}</textarea></label><label class=\"field\">Website<input name=\"site\" value=\"${esc(t.site)}\" required></label><div class=\"field\">Where<div class=\"line\">${choose_where(m, true)}$place</div></div><div class=\"field\">How<div class=\"line\">${choose("devices", "Device", list_options(DEVICES), t.devices)}${choose("depth", "How far down", list_options(DEPTHS), "${t.depth}")}</div></div><div class=\"field\">How often<div class=\"line\">${choose_rhythm(t.rhythm)}</div></div><div class=\"line\">${pay_for("", "Follow and check now", t.price(), sum, "$$")}${and_then("month", t.month(), sum_month, "Then about $$ a month.")}</div></form></div>")
+    v.page("Rankings", "/rankings", "<div class=\"top\"><h1>Rankings</h1></div>${no_answer(bad)}<div class=\"stack\"><p class=\"say\">Choose the keywords that matter, and Blood SEO looks up where you stand in Google, as often as you like. A keyword costs ${dollars(search_price(10, true))} for the first ten results, and ${dollars(0.0006)} for every ten more.</p><form method=\"post\" class=\"make\">${hidden("do", "make")}<label class=\"field\">Keywords, one on every line<textarea name=\"words\" required placeholder=\"wooden stake\nholy water\">${esc(std.text.join(saved, "\n"))}</textarea></label><label class=\"field\">Website<input name=\"site\" value=\"${esc(t.site)}\" required></label><div class=\"field\">Where<div class=\"line\">${choose_where(m)}$place</div></div><div class=\"field\">How<div class=\"line\">${choose("devices", "Device", list_options(DEVICES), t.devices)}${choose("depth", "How far down", list_options(DEPTHS), "${t.depth}")}</div></div><div class=\"field\">How often<div class=\"line\">${choose_rhythm(t.rhythm)}</div></div><div class=\"line\">${pay_for("", "Follow and check now", t.price(), sum, "$$")}${and_then("month", t.month(), sum_month, "Then about $$ a month.")}</div></form></div>")
 }
 
 priv fn one_tracker(v: View, t: Tracker, all: Vec<Tracker>, bad: Option<str>) -> http.Response needs { Vault, std.sys.Clock } {

@@ -26,6 +26,7 @@ pub fn area_of(typed: str, scope: str) -> Area {
     let (host, tail): (str, str) = (whole[0..at].lower(), whole[at..].clone())
     let path = tail.split("?")[0].clone()
     while path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    if scope == "page" { return area_of(typed, "exact_url") }
     let s = if is_one_of(SCOPES, scope) && !(scope == "subfolder" && path.len() == 0) { scope.clone() } else if path.len() > 0 { "subfolder" } else { "subdomains" }
     let a = Area { site: bare_site(t), scope: s.clone() }
     if s == "subfolder" { a.path = path.clone() }
@@ -43,9 +44,9 @@ pub fn Area.name(a: Area) -> str { "${a.site}${a.path}" }
 pub fn Area.is_part(a: Area) -> bool { a.path.len() > 0 }
 
 /// What DataForSEO reads as itself, and not as a sign for anything.
-priv fn plainly(s: str) -> str { s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") }
+pub fn plainly(s: str) -> str { s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") }
 
-priv fn is_like(field: str, pattern: str) -> str { "[\"$field\",\"like\",${std.json.encode(pattern)}]" }
+pub fn is_like(field: str, pattern: str) -> str { "[\"$field\",\"like\",${std.json.encode(pattern)}]" }
 
 /// Conditions for a field with a whole address in it, on the website with and without www.
 priv fn Area.address_is(a: Area, field: str, ends: Vec<str>) -> str {

@@ -279,10 +279,20 @@ pub fn fetch_posts(key: str, place: str, n: u64, salt: str, wait: i64, stop: std
 }
 
 /// Businesses of a kind around a point, from the lists of DataForSEO.
+/// The exact name that Google has for a city or region, from what somebody typed.
+pub fn exact_place(code: u64, typed: str) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let list = read_places(ask(places_question(country(code).short))?.json, typed)
+    if list.len() == 0 { fail NoAnswer.Refused { why: "Google doesn't know a place called $typed in ${country(code).name}." } }
+    let same = [r.0.clone() for r in list if r.0.lower() == typed.lower() || r.0.lower().split(",")[0] == typed.lower()]
+    if same.len() == 1 { return same[0].clone() }
+    if list.len() == 1 { return list[0].0.clone() }
+    fail NoAnswer.Refused { why: "There is more than one place like that. Choose one of these: ${std.text.join([list[i].0.clone() for i in 0..std.num.min(list.len(), 6)], "; ")}." }
+}
+
 pub fn listings_question(what: str, category: str, lat: f64, lng: f64, km: u64, rows: u64, extra: str) -> Question {
     let c = if category.len() > 0 { "\"categories\":[${std.json.encode(category)}]," } else { "" }
     let t = if what.len() > 0 { "\"title\":${std.json.encode(what)}," } else { "" }
-    Question { path: "dataforseo/business_data/business_listings/search/live", rows, why: "Businesses nearby", body: "[{$c$t\"location_coordinate\":\"${digits(lat, 6)},${digits(lng, 6)},$km\",\"limit\":$rows,\"order_by\":[\"rating.votes_count,desc\"]$extra}]" }
+    Question { path: "dataforseo/business_data/business_listings/search/live", rows, why: "Businesses nearby", body: "[{$c$t\"location_coordinate\":\"${digits(lat, 6)},${digits(lng, 6)},$km\",\"limit\":$rows$extra}]" }
 }
 
 pub fn read_listings(j: Json) -> Found<Shopfront> { Found<Shopfront> { total: j.count(0, "$RESULT.total_count"), rows: [shopfront_at(j, i) for i in j.items(0, "$RESULT.items")] } }

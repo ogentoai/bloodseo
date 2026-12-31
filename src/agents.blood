@@ -39,6 +39,7 @@ pub fn Call.market(c: Call, at: str) -> Market {
     let dot = if at.len() > 0 { "$at." } else { "" }
     let m = c.p.market.clone()
     let code = c.a.count(0, "${dot}locationCode")
+    if code == 0 && at.len() == 0 && c.a.text(0, "market.country").len() > 0 { code = 2840 }
     if code > 0 {
         m = Market { country: code, lang: if code == m.country { m.lang } else { country(code).lang } }
     }

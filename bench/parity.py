@@ -89,6 +89,19 @@ try:
         ok('get_serp_results', '1 | ', 'AI overview', queries=['holy water', {'keyword': 'how to kill a vampire', 'device': 'mobile'}], depth=20); ok('search_serp_locations', 'Whitby', query='whitby', countryCode='gb')
         ok('get_domain_overview', 'organicTraffic', domain='vanhelsing.example'); ok('get_domain_keyword_suggestions', 'keyword', domain='stakesandmore.example')
         r = ok('get_ranked_keywords', 'position', target='vanhelsing.example', maxRank=3, sortBy='search_volume', limit=20); want('only the first three', all(int(l.split(' | ')[0]) <= 3 for l in r.split('\n')[2:] if ' | ' in l), r)
+        # A folder is a part of a website, and its page is a part of that
+        count = lambda text: int(re.search(r'is found for ([\d,]+) keywords', text)[1].replace(',', ''))
+        whole, folder_, page_ = (count(ok('get_ranked_keywords', 'scope: ' + s, target='https://www.vanhelsing.example' + u, **x)) for u, s, x in (('/', 'subdomains', {}), ('/stakes/', 'subfolder', {}), ('/stakes', 'exact_url', {'scope': 'exact_url'})))
+        want('a folder is less than all of it', 0 < page_ <= folder_ < whole, (whole, folder_, page_)); no('get_ranked_keywords', 'needs a path', target='vanhelsing.example', scope='subfolder')
+        r = ok('get_ranked_keywords', 'organic', target='vanhelsing.example', limit=30); by = [int(l.split(' | ')[3]) for l in r.split('\n')[2:] if l.count(' | ') > 7]; want('the most searched first', by == sorted(by, reverse=True) and len(by) == 30, by)
+        ok('get_domain_overview', 'of all of vanhelsing.example', 'scope: subfolder', domain='vanhelsing.example/stakes'); ok('get_domain_keyword_suggestions', 'scope: subfolder', domain='vanhelsing.example/stakes')
+        ok('get_backlinks_overview', 'counts only', target='vanhelsing.example/stakes'); r = ok('get_backlinks_profile', 'scope: subfolder', target='vanhelsing.example/stakes', mode='as_is', pageSize=200, filters={'hideLost': True}); want('links to that folder only', all('/stakes' in l.split(' | ')[4] for l in r.split('\n')[2:] if l.count(' | ') > 9), r)
+        no('get_backlinks_profile', 'eight filters', target='vanhelsing.example/stakes', filters={'include': 'a, b, c'}); no('get_backlinks_profile', 'hideLost', target='vanhelsing.example', status='lost', filters={'hideLost': True})
+        few, more = (int(re.search(r'([\d,]+) backlinks fit', ok('get_backlinks_profile', 'fit', target='vanhelsing.example', mode='as_is', hideSpam=x))[1].replace(',', '')) for x in (True, False)); want('spam is left out', 0 < few < more, (few, more))
+        # What Google Ads knows about a small country, and what a list says that was longer than allowed
+        ok('get_keyword_metrics', 'from Google Ads', 'holy water', keywords=['holy water', 'is holy water safe?'], locationCode=2352); ok('research_keywords', 'Iceland', 'holy water', seeds=[{'seed': 'holy water', 'locationCode': 2352}]); no('get_domain_overview', "doesn't follow Iceland", domain='garlicworld.example', locationCode=2352)
+        r = ok('save_keywords', '1 keyword is new', '1 were saved already', '2 were left out', keywords=['Moon  dust', 'holy water', 'moon dust', 'x' * 201], metrics=[{'keyword': 'moon dust', 'searchVolume': 30, 'monthlySearches': [{'year': 2026, 'month': m, 'searchVolume': m} for m in range(12, 0, -1)]}])
+        w = [x['w'] for x in json.load(open(f'{folder}/p{P}/words.json')) if x['w']['word'] == 'moon dust'][0]; want('its months are in order', w['months'] == list(range(1, 13)), w)
         ok('find_serp_competitors', 'visibility', keywords=['holy water', 'wooden stake']); ok('get_backlinks_overview', 'referringDomains', target='vanhelsing.example'); ok('get_backlinks_profile', 'urlFrom', target='vanhelsing.example', filters={'linkType': 'dofollow'})
 
     if part == 'watch':
@@ -104,6 +117,12 @@ try:
         k = re.search(r'(\d+) \| holy water', r)[1]; ok('pin_rank_tracking_keywords', 'Pinned 1', trackerId=t, keywordIds=[k], pinned=True); ok('get_rank_history', 'holy water', trackerId=t, device='mobile')
         no('set_rank_tracker_schedule', 'a month', trackerId=t, scheduleInterval='weekly'); ok('set_rank_tracker_schedule', 'Every Monday', trackerId=t, scheduleInterval='weekly', scheduleTime={'weekday': 1, 'hour': 7, 'minute': 0}, maxEstimatedScheduledCheckCredits=m)
         ok('remove_rank_tracking_keywords', 'Stopped following 1', trackerId=t, keywordIds=[k]); ok('archive_rank_tracker', 'Archived', trackerId=t)
+        # Schedules on the clock of the person, and a price for every change
+        t = re.search(r'tracker (\d+)', ok('create_rank_tracker', 'Whitby', locationName='whitby', locationCode=2826, scheduleInterval='monthly', scheduleTime={'hour': 9, 'minute': 30, 'timeZone': 'Asia/Kolkata'}))[1]; mine = lambda: [x for x in json.load(open(f'{folder}/p{P}/trackers.json')) if str(x['id']) == t][0]
+        want('monthly is the last day, in UTC', (lambda x: (x['hour'], x['minute'], x['utc'], x['monthday']))(mine()['rhythm']) == (4, 0, True, 31) and mine()['market']['place'] == 'Whitby,England,United Kingdom', mine()); no('create_rank_tracker', 'know a place', locationName='Zzyzx'); no('create_rank_tracker', 'time zone', scheduleInterval='daily', scheduleTime={'hour': 9, 'minute': 0, 'timeZone': 'Mars/Phobos'}); no('create_rank_tracker', 'has a time', scheduleTime={'hour': 9, 'minute': 0})
+        no('add_rank_tracking_keywords', 'a month', trackerId=t, keywords=['silver']); r = ok('add_rank_tracking_keywords', 'Added 1 keyword', 'This cost $0.10', '1 were left out', trackerId=t, keywords=['silver', 'Silver '], maxEstimatedScheduledCheckCredits=100); r = ok('add_rank_tracking_keywords', 'Added 0', '1 were there already', trackerId=t, keywords=['silver'], maxEstimatedScheduledCheckCredits=100)
+        cost = lambda **x: float(re.search(r'estimatedCostUsd: ([\d.]+)', ok('estimate_rank_tracker_cost', 'schedule: monthly', trackerId=t, **x))[1]); want('an operator costs more', cost(additionalKeywords=['site:a.example silver']) > cost(additionalKeywords=['silver spoon']) == cost(additionalKeywordCount=1))
+        was = mine()['rhythm']; ok('set_rank_tracker_schedule', 'Every month', trackerId=t, scheduleInterval='monthly', maxEstimatedScheduledCheckCredits=100); want('the same schedule keeps its time', mine()['rhythm'] == was); ok('archive_rank_tracker', trackerId=t)
         # The audit of a real little website, with mistakes on purpose
         a = re.search(r'Audit (\d+)', ok('run_site_audit', 'started', url=home + '/shop', scope='domain', maxPages=100))[1]
         for _ in range(80):
@@ -112,7 +131,7 @@ try:
             time.sleep(.5)
         ok('get_audit_status', 'status: completed', auditId=a); issues = ok('get_audit_issues', 'how_to_fix', auditId=a)
         for kind in ('server-error', 'broken-internal-link', 'missing-title', 'broken-page', 'duplicate-title', 'duplicate-content', 'missing-meta-description', 'multiple-h1', 'redirect-chain', 'thin-content', 'images-missing-alt', 'orphan-page', 'title-too-long', 'title-too-short', 'meta-description-too-short', 'heading-order-skip', 'slow-response', 'noindex-page', 'deep-page'): want(f'the audit finds {kind}', f'({kind},' in issues)
-        ok('get_audit_pages', 'statusCode', auditId=a, sort='wordCount', order='desc'); ok('list_site_audits', a); no('get_audit_lighthouse', auditId=a) if False else ok('get_audit_lighthouse', 'no Lighthouse', auditId=a); ok('delete_site_audit', 'Deleted', auditId=a)
+        ok('get_audit_pages', 'statusCode', auditId=a, sort='wordCount', order='desc'); ok('list_site_audits', a); no('get_audit_lighthouse', auditId=a) if False else ok('get_audit_lighthouse', 'no Lighthouse', auditId=a); r = [l.split(' | ')[0] for l in ok('get_audit_pages', 'url', auditId=a).split('\n')[2:]]; want('pages in the order of their address', r == sorted(r), r); no('run_site_audit', 'start address', url=home + '/shop', excludePaths=['/shop']); ok('delete_site_audit', 'Deleted', auditId=a)
 
     if part == 'ai':
         # AI
@@ -129,10 +148,14 @@ try:
         ok('get_ai_visibility_answer', 'engine:', observationId=o); ok('get_ai_visibility_sources', 'ownership', runId=run, groupBy='domain'); ok('get_ai_visibility_trend', 'mentionRate', days=28)
         link = re.search(r'http\S+', ok('export_ai_visibility_data', 'ready', format='csv'))[0]; ok('set_ai_visibility_schedule', 'Every day', enabled=True, scheduleInterval='daily'); ok('set_ai_visibility_schedule', 'Paused', enabled=False)
         want('the file of an export', b'observationId' in jar.open(link).read())
+        cost = lambda **x: float(re.search(r'costUsd: ([\d.]+)', ok('estimate_ai_visibility_cost', 'costUsd', **x))[1]); q = json.load(open(f'{folder}/p{P}/ai.json'))['prompts']
+        want('a paused question costs nothing', cost(patch={'prompts': [{'id': str(q[0]['id']), 'paused': True}]}) < cost() < cost(patch={'prompts': [{'text': 'One more?'}]}) and cost(patch={'prompts': [{'text': 'One more?', 'paused': True}]}) == cost()); no('save_ai_visibility_tracker', '500 characters', prompts=[{'text': 'x' * 501}])
+        one, all_ = (int(re.search(r'cited in (\d+) answers', ok('get_ai_visibility_sources', 'cited in', runId=run, includeHistory=x))[1]) for x in (False, True)); want('sources of every check', 0 < one < all_, (one, all_))
+        r = ok('export_ai_visibility_data', '7 answers', 'nextCursor: 12', format='json', includeHistory=True, cursor='5', limit=7); want('a part of the file', len(json.load(jar.open(re.search(r'http\S+', r)[0]))) == 7)
         # Google Maps
         ok('get_business_profile', 'rating: 4.8', businessName='Van Helsing Supplies', near=near); ok('get_business_reviews', 'Mina H.', businessName='Van Helsing Supplies'); ok('get_business_updates', 'hawthorn', businessName='Van Helsing Supplies'); ok('get_google_business_questions', 'castles', businessName='Van Helsing Supplies', near=near)
         ok('search_local_businesses', 'Hardware', near=near, categories=['hardware_store']); ok('get_local_serp_results', 'Van Helsing', keyword='vampire hunting shop', near={**near, 'zoom': 14}); ok('list_business_categories', 'hardware_store', query='hardware')
-        ok('get_local_rank_grid', 'inTop3', keyword='holy water', target={'name': 'Van Helsing Supplies'}, center=near, gridSize=3, spacingKm=1); ok('get_local_rank_tracker', 'vampire hunting shop')
+        ok('get_local_rank_grid', 'inTop3', keyword='holy water', target={'name': 'Van Helsing Supplies'}, center=near, gridSize=3, spacingKm=1); ok('get_local_rank_tracker', 'vampire hunting shop'); ok('get_local_rank_tracker', 'use offset 1', trackerId=str(P), limit=1); no('get_local_rank_tracker', 'no local tracker', trackerId='99')
 
     if part == 'rest':
         # Google's own numbers
@@ -143,6 +166,9 @@ try:
         for tool in ('get_analytics_organic_overview', 'get_google_analytics_organic_overview', 'get_analytics_organic_landing_pages', 'get_google_analytics_organic_landing_pages', 'get_analytics_traffic_acquisition', 'get_google_analytics_traffic_acquisition', 'get_analytics_conversions', 'get_google_analytics_key_events', 'get_google_analytics_page_performance', 'get_google_analytics_ecommerce_performance', 'get_google_analytics_site_search', 'get_google_analytics_audience_breakdown', 'get_google_analytics_measurement_health', 'get_search_opportunities'): ok(tool, ' | ')
         ok('get_analytics_traffic_acquisition', 'sessions before', comparePreviousPeriod=True)
         # The web
+        r = ok('map_website', '/shop/', domain=home + '/shop', search='holy water, about, for'); want('only addresses about it', '/shop/garlic' not in r and re.search(r'/shop/(holy-water|about)', r), r)
+        ok('search_web', 'url', query='vampire hunters', freshness='last_week', country='gb'); no('search_web', 'no country', query='x', country='zz'); r = ok('search_news', 'nextCursor: 3', query='vampires', limit=3); r2 = ok('search_news', 'title', query='vampires', limit=3, cursor='3'); want('the next articles', not set(r.split('\n')[1:4]) & set(r2.split('\n')[1:4]), r2)
+        r = ok('search_people', 'Mina', 'companyDomain', query='vampire hunters'); w = re.search(r'\| ([\w.-]+\.example) \|', r); want('one company less', w and w[1] not in ok('search_people', query='vampire hunters', excludedCompanyDomains=[w[1]]) if w else False, r)
         ok('scrape_page', 'Wooden stakes', 'wordCount', url=home + '/shop/stakes', query='hawthorn'); ok('map_website', '/shop/', domain=home + '/shop'); ok('crawl_website', 'pages read', url=home + '/shop', maxPages=5)
         ok('search_web', 'url', query='vampire hunters'); ok('research_web', 'sources', task='Who sells the best stakes?'); ok('search_news', 'title', query='vampires'); ok('search_google_jobs', 'employer', keyword='night watch')
         ok('get_brand_profile', 'vanhelsing', domain='vanhelsing.example'); ok('get_website_styleguide', 'color', domain='vanhelsing.example'); ok('search_companies', 'Whitby', query='shops in Whitby'); ok('search_people', 'Mina', query='vampire hunters'); ok('enrich_person', 'Mina', firstName='Mina', lastName='H.', companyDomain='vanhelsing.example')
@@ -187,6 +213,22 @@ try:
         r = jar.open(f'{home}/{P}/saved?tag=tree').read().decode(); want('a country with less data', 'Ask the numbers of 1<' in r and stood(r, 'oknumbers') == .09)
         send('/saved?tag=wood', do='numbers'); saved = {x['w']['word']: x['w'] for x in json.load(open(f'{folder}/p{P}/words.json'))}
         want('only those were asked', all(saved[x].get('volume') is not None for x in ('amber', 'birch')) and saved['cedar'].get('volume') is None, saved.get('cedar'))
+        # A folder, one page, and links to them
+        read = lambda path: jar.open(f'{home}/{P}{path}').read().decode()
+        r = read('/sites?q=vanhelsing.example/stakes'); r = send('/sites?q=vanhelsing.example/stakes', again=0) if 'Look it up' in r else r; want('the page of a folder', 'keywords it is found for' in r and 'With everything in it' in r and 'See the past year' not in r, r[:200]); want('the pages in it', '/stakes' in send('/sites?q=vanhelsing.example/stakes&tab=pages', again=0))
+        r = send('/links?q=vanhelsing.example/stakes', again=0); want('links to a folder', 'websites link to it' in r and '<span>of 100 for its weight' not in r and '>Words<' not in r); r = send('/links?q=vanhelsing.example/stakes&scope=exact_url', again=0); want('links to one page', '<span>of 100 for its weight' in r and 'in the past year' not in r and '>Linked pages<' not in r)
+        # An audit that comes back by itself
+        send('/audit', url=home + '/shop', most=50, speed=0); a = json.load(open(f'{folder}/p{P}/audits.json'))[-1]['id']
+        for _ in range(60):
+            if 'of 100 for its health' in read(f'/audit?id={a}'): break
+            time.sleep(.3)
+        r = send(f'/audit?id={a}', do='repeat', id=a, every='weekly', hour=7, weekday=1); file = f'{folder}/p{P}/auditplan.json'; plan_ = json.load(open(file)); want('an audit every week', 'Every Monday at 07:00' in r and plan_['audit']['most'] == 50 and plan_['rhythm']['next'] > time.time() * 1000, r[:200])
+        plan_['rhythm']['next'] = 1; json.dump(plan_, open(file, 'w')); n = len(json.load(open(f'{folder}/p{P}/audits.json')))
+        for _ in range(40):
+            if len(json.load(open(f'{folder}/p{P}/audits.json'))) > n: break
+            time.sleep(.3)
+        want('it starts by itself, once', len(json.load(open(f'{folder}/p{P}/audits.json'))) == n + 1 and json.load(open(file))['rhythm']['next'] > time.time() * 1000)
+        want('the costs of a month', 'Costs' in jar.open(home + '/costs?month=2026-01').read().decode()); want('ideas for a small country', 'holy water' in send('/keywords', q='holy water', country=2352, lang='is')); r = send('/keywords', ok=.06, q='garlic', country=2352, lang='is'); want('they cost more', 'That costs $0.090' in r)
         want('a kind of report', 'Every month, one page.' in send('/reports', do='keep', name='Month', text='Every month, one page.')); want('it is gone again', 'Every month, one page.' not in send('/reports', do='forget', id=json.load(open(f'{folder}/p{P}/templates.json'))[-1]['id']))
         want('telling Bing about a page', 'Put a file at' in send('/console?tab=check&url=/stakes', do='tell', url='https://vanhelsing.example/stakes'))
         want('a project that is put away and brought back', '<main>' in send('/project', do='archive') and 'How far down you are' in send('/project', do='archive'))

@@ -50,10 +50,11 @@ priv fn credits(usd: f64) -> str { show_num(std.f64.max((usd * 1000.0 * 10.0).ce
 
 priv fn Call.tracker(c: Call) -> Tracker needs { Vault } fails { NoAnswer } { tracker(c.p, c.id("trackerId")) ?? fail no("There is no rank tracker with that ID. get_rank_tracker without an ID lists them.") }
 
-pub fn tool_make_tracker(c: Call) -> str needs { Vault, std.sys.Clock } fails { NoAnswer } {
+pub fn tool_make_tracker(c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
     let site = bare_site(if c.text("domain").len() > 0 { c.text("domain") } else { c.p.site.clone() })
     if site.len() == 0 { fail no("Give a domain, or set the one of the project first.") }
     let t = Tracker { site, market: c.market(""), devices: if c.text("devices").len() > 0 { c.text("devices") } else { "mobile" }, depth: std.num.clamp(c.count("serpDepth", 30), 10, 100), rhythm: c.rhythm("manual", Rhythm {})? }
+    if t.market.place.len() > 0 { t.market.place = exact_place(t.market.country, t.market.place)? }
     let id: Option<u64> = try make_tracker(c.p, t.clone(), c.now)
     "Made rank tracker ${kept(id)?} for ${t.site} in ${t.market.name()} (${t.devices}, first ${t.depth}, ${t.rhythm.name()}). It has no keywords yet: add them with add_rank_tracking_keywords. Nothing was spent."
 }
@@ -239,11 +240,14 @@ pub fn tool_run_audit(c: Call) -> str needs { Vault, Browser } fails { NoAnswer 
     let path = path_of(full).split("?")[0].clone()
     let scope = c.text("scope")
     let folder = if (scope == "subfolder" || scope.len() == 0) && path.len() > 1 { path } else { "" }
+    let skip: Vec<str> = [x.trim().clone() for x in c.a.texts(0, "excludePaths") if x.trim().len() > 0]
+    if skip.len() > 20 { fail no("At most 20 paths can be left out.") }
+    if !(Robots { rules: [RobotRule { allow: false, path: s.clone() } for s in skip] }).allows(full) { fail no("One of excludePaths fits the start address itself, so nothing would be read.") }
     let render = c.yes("renderJavaScript", false)
     if render && !Browser.is_here() { fail no("Rendering JavaScript needs Chrome or Chromium on the computer that Blood SEO runs on, and there is none. Run the audit without renderJavaScript, or ask the person to install one.") }
     let speed: u64 = if c.yes("runLighthouse", false) { 10 } else { 0 }
     let price = speed.to_f64() * SPEED_PRICE
-    let id: Option<u64> = try start_audit_with(c.p, Audit { url: url.clone(), most: std.num.clamp(c.count("maxPages", 50), 1, 10_000), speed, folder: folder.clone(), skip: c.a.texts(0, "excludePaths"), render }, c.now)
+    let id: Option<u64> = try start_audit_with(c.p, Audit { url: url.clone(), most: std.num.clamp(c.count("maxPages", 50), 1, 10_000), speed, folder: folder.clone(), skip, render }, c.now)
     "Audit ${kept(id)?} started${if folder.len() > 0 { ", for pages under $folder" } else { "" }}.${if speed > 0 { " Lighthouse for up to 10 pages costs up to ${dollars(price)}." } else { " Reading the pages is free." }} get_audit_status shows how far it is."
 }
 
@@ -279,7 +283,7 @@ pub fn tool_audit_issues(c: Call) -> str needs { Vault } fails { NoAnswer } {
     if a.state != "done" && a.state != "stopped" { return "The audit isn't finished: ${a.state}." }
     let f = findings(c.p, a.id)
     let (want, kind) = (c.text("severity"), c.text("issueType"))
-    let size = std.num.clamp(c.count("limit", 100), 1, 1000)
+    let size = std.num.clamp(c.count("limit", 200), 1, 1000)
     let from = (std.num.max(c.count("page", 1), 1) - 1) * size
     let hits = [i.clone() for i in f.issues if (want.len() == 0 || weight_word(rule_of(i.kind).weight) == want) && (kind.len() == 0 || i.kind == kind)]
     hits.sort_by({ x, y => rule_of(x.kind).weight.cmp(rule_of(y.kind).weight).then(x.kind.cmp(y.kind)) })
@@ -307,12 +311,15 @@ pub fn tool_audit_pages(c: Call) -> str needs { Vault } fails { NoAnswer } {
     let rows = [p.clone() for p in f.pages if (class.len() == 0 || p.how == class) && (c.count("statusCode", 0) == 0 || p.status == c.count("statusCode", 0)) && (has.len() == 0 || p.url.lower().contains(has)) && p.words >= c.count("minWords", 0) && p.words <= c.count("maxWords", 1_000_000_000) && p.ms >= c.count("minResponseMs", 0) && p.ms <= c.count("maxResponseMs", 1_000_000_000) && (!alt || p.blind > 0)]
     let by = c.text("sort")
     let down = c.text("order") == "desc"
-    if by.len() > 0 {
-        rows.sort_by({ x, y =>
-            let o = match by { "statusCode" => x.status.cmp(y.status), "title" => (x.title.clone() ?? "").cmp(y.title.clone() ?? ""), "h1Count" => x.h1.len().cmp(y.h1.len()), "wordCount" => x.words.cmp(y.words), "images" => x.images.cmp(y.images), "responseTimeMs" => x.ms.cmp(y.ms), _ => x.url.cmp(y.url) }
-            if down { o.reverse() } else { o }
-        })
-    }
+    rows.sort_by({ x, y =>
+        if by == "title" {
+            // A page without a title comes last, whichever way it goes.
+            let (a, b) = (x.title.clone() ?? "", y.title.clone() ?? "")
+            if a.len() == 0 || b.len() == 0 { return if a.len() == b.len() { .Equal } else if a.len() == 0 { .Greater } else { .Less } }
+        }
+        let o = match by { "statusCode" => x.status.cmp(y.status), "title" => (x.title.clone() ?? "").cmp(y.title.clone() ?? ""), "h1Count" => x.h1.len().cmp(y.h1.len()), "wordCount" => x.words.cmp(y.words), "images" => x.blind.cmp(y.blind), "responseTimeMs" => x.ms.cmp(y.ms), _ => x.url.cmp(y.url) }
+        if down { o.reverse() } else { o }
+    })
     let size = std.num.clamp(c.count("limit", 100), 1, 1000)
     let from = (std.num.max(c.count("page", 1), 1) - 1) * size
     let list: Vec<Vec<str>> = []
@@ -328,6 +335,7 @@ pub fn tool_audit_speed(c: Call) -> str needs { Vault } fails { NoAnswer } {
     let f = findings(c.p, a.id)
     if f.speeds.len() == 0 { return "This audit has no Lighthouse results. Run one with runLighthouse: true." }
     let (url, device) = (c.text("url"), c.text("device"))
+    if url.len() > 0 && device.len() == 0 { device = "mobile" }
     let rows: Vec<Vec<str>> = []
     let help = ""
     for s in f.speeds {
@@ -384,6 +392,8 @@ pub fn tool_save_ai(c: Call) -> str needs { Vault, std.sys.Clock } fails { NoAns
     let a = c.a.clone()
     let first: Option<u64> = try next_id()
     let base = kept(first)? * 1000
+    // DataForSEO takes no more than this, and half a question is another question.
+    for i in a.items(0, "prompts") { if letters(tidy(a.text(i, "text"))) > 500 { fail no("A question can have 500 characters at most. This one is longer: ${clip(a.text(i, "text"), 80)}. Nothing was saved.") } }
     let gone = a.texts(0, "archivePromptIds")
     let now = c.now
     let m = c.market("")
@@ -401,7 +411,7 @@ pub fn tool_save_ai(c: Call) -> str needs { Vault, std.sys.Clock } fails { NoAns
         x.prompts.retain({ y => !gone.contains("${y.id}") })
         let n: u64 = 0
         for i in a.items(0, "prompts") {
-            let text = clip(tidy(a.text(i, "text")), 500)
+            let text = tidy(a.text(i, "text"))
             let id: u64 = std.num.parse_u64(a.text(i, "id")) ?? 0
             let at: Option<u64> = .None
             for k in 0..x.prompts.len() { if (id > 0 && x.prompts[k].id == id) || x.prompts[k].text.lower() == text.lower() { at = .Some(k) } }
@@ -416,7 +426,7 @@ pub fn tool_save_ai(c: Call) -> str needs { Vault, std.sys.Clock } fails { NoAns
                 if a.kind(i, "paused") != .Nothing { x.prompts[k].paused = a.yes(i, "paused") }
                 if a.kind(i, "excludeFromMetrics") != .Nothing { x.prompts[k].quiet = a.yes(i, "excludeFromMetrics") }
             } else if text.len() > 2 && x.prompts.len() < 1000 {
-                x.prompts.push(Prompt { id: base + n, text, topic: clip(tidy(a.text(i, "topic")), 60), paused: a.yes(i, "paused"), quiet: a.yes(i, "excludeFromMetrics"), at: now })
+                x.prompts.push(Prompt { id: base + n, text, topic: if tidy(a.text(i, "topic")).len() > 0 { clip(tidy(a.text(i, "topic")), 60) } else { "General" }, paused: a.yes(i, "paused"), quiet: a.yes(i, "excludeFromMetrics"), at: now })
                 n += 1
             }
         }

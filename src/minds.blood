@@ -229,7 +229,7 @@ pub fn add_prompts(p: Project, list: Vec<str>, topic: str, now: i64) -> u64 need
         for x in list {
             let text = clip(tidy(x), 500)
             if text.len() < 3 || a.prompts.any({ y => y.text.lower() == text.lower() }) || a.prompts.len() >= 1000 { continue }
-            a.prompts.push(Prompt { id: first * 1000 + n, text, topic: clip(tidy(topic), 60), at: now })
+            a.prompts.push(Prompt { id: first * 1000 + n, text, topic: if tidy(topic).len() > 0 { clip(tidy(topic), 60) } else { "General" }, at: now })
             n += 1
         }
     })?

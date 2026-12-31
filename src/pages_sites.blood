@@ -96,7 +96,7 @@ pub fn sites_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock
 
 /// The page without a website: the ones that you follow.
 priv fn start_sites(v: View, m: Market) -> http.Response needs { Vault } {
-    let out = "<div class=\"top\"><h1>Competitors</h1></div><form class=\"line ask\"><input class=\"grow\" name=\"q\" placeholder=\"example.com\" aria-label=\"A website\" required>${choose_market(m)}<button>Look</button></form><div class=\"stack\">"
+    let out = "<div class=\"top\"><h1>Competitors</h1></div><form class=\"line ask\"><input class=\"grow\" name=\"q\" placeholder=\"example.com\" aria-label=\"A website\" required>${choose_where(m)}<button>Look</button></form><div class=\"stack\">"
     let list: Vec<str> = [v.p.site.clone()]
     for r in v.p.rivals { list.push(r.site.clone()) }
     out.push("<div class=\"scroll\"><table class=\"table\"><thead><tr><th>Website</th><th class=\"n\">Visits a month</th><th class=\"n\">Keywords</th><th class=\"n wide\">First ten</th><th class=\"wide\">Note</th></tr></thead><tbody>")

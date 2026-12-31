@@ -3,6 +3,7 @@ namespace bloodseo
 
 /// What was asked before for some words, if it was.
 priv fn known_ideas(q: str, m: Market) -> Option<(Vec<Idea>, i64)> needs { Vault } {
+    if !country(m.country).full { return if known(small_ideas_question(q, m)) is .Some(a) { .Some((read_small_ideas(a.json, q, IDEAS), a.at)) } else { .None } }
     let (a, b) = idea_questions(q, m, IDEAS, IdeaWish {})
     let .Some(x) = known(a) else { return .None }
     let y = known(b) ?? Answered {}
@@ -13,6 +14,13 @@ const IDEAS: u64 = 150
 
 /// Asks both questions at the same time.
 pub fn ask_ideas(q: str, m: Market, rows: u64, again: bool, o: IdeaWish) -> (Vec<Idea>, f64) needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
+    if !country(m.country).full {
+        if !can_ask(plain_word(q), true) { fail NoAnswer.Refused { why: "About ${country(m.country).name} the ideas come from Google Ads, and that takes no signs such as ? or * in a keyword, and at most ten words." } }
+        let x = small_ideas_question(q, m)
+        x.again = again
+        let r = ask(x)?
+        return (read_small_ideas(r.json, q, rows), if r.kept { 0.0 } else { r.cost })
+    }
     let (a, b) = idea_questions(q, m, rows, o)
     a.again = again
     b.again = again
@@ -27,7 +35,8 @@ pub fn ask_ideas(q: str, m: Market, rows: u64, again: bool, o: IdeaWish) -> (Vec
     (read_ideas(first.json, second.json), cost)
 }
 
-pub fn ideas_price(rows: u64) -> f64 {
+pub fn ideas_price(rows: u64, m: Market) -> f64 {
+    if !country(m.country).full { return small_ideas_question("x", m).cost() }
     let (a, b) = idea_questions("x", Market {}, rows, IdeaWish {})
     a.cost() + b.cost()
 }
@@ -54,14 +63,17 @@ priv fn by_order(a: Word, b: Word, by: str) -> Ordering {
 
 /// The form on top of the page.
 priv fn seed_form(v: View, q: str, m: Market) -> str {
-    "<form method=\"post\" class=\"line ask\"><input class=\"grow\" name=\"q\" value=\"${esc(q)}\" placeholder=\"wooden stake\" aria-label=\"A keyword\" maxlength=\"200\" required${if q.len() == 0 { " autofocus" } else { "" }}>${choose_market(m)}${pay("Find ideas", ideas_price(IDEAS))}</form>"
+    // Ideas for a small country come from somewhere else, and cost more. The star is every other country.
+    let prices: Vec<(str, f64)> = [("*", ideas_price(IDEAS, Market {}))]
+    for c in countries() { if !c.full { prices.push(("${c.code}", ideas_price(IDEAS, Market { country: c.code }))) } }
+    "<form method=\"post\" class=\"line ask\"><input class=\"grow\" name=\"q\" value=\"${esc(q)}\" placeholder=\"wooden stake\" aria-label=\"A keyword\" maxlength=\"200\" required${if q.len() == 0 { " autofocus" } else { "" }}>${choose_where(m)}${pay_for("", "Find ideas", ideas_price(IDEAS, m), [per_choice("country", prices)], "$$")}</form>"
 }
 
 pub fn keywords_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
     let q = tidy(v.ask.get("q"))
     let m = v.market()
     let bad: Option<str> = .None
-    if v.ask.post && q.len() > 0 { bad = v.fine("", ideas_price(IDEAS), "$$") }
+    if v.ask.post && q.len() > 0 { bad = v.fine("", ideas_price(IDEAS, m), "$$") }
     if v.ask.post && q.len() > 0 && bad is .None {
         let r: Result<(Vec<Idea>, f64), NoAnswer> = try ask_ideas(q, m, IDEAS, v.ask.get("again") == "1", IdeaWish {})
         match r {
@@ -223,7 +235,7 @@ pub fn saved_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock
     if !WORD_ORDER.any({ o => o.0 == by }) { by = "volume" }
     let all = saved_words(v.p)
     let out = "<div class=\"top\"><h1>Saved keywords</h1></div>${no_answer(bad)}"
-    let add = "<form method=\"post\" class=\"make\">${hidden("do", "type")}<label class=\"field\">One on every line<textarea name=\"words\" required placeholder=\"wooden stake\nholy water\"></textarea></label><div class=\"line\"><input name=\"tags\" placeholder=\"Tags, with commas\" aria-label=\"Tags\">${choose_market(v.p.market)}</div><div class=\"line\"><button>Save them</button><span class=\"soft\">Saving is free. You can ask for their numbers after that.</span></div></form>"
+    let add = "<form method=\"post\" class=\"make\">${hidden("do", "type")}<label class=\"field\">One on every line<textarea name=\"words\" required placeholder=\"wooden stake\nholy water\"></textarea></label><div class=\"line\"><input name=\"tags\" placeholder=\"Tags, with commas\" aria-label=\"Tags\">${choose_where(v.p.market)}</div><div class=\"line\"><button>Save them</button><span class=\"soft\">Saving is free. You can ask for their numbers after that.</span></div></form>"
     if all.len() == 0 {
         out.push("<div class=\"stack\"><p class=\"say\">Keep the keywords here that you want to be found for. Tick them on the page <a href=\"${v.to("/keywords")}\">Keywords</a>, or type them.</p>$add</div>")
         return v.page("Saved keywords", "/saved", out)

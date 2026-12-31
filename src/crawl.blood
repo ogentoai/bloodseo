@@ -371,7 +371,7 @@ pub fn run_audit(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
         }
     }
 
-    let issues = find_issues(done, start, why.len() == 0)
+    let issues = find_issues(done, start, why.len() == 0 && a.skip.len() == 0 && a.folder.len() == 0)
     if why.len() > 0 && why != "stopped" { issues.push(Issue { kind: why.clone(), url: start.clone(), what: "${count_of(done.len(), "page", "pages")} read, and at least ${with_commas(std.num.max(known.len(), listed.len()))} known" }) }
     let f = Findings { pages: done, issues }
     if a.speed > 0 && why != "stopped" { f.speeds = test_speed(f.pages, a.speed, stop) }

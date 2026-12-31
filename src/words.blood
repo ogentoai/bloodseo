@@ -66,6 +66,27 @@ pub struct Found<T> {
 @derive(Eq)
 pub struct IdeaWish { pub variants: bool = false, pub clicks: bool = false }
 
+/// DataForSEO takes keywords of at most 80 characters and ten words. Google Ads wants no signs in them either. One that
+/// doesn't fit would spoil the answer for all the others, and nobody knows a number for it anyway.
+pub fn can_ask(word: str, ads: bool) -> bool {
+    if word.len() == 0 || letters(word) > 80 || word.split(" ").len() > 10 { return false }
+    if !ads { return true }
+    for c in word.chars() { if (c < 128 && "!@%,*(){}<>|^~;=?`".contains(std.text.from_scalar(c))) || c == 169 || c == 174 || c == 8482 || (c >= 0x2190 && c <= 0x21FF) || (c >= 0x2300 && c <= 0x2BFF) || c >= 0x1F000 { return false } }
+    true
+}
+
+/// Ideas from Google Ads, for the countries that DataForSEO doesn't follow itself. They come without difficulty and intent.
+pub fn small_ideas_question(seed: str, m: Market) -> Question {
+    let s = plain_word(seed)
+    Question { path: "dataforseo/keywords_data/google_ads/keywords_for_keywords/live", keep: 30 * DAY_MS, why: "Ideas for “${clip(s, 60)}”", body: "[{\"keywords\":${coded_json([s])},${Market { country: m.country, lang: m.lang.clone() }.ads_json()},\"sort_by\":\"search_volume\"}]" }
+}
+
+pub fn read_small_ideas(j: Json, seed: str, rows: u64) -> Vec<Idea> {
+    let list = read_volumes(j)
+    let s = plain_word(seed)
+    [Idea { w: list[i].clone(), related: !list[i].word.contains(s) } for i in 0..std.num.min(rows, list.len())]
+}
+
 /// The two questions behind a search for ideas: longer keywords with these words in them, and what people search for next.
 pub fn idea_questions(seed: str, m: Market, rows: u64, o: IdeaWish) -> (Question, Question) {
     let s = plain_word(seed)
@@ -120,7 +141,7 @@ pub fn volume_question(words: Vec<str>, m: Market) -> Question {
     Question {
         path: "dataforseo/keywords_data/google_ads/search_volume/live", keep: 30 * DAY_MS,
         why: "Searches in ${m.name()} for ${count_of(words.len(), "keyword", "keywords")}",
-        body: "[{\"keywords\":${coded_json(words)},${m.json()}}]",
+        body: "[{\"keywords\":${coded_json(words)},${m.ads_json()}}]",
     }
 }
 
@@ -128,17 +149,21 @@ pub fn volume_question(words: Vec<str>, m: Market) -> Question {
 /// one than in the country. And about some countries nothing is known but how often something is searched.
 pub fn numbers_questions(words: Vec<str>, m: Market) -> Vec<Question> {
     let out: Vec<Question> = []
-    if country(m.country).full { out.push(overview_question(words, m)) }
-    if m.place.len() > 0 || !country(m.country).full { out.push(volume_question(words, m)) }
+    let (plain, strict) = ([w.clone() for w in words if can_ask(w, false)], [w.clone() for w in words if can_ask(w, true)])
+    if country(m.country).full && plain.len() > 0 { out.push(overview_question(plain, m)) }
+    if (m.place.len() > 0 || !country(m.country).full) && strict.len() > 0 { out.push(volume_question(strict, m)) }
     out
 }
 
 /// The numbers in the answers to those questions, for every keyword. What nobody searches for has 0.
 pub fn read_numbers(answers: Vec<Json>, words: Vec<str>, m: Market) -> Vec<Word> {
-    let full = country(m.country).full
-    let own = m.place.len() > 0 || !full
-    let national = if full && answers.len() > 0 { read_overview(answers[0]) } else { [] }
-    let here = if own && answers.len() > 0 { read_volumes(answers[answers.len() - 1]) } else { [] }
+    let own = m.place.len() > 0 || !country(m.country).full
+    let national: Vec<Word> = []
+    let here: Vec<Word> = []
+    for j in answers {
+        // Google's own list stands right in the result, and the other one in its items.
+        if j.kind(0, "$RESULT.items") == .Nothing { for w in read_volumes(j) { here.push(w.clone()) } } else { for w in read_overview(j) { national.push(w.clone()) } }
+    }
     let out: Vec<Word> = []
     for x in words {
         let w = Word { word: x.clone(), volume: .Some(0.0) }
@@ -326,6 +351,15 @@ pub fn extra_name(kind: str) -> str {
             if t.len() > 0 && t.is_char_boundary(1) { "${t[0..1].upper()}${t[1..]}" } else { t }
         }
     }
+}
+
+test "keywords that spoil an answer" {
+    assert can_ask("holy water", true) && can_ask("is holy water safe?", false) && !can_ask("is holy water safe?", true) && !can_ask("a, b", true) && can_ask("c++ для детей", true)
+    assert !can_ask("one two three four five six seven eight nine ten eleven", false) && !can_ask("x".repeat(81), false) && !can_ask("stake 🧛", true) && !can_ask("", false)
+    let q = numbers_questions(["holy water", "what is holy water?"], Market { country: 2352, lang: "is" })
+    assert q.len() == 1 && !q[0].body.contains("what is") && numbers_questions(["why?"], Market { country: 2352, lang: "is" }).len() == 0
+    let both = numbers_questions(["holy water", "why?"], Market { country: 2826, lang: "en", place: "Whitby,England,United Kingdom" })
+    assert both.len() == 2 && both[0].body.contains("why?") && !both[1].body.contains("why?")
 }
 
 test "ideas from two answers, every keyword once" {

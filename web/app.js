@@ -67,7 +67,7 @@ const sums = root => { for (const el of all('[data-sum]', root)) {
   form.addEventListener('input', () => {
     const sent = new FormData(form);
     const lines = name => new Set((sent.get(name) ?? '').split(/[\r\n]+/).map(t => t.trim().replace(/\s+/g, ' ').toLowerCase()).filter(Boolean)).size;
-    const price = parts.reduce((x, p) => x * (p[0] === undefined ? p : p[1] ? sent.getAll(p[0]).reduce((y, v) => y + (p[1][v] ?? 0), 0) : lines(p[0])), 1);
+    const price = parts.reduce((x, p) => x * (p[0] === undefined ? p : p[1] ? sent.getAll(p[0]).reduce((y, v) => y + (p[1][v] ?? p[1]['*'] ?? 0), 0) : lines(p[0])), 1);
     (button ? $('span', el) : el).textContent = price > 0 ? el.dataset.say.replace('$', () => money(price)) : '';
     if (button) el.classList.toggle('pay', price > 0);
     el.previousElementSibling.value = price.toFixed(6);

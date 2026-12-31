@@ -91,7 +91,8 @@ pub shareable service Source {
 }
 
 /// The address of a call: the price of one, and of every row that comes back.
-const PRICES: [(str, f64, f64); 33] = [
+const PRICES: [(str, f64, f64); 34] = [
+    ("keywords_data/google_ads/keywords_for_keywords/live", 0.09, 0.0),
     ("dataforseo_labs/google/related_keywords/live", 0.012, 0.00012),
     ("dataforseo_labs/google/keyword_suggestions/live", 0.012, 0.00012),
     ("dataforseo_labs/google/keyword_ideas/live", 0.012, 0.00012),
@@ -275,7 +276,7 @@ priv fn too_small(q: Question) -> Option<str> {
 pub fn ask(q: Question) -> Answered needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
     let now = now_ms()
     if fresh(q, now) is .Some(a) { return a }
-    if too_small(q) is .Some(name) { fail NoAnswer.Refused { why: "DataForSEO doesn't follow $name for this, so nothing was asked. What does work there: how often a keyword is searched, rankings of your own keywords, links, audits, AI answers and Google Maps." } }
+    if too_small(q) is .Some(name) { fail NoAnswer.Refused { why: "DataForSEO doesn't follow $name for this, so nothing was asked. What does work there: ideas for keywords and how often they are searched, rankings of your own keywords, links, audits, AI answers and Google Maps." } }
     let price = q.cost()
     let label = ""
     let before = false

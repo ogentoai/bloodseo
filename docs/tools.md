@@ -19,8 +19,8 @@ They have the names and inputs of [OpenSEO's tools](https://github.com/every-app
 
 | Tool | What it does |
 | --- | --- |
-| `research_keywords` | What else people search for around 1 to 5 words: longer searches with those words in them, and related ones, each with searches a month, difficulty, price of a click and intent. About $0.05 for each seed with 150 results. |
-| `get_keyword_metrics` | Searches a month, difficulty, price of a click, intent and trend for up to 700 keywords. $0.012 and $0.00012 for each. In one city $0.09 more. |
+| `research_keywords` | What else people search for around 1 to 5 words: longer searches with those words in them, and related ones, each with searches a month, difficulty, price of a click and intent. About $0.05 for each seed with 150 results. In small countries such as Iceland $0.09, without difficulty and intent. |
+| `get_keyword_metrics` | Searches a month, difficulty, price of a click, intent and trend for up to 700 keywords. $0.012 and $0.00012 for each. In one city $0.09 more. In small countries such as Iceland $0.09, without difficulty and intent. |
 | `get_suggested_keywords` | Up to ten words to start research with: searches where the website nearly is in the first three or on the first page, and saved topics. Free. |
 | `list_saved_keywords` | The keywords that were saved, with their numbers and tags. Free. |
 | `save_keywords` | Save keywords to the list of the project, with tags and numbers if you have them. Ask the person first. Free. |
@@ -35,11 +35,11 @@ They have the names and inputs of [OpenSEO's tools](https://github.com/every-app
 | `create_rank_tracker` | Follow the places of a website in Google. Starts without keywords and without a check. Free. |
 | `get_rank_tracker` | The rank trackers of a project, or with a trackerId the latest place of every keyword. Free. |
 | `get_rank_history` | The places of keywords in the last checks. Free. |
-| `add_rank_tracking_keywords` | Follow more keywords. Asks their numbers if they are unknown, for about $0.013. For a tracker that checks by itself, the person has to agree with the new price first. |
+| `add_rank_tracking_keywords` | Follow more keywords. How often they are searched is asked right away if nobody knows it yet: $0.012 and $0.00012 for each, and $0.09 more for a tracker in one city. For a tracker that checks by itself, the person has to agree with the new price first. |
 | `remove_rank_tracking_keywords` | Stop following keywords. Their history is kept. Free. |
 | `pin_rank_tracking_keywords` | Put keywords on top of the list, or take them off. Free. |
 | `estimate_rank_tracker_cost` | What a check of a rank tracker costs, also with more keywords. Free. |
-| `run_rank_tracker` | Look up the places now. Takes a few minutes. $0.0024 for each keyword and device with 30 results. |
+| `run_rank_tracker` | Look up the places now. Takes a few minutes. $0.0024 for each keyword and device with 30 results. A keyword that is gone all of a sudden is looked up twice. |
 | `set_rank_tracker_schedule` | Check every day, week or month, or only when asked. The person has to agree with the price first. |
 | `archive_rank_tracker` | Stop a rank tracker. Its history is kept. Free. |
 
@@ -50,9 +50,9 @@ They have the names and inputs of [OpenSEO's tools](https://github.com/every-app
 | `get_domain_overview` | About how many visits a month a website gets from Google, for how many keywords it is found, and the 25 best ones. About $0.036. |
 | `get_ranked_keywords` | The keywords that a website or page is found for, with place, searches, difficulty and visits. About $0.018 for 50. |
 | `get_domain_keyword_suggestions` | The 200 most searched keywords that a website is found for. About $0.036. |
-| `find_serp_competitors` | Which websites are found most for a list of keywords. About $0.014. |
-| `get_backlinks_overview` | How many websites link to a website or page, their weight, the past year, and the 50 heaviest ones. About $0.075. |
-| `get_backlinks_profile` | The links to a website or page one by one: from where, to where, with which words, and how heavy. About $0.028 for 100. |
+| `find_serp_competitors` | Which websites are found most for a list of keywords. About $0.018 for 50. |
+| `get_backlinks_overview` | How many websites link to a website or page, their weight, the past year, and the 50 heaviest ones. Of a folder there are only counts. About $0.075. |
+| `get_backlinks_profile` | The links to a website, a folder of it or a page, one by one: from where, to where, with which words, and how heavy. About $0.026 for 50. |
 
 ## Site audit
 
@@ -70,7 +70,7 @@ They have the names and inputs of [OpenSEO's tools](https://github.com/every-app
 
 | Tool | What it does |
 | --- | --- |
-| `explore_prompt` | Ask one question to ChatGPT, Claude, Gemini or Perplexity, and see the answer, its sources, and whether the brand is named. $0.004 for ChatGPT and Gemini, about $0.006 for Perplexity and $0.025 for Claude. |
+| `explore_prompt` | Ask one question to ChatGPT, Claude, Gemini or Perplexity, and see the answer, its sources, and whether the brand is named. $0.004 for ChatGPT and Gemini, about $0.006 for Perplexity, and about $0.025 for Claude, which now and then costs up to $0.30. |
 | `research_ai_visibility_prompts` | Think of ten questions about a topic, and ask each to ChatGPT, to see who is named and which websites are read. About $0.045. |
 | `generate_ai_visibility_prompts` | Let ChatGPT think of questions that customers ask. Saves nothing. $0.004. |
 | `complete_ai_research_setup` | The topics to research prompts for, from what is saved in the project. Free. |
@@ -85,7 +85,7 @@ They have the names and inputs of [OpenSEO's tools](https://github.com/every-app
 | `get_ai_visibility_answer` | One answer in full, with the pages that it read. Free. |
 | `get_ai_visibility_sources` | The pages or websites that the answers of a check named as their sources. Free. |
 | `get_ai_visibility_trend` | Whether you are named more or less than in the days before. Free. |
-| `export_ai_visibility_data` | All answers of a check as a file, for a day. Free. |
+| `export_ai_visibility_data` | The answers of a check as a file, for a day. With includeHistory those of every check. Free. |
 
 ## Google Maps
 
@@ -96,7 +96,7 @@ They have the names and inputs of [OpenSEO's tools](https://github.com/every-app
 | `get_business_profile` | One business on Google Maps: categories, rating, hours, photos, and whether it is claimed. $0.0054. |
 | `get_business_reviews` | The reviews of a business on Google Maps, with what the owner wrote back. Takes up to a minute. $0.0015 for every 10. |
 | `get_business_updates` | The posts on the profile of a business. Takes up to a minute. About $0.003. |
-| `get_google_business_questions` | Questions and answers on the profile of a business on Google Maps. $0.0054. |
+| `get_google_business_questions` | Questions and answers on the profile of a business on Google Maps. $0.0054 for every 20. |
 | `list_business_categories` | The kinds of businesses that search_local_businesses knows. Free. |
 | `get_local_rank_grid` | Your place on Google Maps from 9 or 25 points around you. $0.018 for 9 points, and $0.05 for 25. |
 | `get_local_rank_tracker` | The places on Google Maps that this project follows. Free. |
@@ -139,9 +139,9 @@ They have the names and inputs of [OpenSEO's tools](https://github.com/every-app
 | `scrape_page` | Read one page as a search engine does: its text, title, description, headings, links and data for machines. Free. With a parser, jsonSchema or jsonInstructions, treg takes data out of the page for up to $0.02. |
 | `map_website` | The addresses of a website, from its sitemaps and its first page. Free. |
 | `crawl_website` | Read up to 25 pages of a website, following its links, with the start of the text of each. Free. |
-| `search_web` | Search the web for pages, with a piece of their text. Less than $0.004. |
+| `search_web` | Search the web for pages, with a piece of their text. Less than $0.004. With freshness or country Google itself is asked: $0.004, or $0.012 together with includeDomains or excludeDomains. |
 | `research_web` | Ask something that needs a search on the web, and get an answer with its sources. About $0.007, and up to $0.09 with mode ultra. |
-| `search_news` | News from Google News about a subject or a company. About $0.002. |
+| `search_news` | News from Google News about a subject or a company. $0.002 for every ten. |
 | `search_google_jobs` | The jobs that Google Jobs shows for a search. This takes up to a minute. About $0.0012 for every 10. |
 | `get_brand_profile` | What is known about a company: description, logos, colors, address, industry and social profiles. $0.02. |
 | `get_website_styleguide` | The colors, letters, spacing and buttons of a website. $0.02. |

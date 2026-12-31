@@ -52,7 +52,7 @@
      "maxLength": 255
     },
     "locationCode": {
-     "description": "Optional DataForSEO location code for the project's default market (e.g. 2840 = United States, 2504 = Morocco). Falls back to the organization default when omitted.",
+     "description": "The country of the project, as a location code of DataForSEO: 2840 is the United States, 2528 the Netherlands. The United States if you leave it out.",
      "type": "integer"
     },
     "languageCode": {
@@ -631,7 +631,7 @@
  {
   "name": "research_keywords",
   "title": "Research keywords (bulk)",
-  "description": "What else people search for around 1 to 5 words: longer searches with those words in them, and related ones, each with searches a month, difficulty, price of a click and intent. About $0.05 for each seed with 150 results.",
+  "description": "What else people search for around 1 to 5 words: longer searches with those words in them, and related ones, each with searches a month, difficulty, price of a click and intent. About $0.05 for each seed with 150 results. In small countries such as Iceland $0.09, without difficulty and intent.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -978,7 +978,7 @@
  {
   "name": "get_backlinks_overview",
   "title": "Get backlinks overview",
-  "description": "How many websites link to a website or page, their weight, the past year, and the 50 heaviest ones. About $0.075.",
+  "description": "How many websites link to a website or page, their weight, the past year, and the 50 heaviest ones. Of a folder there are only counts. About $0.075.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -994,7 +994,7 @@
      "description": "Domain or URL to analyze."
     },
     "scope": {
-     "description": "Research scope: 'domain' (hostname without subdomains), 'subdomains' (hostname plus all subdomains), 'subfolder' (path and its children), or 'exact_url' (one page). Defaults to 'subdomains' for root inputs and 'subfolder' when the input has a path. Moz defaults to exact_url for paths and domain for nested hosts. Use DataForSEO for subfolder or to include subdomains of a nested host. Subfolders have counts only. 'page' is an alias for 'exact_url'.",
+     "description": "Which part: 'domain' (the hostname without subdomains), 'subdomains' (with all of them), 'subfolder' (a path and everything under it), or 'exact_url' (one page, and 'page' is the same). With a path it is 'subfolder' if you leave it out, and without one 'subdomains'. Of a subfolder there are counts and the links themselves, and no weight or past year.",
      "type": "string",
      "enum": [
       "exact_url",
@@ -1013,7 +1013,7 @@
      ]
     },
     "hideSpam": {
-     "description": "Hide likely spam in the domain sample only. Defaults to true.",
+     "description": "Leave links with a spam score above 40 out of the list of websites. True if you leave it out. The totals count all of them.",
      "type": "boolean"
     }
    },
@@ -1031,7 +1031,7 @@
  {
   "name": "get_backlinks_profile",
   "title": "Get backlinks profile",
-  "description": "The links to a website or page one by one: from where, to where, with which words, and how heavy. About $0.028 for 100.",
+  "description": "The links to a website, a folder of it or a page, one by one: from where, to where, with which words, and how heavy. About $0.026 for 50.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -1047,7 +1047,7 @@
      "description": "Domain or URL to analyze."
     },
     "scope": {
-     "description": "Research scope: 'domain' (hostname without subdomains), 'subdomains' (hostname plus all subdomains), 'subfolder' (path and its children), or 'exact_url' (one page). Defaults to 'subdomains' for root inputs and 'subfolder' when the input has a path. Moz defaults to exact_url for paths and domain for nested hosts. Use DataForSEO for subfolder or to include subdomains of a nested host. Subfolders have counts only. 'page' is an alias for 'exact_url'.",
+     "description": "Which part: 'domain' (the hostname without subdomains), 'subdomains' (with all of them), 'subfolder' (a path and everything under it), or 'exact_url' (one page, and 'page' is the same). With a path it is 'subfolder' if you leave it out, and without one 'subdomains'. Of a subfolder there are counts and the links themselves, and no weight or past year.",
      "type": "string",
      "enum": [
       "exact_url",
@@ -1082,18 +1082,18 @@
     },
     "page": {
      "default": 1,
-     "description": "Omit initially. For DataForSEO, send backlinks.page + 1 when hasMore is true and nextCursor is null.",
+     "description": "The page, from 1. Or pass the cursor of the answer before.",
      "type": "integer",
      "exclusiveMinimum": 0
     },
     "pageSize": {
      "default": 50,
-     "description": "Defaults to 50. Use provider=dataforseo for 100 or 200.",
+     "description": "Links in one answer, up to 1,000. 50 if you leave it out.",
      "type": "integer"
     },
     "sortField": {
      "default": "pageAuthority",
-     "description": "Defaults to pageAuthority. Use provider=dataforseo for firstSeen or rank (link authority).",
+     "description": "What to sort by: pageAuthority (the weight of the page with the link, and the usual one), rank (that of the link itself), domainRank, spamScore or firstSeen.",
      "type": "string",
      "enum": [
       "rank",
@@ -1105,7 +1105,7 @@
     },
     "sortOrder": {
      "default": "desc",
-     "description": "Defaults to desc. Use provider=dataforseo for asc.",
+     "description": "desc is the highest first, and the usual one.",
      "type": "string",
      "enum": [
       "asc",
@@ -1113,7 +1113,7 @@
      ]
     },
     "filters": {
-     "description": "Match source URLs against any include term and no exclude terms (separate with commas or +). Use an exact host for domainFrom. Use provider=dataforseo for link authority filters or hideBroken.",
+     "description": "include and exclude look in the address of the page with the link: one of the words of include has to be in it, and none of exclude. Put commas between words. domainFrom is one exact website. Eight filters fit in one question. A folder takes four of them, and hideSpam two.",
      "type": "object",
      "properties": {
       "include": {
@@ -1199,7 +1199,7 @@
      ]
     },
     "hideSpam": {
-     "description": "Hide likely spam. Defaults to true. Unknown scores stay visible.",
+     "description": "Leave out links with a spam score of 40 or more. True if you leave it out. Links without a score stay.",
      "type": "boolean"
     }
    },
@@ -1386,7 +1386,7 @@
  {
   "name": "search_web",
   "title": "Search the web",
-  "description": "Search the web for pages, with a piece of their text. Less than $0.004.",
+  "description": "Search the web for pages, with a piece of their text. Less than $0.004. With freshness or country Google itself is asked: $0.004, or $0.012 together with includeDomains or excludeDomains.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -1426,7 +1426,7 @@
      }
     },
     "freshness": {
-     "description": "Restrict results to content published within this window.",
+     "description": "Only pages from the last day, week, month or year.",
      "type": "string",
      "enum": [
       "last_24_hours",
@@ -1436,7 +1436,7 @@
      ]
     },
     "country": {
-     "description": "Localize results to this country, as an ISO 3166-1 alpha-2 code such as `us` or `de`.",
+     "description": "Search as in this country: two letters, such as us or de.",
      "type": "string",
      "pattern": "^[A-Za-z]{2}$"
     },
@@ -1763,7 +1763,7 @@
  {
   "name": "search_news",
   "title": "Search news",
-  "description": "News from Google News about a subject or a company. About $0.002.",
+  "description": "News from Google News about a subject or a company. $0.002 for every ten.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -1809,12 +1809,12 @@
      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
     },
     "limit": {
-     "description": "Articles per page, up to 1. Default 10. Follow nextCursor for more articles.",
+     "description": "How many articles, up to 100. Ten if you leave it out.",
      "type": "integer",
      "minimum": 1
     },
     "cursor": {
-     "description": "Cursor from the previous page's `nextCursor`. Omit for the first page.",
+     "description": "The nextCursor of the answer before. Google's list starts at the top, so further down costs $0.002 more for every ten.",
      "type": "string",
      "minLength": 1
     }
@@ -1892,7 +1892,7 @@
      "minLength": 1
     },
     "colorScheme": {
-     "description": "Emulate a light or dark color scheme.",
+     "description": "Has no effect here.",
      "type": "string",
      "enum": [
       "light",
@@ -2139,19 +2139,19 @@
      "maxLength": 253
     },
     "city": {
-     "description": "City for the person.",
+     "description": "Has no effect here.",
      "type": "string",
      "minLength": 1,
      "maxLength": 100
     },
     "region": {
-     "description": "State, province, or region.",
+     "description": "Has no effect here.",
      "type": "string",
      "minLength": 1,
      "maxLength": 100
     },
     "country": {
-     "description": "Country name or code.",
+     "description": "Has no effect here.",
      "type": "string",
      "minLength": 1,
      "maxLength": 100
@@ -2192,7 +2192,7 @@
  {
   "name": "explore_prompt",
   "title": "Explore an AI prompt",
-  "description": "Ask one question to ChatGPT, Claude, Gemini or Perplexity, and see the answer, its sources, and whether the brand is named. $0.004 for ChatGPT and Gemini, about $0.006 for Perplexity and $0.025 for Claude.",
+  "description": "Ask one question to ChatGPT, Claude, Gemini or Perplexity, and see the answer, its sources, and whether the brand is named. $0.004 for ChatGPT and Gemini, about $0.006 for Perplexity, and about $0.025 for Claude, which now and then costs up to $0.30.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -2677,7 +2677,7 @@
      }
     },
     "locationCode": {
-     "description": "Country for collection, as a DataForSEO location code from the project market list (2840 = United States). A new tracker defaults to the project's market. Check capabilities for countries an engine cannot use.",
+     "description": "The country to ask from, as a location code of DataForSEO (2840 = United States). A new tracker takes that of the project.",
      "type": "integer",
      "exclusiveMinimum": 0
     },
@@ -2701,16 +2701,16 @@
         "type": "string",
         "minLength": 1,
         "maxLength": 2000,
-        "description": "Exact customer prompt or keyword, up to 2,000 characters; casing is preserved. Do not expand or rewrite without the user's direction."
+        "description": "The question in the exact words of a customer, up to 500 characters. Don't write it in another way without asking the person."
        },
        "topic": {
-        "description": "Topic name that groups the prompt. New prompts default to General; edits without a topic keep the saved topic. Set it on an existing prompt to move the prompt; to rename a topic, move every prompt in it.",
+        "description": "A name for a group of questions. General if you leave it out. A question that is there already keeps its topic, unless you give another one.",
         "type": "string",
         "minLength": 1,
         "maxLength": 100
        },
        "excludeFromMetrics": {
-        "description": "Collect answers at the usual cost but exclude them from visibility scores and rankings. Applies to future checks only.",
+        "description": "Ask it at the usual price, and keep its answers out of the result.",
         "type": "boolean"
        },
        "paused": {
@@ -2781,7 +2781,7 @@
        }
       },
       "locationCode": {
-       "description": "Country for collection, as a DataForSEO location code from the project market list (2840 = United States). A new tracker defaults to the project's market. Check capabilities for countries an engine cannot use.",
+       "description": "The country to ask from, as a location code of DataForSEO (2840 = United States). A new tracker takes that of the project.",
        "type": "integer",
        "exclusiveMinimum": 0
       },
@@ -2805,16 +2805,16 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 2000,
-          "description": "Exact customer prompt or keyword, up to 2,000 characters; casing is preserved. Do not expand or rewrite without the user's direction."
+          "description": "The question in the exact words of a customer, up to 500 characters. Don't write it in another way without asking the person."
          },
          "topic": {
-          "description": "Topic name that groups the prompt. New prompts default to General; edits without a topic keep the saved topic. Set it on an existing prompt to move the prompt; to rename a topic, move every prompt in it.",
+          "description": "A name for a group of questions. General if you leave it out. A question that is there already keeps its topic, unless you give another one.",
           "type": "string",
           "minLength": 1,
           "maxLength": 100
          },
          "excludeFromMetrics": {
-          "description": "Collect answers at the usual cost but exclude them from visibility scores and rankings. Applies to future checks only.",
+          "description": "Ask it at the usual price, and keep its answers out of the result.",
           "type": "boolean"
          },
          "paused": {
@@ -3308,7 +3308,7 @@
  {
   "name": "export_ai_visibility_data",
   "title": "Export AI visibility data",
-  "description": "All answers of a check as a file, for a day. Free.",
+  "description": "The answers of a check as a file, for a day. With includeHistory those of every check. Free.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -3456,7 +3456,7 @@
      "description": "Language code (e.g. 'en', 'es', 'vi'). Defaults to the project's default market language (see list_projects)."
     },
     "locationName": {
-     "description": "Exact DataForSEO location name for local rank tracking, e.g. \"Catonsville,Maryland,United States\". Must come from search_serp_locations; free-form names like \"Catonsville, MD\" are rejected.",
+     "description": "A city or region in the country, for places as people there see them. By the name from search_serp_locations, such as \"Whitby,England,United Kingdom\". A name that Google doesn't know is refused.",
      "type": "string",
      "minLength": 1,
      "maxLength": 200
@@ -3628,7 +3628,7 @@
  {
   "name": "add_rank_tracking_keywords",
   "title": "Add rank tracking keywords",
-  "description": "Follow more keywords. Asks their numbers if they are unknown, for about $0.013. For a tracker that checks by itself, the person has to agree with the new price first.",
+  "description": "Follow more keywords. How often they are searched is asked right away if nobody knows it yet: $0.012 and $0.00012 for each, and $0.09 more for a tracker in one city. For a tracker that checks by itself, the person has to agree with the new price first.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -3800,7 +3800,7 @@
  {
   "name": "run_rank_tracker",
   "title": "Run rank tracker",
-  "description": "Look up the places now. Takes a few minutes. $0.0024 for each keyword and device with 30 results.",
+  "description": "Look up the places now. Takes a few minutes. $0.0024 for each keyword and device with 30 results. A keyword that is gone all of a sudden is looked up twice.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -4066,7 +4066,7 @@
  {
   "name": "find_serp_competitors",
   "title": "Find SERP competitors",
-  "description": "Which websites are found most for a list of keywords. About $0.014.",
+  "description": "Which websites are found most for a list of keywords. About $0.018 for 50.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -4369,7 +4369,7 @@
  {
   "name": "get_google_business_questions",
   "title": "Get Google business questions",
-  "description": "Questions and answers on the profile of a business on Google Maps. $0.0054.",
+  "description": "Questions and answers on the profile of a business on Google Maps. $0.0054 for every 20.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -4591,7 +4591,7 @@
      "description": "Language code (e.g. 'en', 'es', 'vi'). Defaults to the project's default market language (see list_projects)."
     },
     "depth": {
-     "description": "Number of reviews to collect (10-200). Defaults to 20. Billed per 10 reviews (per 20 when includeOtherSources is true).",
+     "description": "How many reviews: 10 to 200 in steps of 10. 20 if you leave it out. Every ten cost $0.0015.",
      "type": "integer",
      "minimum": 10,
      "maximum": 200
@@ -4907,7 +4907,7 @@
  {
   "name": "get_keyword_metrics",
   "title": "Get keyword metrics",
-  "description": "Searches a month, difficulty, price of a click, intent and trend for up to 700 keywords. $0.012 and $0.00012 for each. In one city $0.09 more.",
+  "description": "Searches a month, difficulty, price of a click, intent and trend for up to 700 keywords. $0.012 and $0.00012 for each. In one city $0.09 more. In small countries such as Iceland $0.09, without difficulty and intent.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -5013,7 +5013,7 @@
     "gscAccountId": {
      "type": "string",
      "minLength": 1,
-     "description": "From list_search_console_sites."
+     "description": "Has no effect here. treg reads with the Google account that is connected there."
     }
    },
    "required": [
@@ -5301,7 +5301,7 @@
     "ga4AccountId": {
      "type": "string",
      "minLength": 1,
-     "description": "The account of the property, from list_google_analytics_properties."
+     "description": "Has no effect here. treg reads with the Google account that is connected there."
     }
    },
    "required": [
@@ -6074,7 +6074,7 @@
      "type": "boolean"
     },
     "excludePaths": {
-     "description": "Paths to leave out of the audit, up to 20. Each is matched against the URL's path and query string from the start, like a robots.txt Disallow rule: \"/blog/\" skips everything under /blog/, \"*\" matches any characters (\"/*/print\", \"/*?sort=\"), and a trailing \"$\" pins the end (\"/*.pdf$\"). No regex. Excluded URLs are not fetched, do not count against maxPages, and are left out of pages and issues; links to them are not checked, and the orphan-page check is skipped because links from excluded pages are unknown. The start URL must not match.",
+     "description": "Paths to leave alone, up to 20, written as in robots.txt: \"/blog/\" is everything under it, \"*\" is anything, and \"$\" at the end is where the address ends, as in \"/*.pdf$\". They are not read, they do not count for maxPages, and pages without links are not looked for then. The start address can not be one of them.",
      "maxItems": 20,
      "type": "array",
      "items": {
