@@ -66,7 +66,8 @@ def page(path, **form):
     except urllib.error.HTTPError as e: return e.code, e.read().decode()
 
 
-def until(what, test, secs=60):
+def until(what, test, secs=200):
+    """Mostly this takes seconds. But when treg is gone three times in a row, a job waits a minute, and then two."""
     end = time.time() + secs
     while time.time() < end:
         r = test()
