@@ -9,8 +9,8 @@ pub struct View { pub ask: Ask, pub p: Project, pub demo: bool = false }
 /// The address of a page of this project.
 pub fn View.to(v: View, path: str) -> str { "/${v.p.id}$path" }
 
-const MENU: [(str, str); 14] = [
-    ("", "Overview"), ("-", ""), ("/keywords", "Keywords"), ("/saved", "Saved"), ("/rankings", "Rankings"), ("-", ""), ("/sites", "Competitors"), ("/links", "Links"), ("-", ""),
+const MENU: [(str, str); 15] = [
+    ("", "Overview"), ("-", ""), ("/keywords", "Keywords"), ("/saved", "Saved"), ("/rankings", "Rankings"), ("/console", "Search Console"), ("-", ""), ("/sites", "Competitors"), ("/links", "Links"), ("-", ""),
     ("/audit", "Site audit"), ("/ai", "AI answers"), ("/local", "Google Maps"), ("-", ""), ("/reports", "Reports"),
 ]
 
@@ -87,6 +87,7 @@ pub fn page_answer(ask: Ask) -> http.Response needs { Vault, Source, Web, http.C
         "audit" => audit_page(v)
         "ai" => ai_page(v)
         "local" => maps_page(v)
+        "console" => console_page(v)
         "project" => project_page(v)
         _ => missing(demo, v.ask.now)
     }

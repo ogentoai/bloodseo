@@ -5,6 +5,7 @@ pub layer Source.Demo: Source needs { std.sys.Clock, std.tasks.Tasks } {
     fn fetch(path: str, body: str, _most: f64, _secs: u64) -> Fetched fails { NoAnswer } {
         // As long as treg takes, so that the demo doesn't promise too much.
         std.tasks.sleep(std.time.millis(350)) ?? ()
+        if google_answer(path, body, now_ms()) is .Some(text) { return Fetched { text, id: "demo" } }
         let j = Json.read(body) ?? Json {}
         let rows = made_up(path.replace("dataforseo/", ""), j, now_ms())?
         let (result, count) = rows

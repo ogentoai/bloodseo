@@ -1,0 +1,143 @@
+/// Search Console and Analytics of the demo. They follow from the same places in Google as everything else.
+namespace bloodseo
+
+const VISITORS_FROM: [(str, f64); 6] = [("gbr", 0.61), ("rou", 0.14), ("usa", 0.11), ("hun", 0.07), ("deu", 0.04), ("fra", 0.03)]
+const SEEN_ON: [(str, f64); 3] = [("MOBILE", 0.66), ("DESKTOP", 0.3), ("TABLET", 0.04)]
+
+/// What Google says in this world, as JSON, or nothing if it isn't a question for Google.
+pub fn google_answer(path: str, body: str, now: i64) -> Option<str> {
+    if !path.starts_with("google-") { return .None }
+    let j = Json.read(body) ?? Json {}
+    if path == CONSOLE { return .Some("{\"siteEntry\":[{\"siteUrl\":\"sc-domain:$SHOP\",\"permissionLevel\":\"siteOwner\"}]}") }
+    if path.contains("searchAnalytics") { return .Some(console_answer(j, now)) }
+    if path.contains("urlInspection") {
+        let url = j.text(0, "inspectionUrl")
+        let bad = roll(url) > 0.8
+        return .Some("{\"inspectionResult\":{\"indexStatusResult\":{\"verdict\":\"${if bad { "NEUTRAL" } else { "PASS" }}\",\"coverageState\":\"${if bad { "Crawled - currently not indexed" } else { "Submitted and indexed" }}\",\"robotsTxtState\":\"ALLOWED\",\"indexingState\":\"INDEXING_ALLOWED\",\"lastCrawlTime\":\"${iso_time(now - (1.0 + roll("$url t") * 20.0).to_i64() * DAY_MS)}\",\"pageFetchState\":\"SUCCESSFUL\",\"googleCanonical\":${std.json.encode(url)},\"userCanonical\":${std.json.encode(url)}}}}")
+    }
+    if path.ends_with("accountSummaries") { return .Some("{\"accountSummaries\":[{\"account\":\"accounts/1897\",\"displayName\":\"$SHOP_NAME\",\"propertySummaries\":[{\"property\":\"properties/18970526\",\"displayName\":\"$SHOP\"}]}]}") }
+    if path.contains(":runReport") { return .Some(visits_answer(j, now)) }
+    .Some("{}")
+}
+
+/// A search, its page, and what it brings in one day.
+priv struct Daily { word: str, page: str, clicks: f64, shown: f64, place: f64 }
+
+priv fn dailies(day: i64, age: i64) -> Vec<Daily> {
+    let out: Vec<Daily> = []
+    for r in ranks_of(SHOP, day, age) {
+        if r.place > 40 { continue }
+        let seen = if r.place <= 10 { 0.92 } else if r.place <= 20 { 0.22 } else { 0.05 }
+        out.push(Daily { word: r.w.word.clone(), page: "https://$SHOP${r.path}", clicks: r.w.volume / 30.4 * clicks_at(r.place) * (0.7 + roll(r.w.word) * 0.5), shown: r.w.volume / 30.4 * seen, place: r.place.to_f64() })
+    }
+    out
+}
+
+const WEEK: [f64; 7] = [0.86, 0.9, 0.94, 1.0, 1.16, 1.22, 1.02]
+
+/// A quiet Monday, a busy Friday, and more when the days are short.
+priv fn mood(day: i64) -> f64 { WEEK[((day + 3) % 7).to_u64()] * (0.93 + roll("mood$day") * 0.14) }
+
+priv fn console_answer(j: Json, now: i64) -> str {
+    let from = floor_div(read_time(j.text(0, "startDate")) ?? now, DAY_MS)
+    let to = floor_div(read_time(j.text(0, "endDate")) ?? now, DAY_MS)
+    let today = floor_div(now, DAY_MS)
+    let by = j.texts(0, "dimensions")
+    let days = std.num.clamp(to - from + 1, 1, 500)
+    let list = dailies((from + to) / 2, std.num.max(today - (from + to) / 2, 0))
+    for g in j.items(0, "dimensionFilterGroups") { for f in j.items(g, "filters") {
+        let (dim, how, what) = (j.text(f, "dimension"), j.text(f, "operator"), j.text(f, "expression").lower())
+        list.retain({ d =>
+            let v = if dim == "page" { d.page.lower() } else if dim == "query" { d.word.clone() } else { return true }
+            match how { "notEquals" => v != what, "contains" => v.contains(what), "notContains" => !v.contains(what), _ => v == what }
+        })
+    } }
+    let rows: Vec<(Vec<str>, f64, f64, f64)> = []
+    if by.contains("date") {
+        for d in from..to + 1 {
+            let some = dailies(d, std.num.max(today - d, 0))
+            let (c, s, p): (f64, f64, f64) = (0.0, 0.0, 0.0)
+            for x in some { if list.any({ y => y.word == x.word }) {
+                c += x.clicks
+                s += x.shown
+                p += x.place * x.shown
+            } }
+            rows.push(([iso_day(d * DAY_MS)], (c * mood(d)).round(), (s * mood(d)).round(), if s > 0.0 { p / s } else { 0.0 }))
+        }
+    } else {
+        let groups: std.OrderedMap<str, (f64, f64, f64)> = std.OrderedMap.new()
+        for d in list {
+            let ends: Vec<(str, f64)> = if by.contains("country") { [(x.0.clone(), x.1) for x in VISITORS_FROM] } else if by.contains("device") { [(x.0.clone(), x.1) for x in SEEN_ON] } else { [("", 1.0)] }
+            for (end, share) in ends {
+                let keys: Vec<str> = []
+                for b in by { keys.push(match b { "query" => d.word.clone(), "page" => d.page.clone(), "country" | "device" => end.clone(), _ => "" }) }
+                let key = std.text.join(keys, "\n")
+                let (c, s, p) = groups.get_cloned(key) ?? (0.0, 0.0, 0.0)
+                groups.insert(key, (c + d.clicks * share, s + d.shown * share, p + d.place * d.shown * share))
+            }
+        }
+        for (key, x) in groups.entries() { rows.push((if by.len() == 0 { [] } else { key.split("\n") }, (x.0 * days.to_f64()).round(), (x.1 * days.to_f64()).round(), if x.1 > 0.0 { x.2 / x.1 } else { 0.0 })) }
+        rows.sort_by({ a, b => if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else if a.2 > b.2 { .Less } else { .Greater } })
+    }
+    let start = j.count(0, "startRow")
+    let limit = if j.count(0, "rowLimit") > 0 { j.count(0, "rowLimit") } else { 1000 }
+    let out: Vec<str> = []
+    for i in std.num.min(start, rows.len())..std.num.min(start + limit, rows.len()) {
+        let (keys, c, s, p) = rows[i].clone()
+        out.push("{\"keys\":${words_json(keys)},\"clicks\":${show_num(c)},\"impressions\":${show_num(s)},\"ctr\":${digits(if s > 0.0 { c / s } else { 0.0 }, 4)},\"position\":${digits(p, 1)}}")
+    }
+    "{\"rows\":[${std.text.join(out, ",")}],\"responseAggregationType\":\"byProperty\"}"
+}
+
+const LANDS: [(str, f64); 5] = [("United Kingdom", 0.61), ("Romania", 0.14), ("United States", 0.11), ("Hungary", 0.07), ("Germany", 0.07)]
+const BACK: [(str, f64); 2] = [("new", 0.72), ("returning", 0.28)]
+const CHANNELS: [(str, str, f64); 6] = [("Organic Search", "google / organic", 0.52), ("Direct", "(direct) / (none)", 0.2), ("Referral", "hunters-forum.example / referral", 0.11), ("Organic Social", "nightgram / social", 0.08), ("Email", "newsletter / email", 0.06), ("Paid Search", "google / cpc", 0.03)]
+const DEEDS: [(str, f64); 5] = [("purchase", 0.031), ("add_to_cart", 0.092), ("newsletter", 0.024), ("begin_checkout", 0.047), ("ask_for_advice", 0.012)]
+
+priv fn visits_answer(j: Json, now: i64) -> str {
+    let range = j.find(0, "dateRanges.0") ?? 0
+    let from = floor_div(read_time(j.text(range, "startDate")) ?? now, DAY_MS)
+    let to = floor_div(read_time(j.text(range, "endDate")) ?? now, DAY_MS)
+    let today = floor_div(now, DAY_MS)
+    let by: Vec<str> = [j.text(i, "name") for i in j.items(0, "dimensions")]
+    let count: Vec<str> = [j.text(i, "name") for i in j.items(0, "metrics")]
+    let search = j.raw(0, "dimensionFilter").contains("Organic Search")
+    // How many visits each row has.
+    let rows: Vec<(Vec<str>, f64)> = []
+    let all: f64 = 0.0
+    let pages: std.OrderedMap<str, f64> = std.OrderedMap.new()
+    for d in dailies((from + to) / 2, std.num.max(today - (from + to) / 2, 0)) {
+        let n = d.clicks * 1.08
+        all += n
+        pages.insert(path_of(d.page), (pages.get_cloned(path_of(d.page)) ?? 0.0) + n)
+    }
+    let days = std.num.clamp(to - from + 1, 1, 500).to_f64()
+    let whole = if search { all } else { all / 0.52 }
+    let main = if by.len() > 0 { by[0].clone() } else { "" }
+    if by.contains("date") { for d in from..to + 1 { rows.push(([iso_day(d * DAY_MS).replace("-", "")], whole * mood(d))) } } else if by.any({ b => b.starts_with("landingPage") || b == "pagePath" }) && !by.contains("eventName") {
+        for (k, n) in pages.entries() { rows.push(([k.clone()], n * days * (if search { 1.0 } else { 1.0 / 0.52 }))) }
+    } else if by.contains("eventName") { for (name, share) in DEEDS { if by.len() == 1 { rows.push(([name.clone()], whole * days * share)) } else { for (k, n) in pages.entries() { rows.push(([name.clone(), k.clone()], n * days * share)) } } } } else if main.contains("Channel") { for (name, _, share) in CHANNELS { rows.push(([name.clone()], all / 0.52 * days * share)) } } else if main.contains("Source") { for (_, name, share) in CHANNELS { rows.push(([name.clone()], all / 0.52 * days * share)) } } else if main == "country" { for (name, share) in LANDS { rows.push(([name.clone()], whole * days * share)) } } else if main == "deviceCategory" { for (name, share) in SEEN_ON { rows.push(([name.lower()], whole * days * share)) } } else if main == "newVsReturning" { for (name, share) in BACK { rows.push(([name.clone()], whole * days * share)) } } else if main == "searchTerm" { for g in GOODS { rows.push(([g.0.clone()], whole * days * 0.01 * (0.3 + roll(g.0)))) } } else if main == "itemName" { for g in GOODS { rows.push(([capital(g.0)], whole * days * 0.05 * (0.2 + roll(g.0)))) } } else { rows.push(([], whole * days)) }
+    if !by.contains("date") { rows.sort_by({ a, b => if a.1 > b.1 { .Less } else { .Greater } }) }
+    let start = j.count(0, "offset")
+    let limit = if j.count(0, "limit") > 0 { j.count(0, "limit") } else { 1000 }
+    let out: Vec<str> = []
+    for i in std.num.min(start, rows.len())..std.num.min(start + limit, rows.len()) {
+        let (keys, n) = rows[i].clone()
+        let r = roll(std.text.join(keys, "|"))
+        let values: Vec<str> = []
+        for m in count { values.push("{\"value\":\"${digits(match m {
+            "sessions" | "eventCount" | "screenPageViews" | "itemsViewed" => n.round()
+            "totalUsers" | "activeUsers" => (n * 0.84).round()
+            "engagedSessions" => (n * (0.5 + r * 0.25)).round()
+            "engagementRate" => 0.5 + r * 0.25
+            "bounceRate" => 0.5 - r * 0.25
+            "averageSessionDuration" | "userEngagementDuration" => 50.0 + r * 140.0
+            "keyEvents" | "transactions" | "ecommercePurchases" | "itemsPurchased" => (n * (0.012 + r * 0.04)).round()
+            "itemsAddedToCart" => (n * 0.11).round()
+            "purchaseRevenue" | "itemRevenue" | "totalRevenue" => (n * (0.012 + r * 0.04)).round() * (24.0 + (r * 60.0).round())
+            _ => n.round()
+        }, 4)}\"}") }
+        out.push("{\"dimensionValues\":[${std.text.join(["{\"value\":${std.json.encode(k)}}" for k in keys], ",")}],\"metricValues\":[${std.text.join(values, ",")}]}")
+    }
+    "{\"rows\":[${std.text.join(out, ",")}],\"rowCount\":${rows.len()}}"
+}

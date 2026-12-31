@@ -1,0 +1,149 @@
+/// What Google itself knows about your website: Search Console and Analytics. Both go through treg, where you connect
+/// your Google account once. They are free.
+namespace bloodseo
+
+const CONSOLE: str = "google-search-console/webmasters/v3/sites"
+
+priv fn free_question(path: str, body: str, keep: i64) -> Question { Question { path: path.clone(), body: body.clone(), price: .Some(0.0), keep } }
+
+/// The properties that this Google account can read.
+pub fn console_sites_question() -> Question { free_question(CONSOLE, "", HOUR_MS) }
+
+pub fn read_console_sites(j: Json) -> Vec<(str, str)> { [(j.text(i, "siteUrl"), j.text(i, "permissionLevel")) for i in j.items(0, "siteEntry") if j.text(i, "siteUrl").len() > 0] }
+
+/// The property that fits a website best: the whole domain first.
+pub fn best_property(list: Vec<(str, str)>, site: str) -> str {
+    for (url, may) in list { if url == "sc-domain:$site" && may != "siteUnverifiedUser" { return url.clone() } }
+    for (url, may) in list { if bare_site(url) == site && !url.starts_with("sc-domain:") && may != "siteUnverifiedUser" { return url.clone() } }
+    for (url, _) in list { if url.starts_with("sc-domain:") && is_on(site, url[10..].clone()) { return url.clone() } }
+    ""
+}
+
+@derive(Eq)
+pub struct ConsoleAsk {
+    pub site: str = ""
+    pub from: str = ""
+    pub to: str = ""
+    /// `query`, `page`, `country`, `device` or `date`.
+    pub by: Vec<str> = []
+    pub rows: u64 = 1000
+    pub start: u64 = 0
+    /// JSON of filters: `{"dimension":"page","operator":"equals","expression":"…"}`.
+    pub filters: Vec<str> = []
+    pub kind: str = "web"
+    pub fresh: bool = false
+}
+
+pub fn console_question(a: ConsoleAsk) -> Question {
+    let filters = if a.filters.len() > 0 { ",\"dimensionFilterGroups\":[{\"groupType\":\"and\",\"filters\":[${std.text.join(a.filters, ",")}]}]" } else { "" }
+    let by = if a.by.len() > 0 { ",\"dimensions\":${words_json(a.by)}" } else { "" }
+    free_question("$CONSOLE/${encode(a.site)}/searchAnalytics/query", "{\"startDate\":\"${a.from}\",\"endDate\":\"${a.to}\"$by,\"rowLimit\":${a.rows},\"startRow\":${a.start},\"type\":\"${a.kind}\"${if a.fresh { ",\"dataState\":\"all\"" } else { "" }}$filters}", 6 * HOUR_MS)
+}
+
+/// Clicks, how often it was shown, and the average place, for one query, page or day.
+@derive(std.Json, Eq)
+pub struct ConsoleRow { pub keys: Vec<str> = [], pub clicks: f64 = 0.0, pub shown: f64 = 0.0, pub place: f64 = 0.0 }
+
+pub fn read_console(j: Json) -> Vec<ConsoleRow> { [ConsoleRow { keys: j.texts(i, "keys"), clicks: j.num(i, "clicks"), shown: j.num(i, "impressions"), place: j.num(i, "position") } for i in j.items(0, "rows")] }
+
+pub fn ConsoleRow.rate(r: ConsoleRow) -> f64 { if r.shown > 0.0 { r.clicks / r.shown } else { 0.0 } }
+
+pub fn inspect_question(site: str, url: str) -> Question { free_question("google-search-console/v1/urlInspection/index:inspect", "{\"inspectionUrl\":${std.json.encode(url)},\"siteUrl\":${std.json.encode(site)}}", HOUR_MS) }
+
+/// What Google says about one page: a verdict, and why.
+pub struct Inspected { pub good: bool, pub state: str, pub crawled: str, pub google: str, pub own: str, pub robots: str, pub fetch: str }
+
+pub fn read_inspected(j: Json) -> Inspected {
+    let r = "inspectionResult.indexStatusResult"
+    Inspected { good: j.text(0, "$r.verdict") == "PASS", state: j.text(0, "$r.coverageState"), crawled: j.text(0, "$r.lastCrawlTime"), google: j.text(0, "$r.googleCanonical"), own: j.text(0, "$r.userCanonical"), robots: j.text(0, "$r.robotsTxtState"), fetch: j.text(0, "$r.pageFetchState") }
+}
+
+/// A stretch of days, and the one of the same length before it. Google is about three days behind.
+pub fn stretch(days: i64, now: i64) -> (str, str, str, str) {
+    let end = floor_div(now, DAY_MS) - 3
+    (iso_day((end - days + 1) * DAY_MS), iso_day(end * DAY_MS), iso_day((end - 2 * days + 1) * DAY_MS), iso_day((end - days) * DAY_MS))
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Analytics
+
+pub fn analytics_list_question() -> Question { free_question("google-analytics/v1beta/accountSummaries", "", HOUR_MS) }
+
+/// Number, name, and the account it is in.
+pub fn read_analytics_list(j: Json) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = []
+    for a in j.items(0, "accountSummaries") { for p in j.items(a, "propertySummaries") { out.push((j.text(p, "property").replace("properties/", ""), j.text(p, "displayName"), j.text(a, "account").replace("accounts/", ""))) } }
+    out
+}
+
+pub struct VisitAsk {
+    pub from: str = ""
+    pub to: str = ""
+    pub by: Vec<str> = []
+    pub count: Vec<str> = []
+    /// Only visits that came from search engines.
+    pub search: bool = true
+    /// One more condition as JSON.
+    pub also: str = ""
+    pub rows: u64 = 100
+    pub start: u64 = 0
+    pub order: str = ""
+}
+
+const FROM_SEARCH: str = "{\"filter\":{\"fieldName\":\"sessionDefaultChannelGroup\",\"stringFilter\":{\"matchType\":\"EXACT\",\"value\":\"Organic Search\"}}}"
+
+pub fn visits_question(property: str, a: VisitAsk) -> Question {
+    let conditions: Vec<str> = []
+    if a.search { conditions.push(FROM_SEARCH.clone()) }
+    if a.also.len() > 0 { conditions.push(a.also.clone()) }
+    let filter = if conditions.len() == 0 { "" } else if conditions.len() == 1 { ",\"dimensionFilter\":${conditions[0]}" } else { ",\"dimensionFilter\":{\"andGroup\":{\"expressions\":[${std.text.join(conditions, ",")}]}}" }
+    let order = if a.order.len() > 0 { a.order.clone() } else if a.by.contains("date") { "{\"dimension\":{\"dimensionName\":\"date\"}}" } else { "{\"metric\":{\"metricName\":\"${a.count[0]}\"},\"desc\":true}" }
+    free_question("google-analytics/v1beta/properties/$property:runReport", "{\"dateRanges\":[{\"startDate\":\"${a.from}\",\"endDate\":\"${a.to}\"}],\"dimensions\":[${std.text.join(["{\"name\":\"$n\"}" for n in a.by], ",")}],\"metrics\":[${std.text.join(["{\"name\":\"$n\"}" for n in a.count], ",")}]$filter,\"orderBys\":[$order],\"limit\":${a.rows},\"offset\":${a.start}}", 6 * HOUR_MS)
+}
+
+/// The names and the numbers of every row.
+pub fn read_visits(j: Json) -> Vec<(Vec<str>, Vec<f64>)> { [([j.text(d, "value") for d in j.items(i, "dimensionValues")], [j.num(m, "value") for m in j.items(i, "metricValues")]) for i in j.items(0, "rows")] }
+
+// ---------------------------------------------------------------------------------------------------------
+// Telling search engines that pages changed
+
+/// Asks a website for a small file, to see whether the key is there.
+pub fn indexnow(urls: Vec<str>, key: str) -> Vec<(str, str)> needs { Web, http.Client, std.sys.Clock } {
+    let hosts: Vec<str> = []
+    for u in urls { if !hosts.contains(origin_of(u)) { hosts.push(origin_of(u)) } }
+    let out: Vec<(str, str)> = []
+    for h in hosts {
+        let file = "$h/$key.txt"
+        let g = get(file, 15)
+        if g.status != 200 || g.body.trim() != key {
+            out.push((h.clone(), "The key isn't there yet. Put a file at $file with only this in it: $key"))
+            continue
+        }
+        let mine: Vec<str> = [u.clone() for u in urls if origin_of(u) == h]
+        let body = "{\"host\":${std.json.encode(h.split("://")[1])},\"key\":\"$key\",\"keyLocation\":${std.json.encode(file)},\"urlList\":${words_json(mine)}}"
+        let r: Result<Back, Unreachable> = try Web.send(Letter { method: "POST", url: "https://api.indexnow.org/indexnow", headers: [("Content-Type", "application/json; charset=utf-8")], body, secs: 20 })
+        out.push((h.clone(), match r {
+            .Ok(b) if b.status == 200 || b.status == 202 => "${count_of(mine.len(), "page", "pages")} sent."
+            .Ok(b) => "IndexNow answered with ${b.status}."
+            .Err(e) => "IndexNow can't be reached: ${e.why}"
+        }))
+    }
+    out
+}
+
+test "which property fits" {
+    let list: Vec<(str, str)> = [("https://www.a.example/", "siteOwner"), ("sc-domain:b.example", "siteOwner"), ("sc-domain:a.example", "siteUnverifiedUser")]
+    assert best_property(list, "a.example") == "https://www.a.example/" && best_property(list, "shop.b.example") == "sc-domain:b.example" && best_property(list, "c.example") == ""
+    let (a, b, c, d) = stretch(28, read_time("2026-12-31") ?? 0)
+    assert a == "2026-12-01" && b == "2026-12-28" && c == "2026-11-03" && d == "2026-11-30"
+}
+
+test "questions for Google" {
+    let q = console_question(ConsoleAsk { site: "sc-domain:a.example", from: "2026-12-01", to: "2026-12-28", by: ["query"], rows: 5 })
+    assert q.path == "google-search-console/webmasters/v3/sites/sc-domain%3Aa.example/searchAnalytics/query" && Json.read(q.body) is .Some(_) && q.cost() == 0.0
+    let v = visits_question("123", VisitAsk { from: "2026-12-01", to: "2026-12-28", by: ["landingPage"], count: ["sessions"] })
+    let j = Json.read(v.body) ?? Json {}
+    assert j.text(0, "dimensionFilter.filter.fieldName") == "sessionDefaultChannelGroup" && j.text(0, "orderBys.0.metric.metricName") == "sessions" && v.path.ends_with("/properties/123:runReport")
+    let r = read_console(Json.read(r#"{"rows":[{"keys":["stake"],"clicks":5,"impressions":50,"position":4.2}]}"#) ?? Json {})
+    assert r[0].rate() == 0.1 && r[0].keys == ["stake"]
+}

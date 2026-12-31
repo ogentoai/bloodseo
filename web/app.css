@@ -169,6 +169,7 @@ a.figure:hover span { color: var(--ink) }
 .table td:last-child, .table th:last-child { padding-right: 0 }
 .table .n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap }
 .table .t { white-space: nowrap; color: var(--soft) }
+.table i { font-style: normal }
 .table .small { font-size: 14px; color: var(--soft) }
 .table tr[data-to] { cursor: pointer }
 .table tr[data-to]:hover td { background: var(--raised) }

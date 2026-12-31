@@ -32,6 +32,8 @@ pub struct Project {
     /// The property in Search Console and the one in Google Analytics.
     pub console: str = ""
     pub analytics: str = ""
+    /// The key that tells other search engines that this website is ours.
+    pub indexnow: str = ""
 }
 
 pub fn projects() -> Vec<Project> needs { Vault } { load<Vec<Project>>("projects.json", []) }

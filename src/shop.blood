@@ -3,7 +3,7 @@ namespace bloodseo
 
 /// Fills the folder of the demo for the first time.
 pub fn set_up_demo(port: u64, now: i64) needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
-    let p = Project { name: SHOP_NAME, site: SHOP, brand: "Van Helsing Supplies", market: Market { country: 2826 }, rivals: [Known { site: "stakesandmore.example", note: "The biggest one for stakes" }, Known { site: "transylvania-outfitters.example", note: "Sells whole kits, and travels" }, Known { site: "holywaterdirect.example" }] }
+    let p = Project { name: SHOP_NAME, site: SHOP, brand: "Van Helsing Supplies", market: Market { country: 2826 }, console: "sc-domain:vanhelsing.example", analytics: "18970526", rivals: [Known { site: "stakesandmore.example", note: "The biggest one for stakes" }, Known { site: "transylvania-outfitters.example", note: "Sells whole kits, and travels" }, Known { site: "holywaterdirect.example" }] }
     set_note(mut p, "business_overview", "A web shop for vampire hunters, from beginners to people who do it every night. It sells stakes, holy water, garlic and whole kits, and delivers before sunset.")
     set_note(mut p, "current_goal", "Be in the first three for wooden stakes and holy water before the next full moon.")
     let id = make_project(p.clone(), now)?

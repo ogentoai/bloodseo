@@ -1,0 +1,204 @@
+/// Your own numbers of Google: Search Console and Analytics.
+namespace bloodseo
+
+const G_TABS: [(str, str); 7] = [("", "Searches"), ("near", "Nearly there"), ("pages", "Pages"), ("countries", "Countries"), ("devices", "Devices"), ("visits", "Visitors"), ("check", "Check a page")]
+const G_RANGES: [(str, str); 4] = [("7", "7 days"), ("28", "28 days"), ("90", "3 months"), ("365", "Year")]
+
+pub fn console_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
+    let bad: Option<str> = .None
+    if v.ask.post { match change_console(v) { .Ok(to) => return see_other(to), .Err(why) => bad = .Some(why.clone()) } }
+    let tab = v.ask.get("tab")
+    if v.p.console.len() == 0 || tab == "set" { return connect_google(v, bad) }
+    let range = v.ask.get("days")
+    if !G_RANGES.any({ r => r.0 == range }) { range = "28" }
+    let days = std.num.parse_i64(range) ?? 28
+    let (from, to, was_from, was_to) = stretch(days, v.ask.now)
+    let here = "${v.to("/console")}?days=$range"
+    let names: Vec<(str, str)> = [("$here&tab=${t.0}", t.1.clone()) for t in G_TABS]
+    let name = "Searches"
+    for (k, n) in G_TABS { if k == tab { name = n.clone() } }
+    let ranges: Vec<(str, str)> = [("${v.to("/console")}?tab=$tab&days=${r.0}", r.1.clone()) for r in G_RANGES]
+    let long = ""
+    for (k, n) in G_RANGES { if k == range { long = n.clone() } }
+    let out = "<div class=\"top\"><h1>${esc(v.p.console.replace("sc-domain:", ""))}</h1>${tabs(ranges, long)}</div>${no_answer(bad)}<div class=\"stack\">"
+    let r: Result<(), NoAnswer> = try {
+        if tab == "visits" { out.push(visitors_part(v, from, to, was_from, was_to, names)?) } else if tab == "check" { out.push("${tabs(names, name)}${check_part(v)?}") } else { out.push(searches_part(v, tab, from, to, was_from, was_to, names, name)?) }
+    }
+    if r is .Err(e) { out.push("${tabs(names, name)}<p class=\"wrong\">${esc(google_no(e))}</p><p><a class=\"button quiet\" href=\"${v.to("/console")}?tab=set\">Connect again</a></p>") }
+    out.push("</div>")
+    v.page("Search Console", "/console", out)
+}
+
+/// treg says no in the same way when a token is wrong and when no Google account is connected.
+pub fn google_no(e: NoAnswer) -> str { match e { .NoToken { why } => "$why Is your Google account connected at treg.to?", _ => e.say() } }
+
+priv fn connect_google(v: View, bad: Option<str>) -> http.Response needs { Vault } {
+    let sites = if known(console_sites_question()) is .Some(a) { read_console_sites(a.json) } else { [] }
+    let list = if known(analytics_list_question()) is .Some(a) { read_analytics_list(a.json) } else { [] }
+    let picked = if v.p.console.len() > 0 { v.p.console.clone() } else { best_property(sites, v.p.site) }
+    let out = "<div class=\"top\"><h1>Search Console</h1></div>${no_answer(bad)}<div class=\"stack\"><p class=\"say\">Google tells you itself what people searched for before they clicked on you. That is free, and it is about you only.</p><ol class=\"steps\"><li><h2>Connect your Google account at treg</h2><p>Open <a href=\"https://treg.to/app\" rel=\"noreferrer noopener\" target=\"_blank\">your dashboard at treg</a>, and connect Google Search Console. Connect Google Analytics too, if you have it. treg keeps the connection, and Blood SEO only reads through it.</p></li><li><h2>Choose the website</h2>"
+    if sites.len() == 0 { out.push("<form method=\"post\">${hidden("do", "sites")}<button>Look for my websites</button></form>") } else {
+        let opts: Vec<(str, str)> = [(s.0.clone(), s.0.replace("sc-domain:", "")) for s in sites]
+        let more: Vec<(str, str)> = [("", "No Analytics")]
+        for x in list { more.push((x.0.clone(), "${x.1} (${x.0})")) }
+        out.push("<form method=\"post\" class=\"make\">${hidden("do", "choose")}<label class=\"field\">Search Console${choose("console", "Search Console", opts, picked)}</label><label class=\"field\">Google Analytics${choose("analytics", "Google Analytics", more, if v.p.analytics.len() > 0 { v.p.analytics } else if list.len() == 1 { list[0].0 } else { "" })}</label><div class=\"line\"><button>Save</button><button class=\"quiet\" name=\"do\" value=\"sites\">Look again</button></div></form>")
+    }
+    out.push("</li></ol></div>")
+    v.page("Search Console", "/console", out)
+}
+
+priv fn change_console(v: View) -> Result<str, str> needs { Vault, Source, std.sys.Clock } {
+    let q = v.ask.clone()
+    let here = v.to("/console")
+    match q.get("do") {
+        "sites" => {
+            let a = console_sites_question()
+            a.again = true
+            let r: Result<Answered, NoAnswer> = try ask(a)
+            if r is .Err(e) { return .Err(google_no(e)) }
+            // Without Analytics there is still a lot to see.
+            let b = analytics_list_question()
+            b.again = true
+            let _: Option<Answered> = try ask(b)
+            if r is .Ok(x) { if read_console_sites(x.json).len() == 0 { return .Err("This Google account has no websites in Search Console.") } }
+            .Ok("$here?tab=set")
+        }
+        "choose" => {
+            let done: Option<bool> = try change_project(v.p.id, { mut p =>
+                p.console = q.get("console")
+                p.analytics = q.get("analytics")
+            })
+            if done is .None { .Err("The disk didn't take it. Try again.") } else { .Ok(here) }
+        }
+        "check" => .Ok("$here?tab=check&url=${encode(q.get("url").trim())}")
+        _ => .Ok(here)
+    }
+}
+
+/// The change next to the period before, in percent. For a place, less is better.
+priv fn versus(now: f64, was: f64, less: bool) -> str {
+    if was <= 0.0 || now <= 0.0 { return "" }
+    if less {
+        let d = was - now
+        if d.abs() < 0.05 { return "" }
+        return " <i class=\"${if d > 0.0 { "up" } else { "down" }}\">${if d > 0.0 { "+" } else { "-" }}${digits(d.abs(), 1)}</i>"
+    }
+    let p = ((now / was - 1.0) * 100.0).round()
+    if p == 0.0 || p.abs() > 999.0 { "" } else { " <i class=\"${if p > 0.0 { "up" } else { "down" }}\">${if p > 0.0 { "+" } else { "" }}${show_num(p)}%</i>" }
+}
+
+/// A country by the three letters that Google uses.
+priv fn country_by_three(s: str) -> str {
+    for (k, n) in [("gbr", "United Kingdom"), ("usa", "United States"), ("nld", "Netherlands"), ("deu", "Germany"), ("fra", "France"), ("bel", "Belgium"), ("esp", "Spain"), ("ita", "Italy"), ("rou", "Romania"), ("hun", "Hungary"), ("can", "Canada"), ("aus", "Australia"), ("ind", "India"), ("irl", "Ireland"), ("pol", "Poland"), ("swe", "Sweden"), ("dnk", "Denmark"), ("nor", "Norway"), ("che", "Switzerland"), ("aut", "Austria"), ("prt", "Portugal"), ("bra", "Brazil"), ("mex", "Mexico"), ("tur", "Turkey"), ("jpn", "Japan"), ("zaf", "South Africa"), ("nzl", "New Zealand"), ("phl", "Philippines"), ("idn", "Indonesia"), ("sgp", "Singapore")] { if k == s.lower() { return n.clone() } }
+    s.upper()
+}
+
+priv fn searches_part(v: View, tab: str, from: str, to: str, was_from: str, was_to: str, names: Vec<(str, str)>, name: str) -> str needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
+    let site = v.p.console.clone()
+    let by: str = match tab { "pages" => "page", "countries" => "country", "devices" => "device", _ => "query" }
+    let near = tab == "near"
+    let base = ConsoleAsk { site: site.clone(), from: from.clone(), to: to.clone() }
+    let list: Vec<Question> = [
+        console_question(ConsoleAsk { site: site.clone(), from: from.clone(), to: to.clone() }), console_question(ConsoleAsk { site: site.clone(), from: was_from.clone(), to: was_to.clone() }),
+        console_question(ConsoleAsk { site: site.clone(), from: from.clone(), to: to.clone(), by: ["date"], rows: 500 }), console_question(ConsoleAsk { site: site.clone(), from: from.clone(), to: to.clone(), by: [by.clone()], rows: if near { 25_000 } else { 500 } }),
+        console_question(ConsoleAsk { site: site.clone(), from: was_from.clone(), to: was_to.clone(), by: [by.clone()], rows: if near { 25_000 } else { 1000 } }),
+    ]
+    let all = std.tasks.run_workers(5, { i =>
+        let r: Result<Answered, NoAnswer> = try ask(list[i])
+        r
+    })
+    let rows: Vec<Vec<ConsoleRow>> = []
+    for r in all { rows.push(match r { .Ok(a) => read_console(a.json), .Err(e) => fail e.clone() }) }
+    let now = if rows[0].len() > 0 { rows[0][0].clone() } else { ConsoleRow {} }
+    let was = if rows[1].len() > 0 { rows[1][0].clone() } else { ConsoleRow {} }
+    let _ = base.rows
+    let out = "<div class=\"figures\">${figure("${short(now.clicks)}${versus(now.clicks, was.clicks, false)}", "clicks")}${figure("${short(now.shown)}${versus(now.shown, was.shown, false)}", "times shown")}${figure("${digits(now.rate() * 100.0, 1)}%${versus(now.rate(), was.rate(), false)}", "of them clicked")}${figure("${digits(now.place, 1)}${versus(now.place, was.place, true)}", "is your average place")}</div>"
+    let line = Series { unit: "clicks" }
+    for r in rows[2] { if read_time(if r.keys.len() > 0 { r.keys[0] } else { "" }) is .Some(t) {
+        line.values.push(r.clicks)
+        line.labels.push(day_name(t, v.ask.now))
+    } }
+    let n = line.values.len()
+    let step = std.num.max((n + 5) / 6, 1)
+    for i in 0..n { if (i % step == 0 && i + step / 2 < n) || i + 1 == n { line.marks.push((i, line.labels[i].clone())) } }
+    out.push("<section><header><h2>Clicks</h2><span class=\"soft\">${line.labels.len()} days, until ${day_name(read_time(to) ?? 0, v.ask.now)}</span></header>${line_chart(line)}</section>${tabs(names, name)}")
+    let shown = rows[3].clone()
+    if near {
+        shown.retain({ r => r.place >= 3.5 && r.place <= 20.0 && r.shown >= 20.0 })
+        shown.sort_by({ a, b => if a.shown > b.shown { .Less } else if a.shown < b.shown { .Greater } else { .Equal } })
+        out.push("<p class=\"say\">People see you for these, and you are 4th to 20th. A small push brings the most here.</p>")
+    }
+    if shown.len() == 0 {
+        out.push("<p class=\"say\">There is nothing here for these days.</p>")
+        return out
+    }
+    let head = match by { "page" => "Page", "country" => "Country", "device" => "Device", _ => "Search" }
+    out.push("<div class=\"scroll\"><table class=\"table\"><thead><tr><th>$head</th><th class=\"n\">Clicks</th><th class=\"n\"></th><th class=\"n\">Shown</th><th class=\"n wide\">Clicked</th><th class=\"n\">Place</th><th class=\"wide\"></th></tr></thead><tbody>")
+    for i in 0..std.num.min(shown.len(), 200) {
+        let r = shown[i].clone()
+        let key = if r.keys.len() > 0 { r.keys[0].clone() } else { "" }
+        let old = ConsoleRow {}
+        for x in rows[4] { if x.keys.len() > 0 && x.keys[0] == key { old = x.clone() } }
+        let cell = match by {
+            "page" => link_out(key, clip(path_of(key), 90))
+            "country" => country_by_three(key)
+            "device" => capital(key.lower())
+            _ => "<a href=\"${v.to("/keyword")}?q=${encode(key)}\">${esc(key)}</a>"
+        }
+        let d = r.clicks - old.clicks
+        let change = if rows[4].len() == 0 || d == 0.0 { "" } else if d > 0.0 { "<span class=\"up\">+${short(d)}</span>" } else { "<span class=\"down\">-${short(0.0 - d)}</span>" }
+        out.push("<tr><td>$cell</td><td class=\"n\">${short(r.clicks)}</td><td class=\"n\">$change</td><td class=\"n\">${short(r.shown)}</td><td class=\"n wide\">${digits(r.rate() * 100.0, 1)}%</td><td class=\"n\">${digits(r.place, 1)}</td><td class=\"wide\">${if old.place > 0.0 { versus(r.place, old.place, true) } else { "" }}</td></tr>")
+    }
+    out.push("</tbody></table></div>")
+    out
+}
+
+priv fn check_part(v: View) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let url = v.ask.get("url").trim()
+    if url.starts_with("/") { url = "https://${v.p.site}$url" }
+    let out = "<form class=\"line\">${hidden("tab", "check")}<input class=\"grow\" name=\"url\" value=\"${esc(url)}\" placeholder=\"https://${v.p.site}/a-page\" aria-label=\"The address of a page\" required><button>Is it in Google?</button></form>"
+    if url.len() == 0 { return out }
+    let a = ask(inspect_question(v.p.console, clean_url(url, "")))?
+    let i = read_inspected(a.json)
+    out.push("<p class=\"say\">${if i.good { "Yes, this page is in Google." } else { "<span class=\"down\">No, this page isn't in Google.</span>" }}</p><dl><dt>Google says</dt><dd>${esc(i.state)}</dd><dt>Last read</dt><dd>${if read_time(i.crawled) is .Some(t) { ago(v.ask.now - t) } else { "never" }}</dd><dt>The page that counts</dt><dd>${esc(if i.google.len() > 0 { i.google } else { "unknown" })}</dd><dt>What you say counts</dt><dd>${esc(if i.own.len() > 0 { i.own } else { "nothing" })}</dd><dt>robots.txt</dt><dd>${if i.robots == "ALLOWED" { "Lets Google in" } else { esc(i.robots.lower().replace("_", " ")) }}</dd></dl>")
+    out
+}
+
+priv fn visitors_part(v: View, from: str, to: str, was_from: str, was_to: str, names: Vec<(str, str)>) -> str needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
+    let p = v.p.analytics.clone()
+    if p.len() == 0 { return "${tabs(names, "Visitors")}<p class=\"say\">Connect Google Analytics to see what people do after they clicked.</p><p><a class=\"button\" href=\"${v.to("/console")}?tab=set\">Connect it</a></p>" }
+    let sums: Vec<str> = ["sessions", "totalUsers", "engagementRate", "keyEvents"]
+    let list: Vec<Question> = [
+        visits_question(p, VisitAsk { from: from.clone(), to: to.clone(), count: sums.clone() }), visits_question(p, VisitAsk { from: was_from.clone(), to: was_to.clone(), count: sums.clone() }),
+        visits_question(p, VisitAsk { from: from.clone(), to: to.clone(), by: ["date"], count: ["sessions"], rows: 500 }), visits_question(p, VisitAsk { from: from.clone(), to: to.clone(), by: ["landingPagePlusQueryString"], count: ["sessions", "engagementRate", "keyEvents"], rows: 50 }),
+        visits_question(p, VisitAsk { from: from.clone(), to: to.clone(), by: ["sessionDefaultChannelGroup"], count: ["sessions", "keyEvents"], search: false, rows: 12 }),
+    ]
+    let all = std.tasks.run_workers(5, { i =>
+        let r: Result<Answered, NoAnswer> = try ask(list[i])
+        r
+    })
+    let rows: Vec<Vec<(Vec<str>, Vec<f64>)>> = []
+    for r in all { rows.push(match r { .Ok(a) => read_visits(a.json), .Err(e) => fail e.clone() }) }
+    let none: Vec<f64> = [0.0, 0.0, 0.0, 0.0]
+    let now = if rows[0].len() > 0 { rows[0][0].1.clone() } else { none.clone() }
+    let was = if rows[1].len() > 0 { rows[1][0].1.clone() } else { none.clone() }
+    let out = "<div class=\"figures\">${figure("${short(now[0])}${versus(now[0], was[0], false)}", "visits from search engines")}${figure("${short(now[1])}${versus(now[1], was[1], false)}", "people")}${figure("${digits(now[2] * 100.0, 0)}%${versus(now[2], was[2], false)}", "stayed to look around")}${figure("${short(now[3])}${versus(now[3], was[3], false)}", "did what you hoped")}</div>"
+    let line = Series { unit: "visits" }
+    for (keys, x) in rows[2] {
+        let d = if keys.len() > 0 { keys[0].clone() } else { "" }
+        if d.len() == 8 { if read_time("${d[0..4]}-${d[4..6]}-${d[6..8]}") is .Some(t) {
+            line.values.push(x[0])
+            line.labels.push(day_name(t, v.ask.now))
+        } }
+    }
+    let n = line.values.len()
+    let step = std.num.max((n + 5) / 6, 1)
+    for i in 0..n { if (i % step == 0 && i + step / 2 < n) || i + 1 == n { line.marks.push((i, line.labels[i].clone())) } }
+    out.push("<section><header><h2>Visits from search engines</h2></header>${line_chart(line)}</section>${tabs(names, "Visitors")}<div class=\"pair\"><section><header><h2>Where they come in</h2></header><div class=\"scroll\"><table class=\"table\"><thead><tr><th>Page</th><th class=\"n\">Visits</th><th class=\"n wide\">Stayed</th><th class=\"n\">Did it</th></tr></thead><tbody>")
+    for (keys, x) in rows[3] { out.push("<tr><td>${esc(clip(if keys.len() > 0 { keys[0] } else { "" }, 80))}</td><td class=\"n\">${short(x[0])}</td><td class=\"n wide\">${digits(x[1] * 100.0, 0)}%</td><td class=\"n\">${short(x[2])}</td></tr>") }
+    out.push("</tbody></table></div></section><section><header><h2>How they come</h2></header><ul class=\"rows\">")
+    let most = if rows[4].len() > 0 { std.f64.max(rows[4][0].1[0], 1.0) } else { 1.0 }
+    for (keys, x) in rows[4] { out.push("<li><span class=\"row\" style=\"--w:${digits(x[0] / most * 100.0, 1)}%\"><span>${esc(if keys.len() > 0 { keys[0] } else { "" })}</span><b>${short(x[0])}</b></span></li>") }
+    out.push("</ul></section></div>")
+    out
+}
