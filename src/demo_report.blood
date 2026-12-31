@@ -1,0 +1,94 @@
+/// The report that is in the demo already, made from the page that every agent starts with.
+namespace bloodseo
+
+priv struct Chance { w: Wish, place: u64, room: f64 }
+
+/// The keywords about holy water, with the ones first that would bring the most if the shop were third.
+priv fn chances(now: i64) -> Vec<Chance> {
+    let out: Vec<Chance> = []
+    for w in wishes() {
+        if !w.word.contains("holy water") { continue }
+        let place = place_of(standees(w, floor_div(now, DAY_MS), 0, false), SHOP)
+        out.push(Chance { w: w.clone(), place, room: w.volume * std.f64.max(clicks_at(3) - clicks_at(place), 0.0) })
+    }
+    out.sort_by({ a, b => if a.room > b.room { .Less } else if a.room < b.room { .Greater } else if a.w.volume > b.w.volume { .Less } else { .Greater } })
+    out
+}
+
+priv fn chance_for(all: Vec<Chance>, word: str) -> Chance {
+    for c in all { if c.w.word == word { return Chance { w: c.w.clone(), place: c.place, room: c.room } } }
+    Chance { w: wish_for(word), place: 0, room: 0.0 }
+}
+
+priv fn searched(c: Chance) -> str { with_commas(c.w.volume.to_u64()) }
+
+priv fn facts(c: Chance) -> str {
+    "<div class=\"facts\"><div><b>${searched(c)}</b><span>est. searches a month</span></div><div><b>#${c.place}</b><span>your place now</span></div><div><b>${show_num(c.w.hard)}</b><span>of 100 for difficulty</span></div></div>"
+}
+
+const PLAN: [str; 4] = ["holy water", "best holy water", "what is holy water", "holy water near me"]
+
+priv fn rows_of(all: Vec<Chance>, from: u64, to: u64) -> str {
+    let out = "<table><thead><tr><th>Keyword</th><th class=\"n\">Searches a month, est.</th><th class=\"n\">Difficulty</th><th class=\"n\">Your place</th></tr></thead><tbody>"
+    for i in from..std.num.min(to, all.len()) {
+        let c = all[i]
+        out.push("<tr${if is_one_of(PLAN, c.w.word) { " class=\"pick\"" } else { "" }}><td>${esc(c.w.word)}</td><td class=\"n\">${searched(c)}</td><td class=\"n\">${show_num(c.w.hard)}</td><td class=\"n\">${c.place}</td></tr>")
+    }
+    "$out</tbody></table>"
+}
+
+/// The title, the summary and the page.
+pub fn example_report(now: i64) -> (str, str, str) {
+    let title = "Keyword research: holy water"
+    let all = chances(now)
+    let (main, best, what, near) = (chance_for(all, "holy water"), chance_for(all, "best holy water"), chance_for(all, "what is holy water"), chance_for(all, "holy water near me"))
+    let both = with_commas((main.w.volume + best.w.volume).to_u64())
+    let c = Civil.of(now)
+    let day = "${c.day} ${month_name(c.month)} ${c.year}"
+    let starter = tool_report_format()
+    let parts = starter.split("```html\n")
+    let page = parts[parts.len() - 1].clone()
+    let to = page.find("</head>") ?? 0
+    let head = page[0..to].clone().replace("REPORT TITLE", title)
+    let steps = "<div class=\"do\"><h3>Do this</h3><ol>"
+    page = "$head</head>
+<body><div class=\"edge\"></div><main>
+<h1>$title</h1>
+<p class=\"by\">$SHOP, United Kingdom, $day</p>
+<p class=\"verdict\">Let your page about holy water say which bottle is the best one. People search $both times a month for “holy water” and “best holy water”, and you are ${nth(main.place)} and ${nth(best.place)}.</p>
+<ol class=\"plan\">
+<li><a href=\"#one\">Compare the bottles on /holy-water</a><span>$both est. searches a month, ${nth(main.place)} and ${nth(best.place)} now</span></li>
+<li><a href=\"#two\">Rewrite the guide about what it is</a><span>${searched(what)} est. searches a month, ${nth(what.place)} now</span></li>
+<li><a href=\"#three\">Say where your shop is</a><span>${searched(near)} est. searches a month, ${nth(near.place)} now</span></li>
+</ol>
+<section class=\"move\" id=\"one\"><h2>Compare the bottles on /holy-water</h2>${facts(best)}
+$steps<li>Change the title of the page:<ul><li>The best holy water, by the bottle or the barrel (draft)</li></ul></li>
+<li>Put a table at the top with the four that you sell: how much is in it, how long it keeps, what it is for, and the price.</li>
+<li>Write under it which one a beginner needs:<ul><li>“Your first night? Take the small spray. It fits in a coat, and one is enough for a corridor.” (draft)</li></ul></li></ol></div>
+<h3>Why</h3><ul><li>The pages above yours compare bottles. Yours only sells them.</li><li>Google knows your page for this already, so it is less work than a new one.</li><li>Nobody can say yet how many of these visitors buy something.</li></ul></section>
+<section class=\"move\" id=\"two\"><h2>Rewrite the guide about what it is</h2>${facts(what)}
+$steps<li>Start with the answer, in one sentence:<ul><li>“Holy water is water that was blessed, and it burns a vampire like boiling oil burns you.” (draft)</li></ul></li>
+<li>Then say in three short parts how it is made, how long it keeps, and how to throw it.</li>
+<li>Link to it from /holy-water and from /kits.</li></ol></div>
+<h3>Why</h3><ul><li>Google shows an AI answer above the results, and takes it from pages that answer right away.</li><li>These people don't buy today. They remember who helped them.</li></ul></section>
+<section class=\"move\" id=\"three\"><h2>Say where your shop is</h2>${facts(near)}
+$steps<li>Put the address, the opening hours and a map at the bottom of /holy-water.</li>
+<li>Add holy water to the services in your profile on Google Maps.</li></ol></div>
+<h3>Why</h3><ul><li>Google puts a map above the other results here. Your shop is the first one on it only close to your door.</li></ul></section>
+<h2>All keywords about holy water</h2><p>The ones on top bring the most if you get into the first three. The marked ones are in the plan.</p>
+${rows_of(all, 0, 8)}
+<details><summary>The other ${all.len() - 8}</summary>${rows_of(all, 8, 100)}</details>
+<h2>How this was made</h2>
+<p>Made with the skill keyword-research of Blood SEO on $day.</p>
+<ul><li>Searches, difficulty and places are for Google in the United Kingdom, on a computer.</li><li>The searches are estimates, and an average of the past year.</li></ul>
+</main></body></html>
+"
+    let summary = "**Let /holy-water say which bottle is the best one.** “holy water” and “best holy water” are searched $both times a month (estimate), and $SHOP is ${nth(main.place)} and ${nth(best.place)}.\n\n1. Compare the bottles on /holy-water: $both searches a month, now ${nth(main.place)} and ${nth(best.place)}.\n2. Rewrite the guide “what is holy water”: ${searched(what)} searches a month, now ${nth(what.place)}.\n3. Say where the shop is, for “holy water near me”: ${searched(near)} searches a month, now ${nth(near.place)}."
+    (title, summary, page)
+}
+
+test "the report of the demo" {
+    let (title, summary, page) = example_report(1_798_700_000_000)
+    assert report_wrong(title, summary, page) is .None
+    assert page.starts_with("<!doctype html>\n<html") && !page.contains("```") && page.contains("<title>Keyword research: holy water</title>") && page.contains(".verdict{") && !page.contains("REPORT TITLE") && !page.contains("#0<")
+}

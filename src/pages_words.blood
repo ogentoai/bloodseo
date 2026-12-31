@@ -238,13 +238,13 @@ pub fn saved_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock
     let rows: Vec<Saved> = [s.clone() for s in all if tag.len() == 0 || s.tags.contains(tag)]
     rows.sort_by({ a, b => by_order(a.w, b.w, by) })
     out.push("<form method=\"post\"><div class=\"scroll\"><table class=\"table\"><thead><tr><th><input type=\"checkbox\" data-all aria-label=\"Tick all\"></th><th>Keyword</th>")
-    for (id, name) in [("volume", "Searches a month"), ("hard", "Difficulty"), ("cpc", "Price of a click")] { out.push("<th class=\"n\"><a href=\"${esc("${v.to("/saved")}?tag=${encode(tag)}&by=$id")}\"${if id == by { " aria-current=\"true\"" } else { "" }}>$name</a></th>") }
-    out.push("<th class=\"wide\">People want to</th><th class=\"wide\">Where</th><th>Tags</th></tr></thead><tbody>")
+    for (id, name) in [("volume", "Searches a month"), ("hard", "Difficulty"), ("cpc", "Price of a click")] { out.push("<th class=\"n${if id == "cpc" { " wide" } else { "" }}\"><a href=\"${esc("${v.to("/saved")}?tag=${encode(tag)}&by=$id")}\"${if id == by { " aria-current=\"true\"" } else { "" }}>$name</a></th>") }
+    out.push("<th class=\"wide\">People want to</th><th class=\"wide\">Where</th><th class=\"wide\">Tags</th></tr></thead><tbody>")
     let unknown: u64 = 0
     for s in rows {
         if s.w.volume is .None { unknown += 1 }
         let to = esc("${v.to("/keyword")}?q=${encode(s.w.word)}${market_query(s.market)}")
-        out.push("<tr data-to=\"$to\"><td><input type=\"checkbox\" name=\"id\" value=\"${s.id}\" aria-label=\"Tick ${esc(s.w.word)}\"></td><td><a href=\"$to\">${esc(s.w.word)}</a></td><td class=\"n\">${show_volume(s.w.volume)}</td><td class=\"n\">${vial(s.w.hard)}</td><td class=\"n\">${show_cpc(s.w.cpc)}</td><td class=\"wide\">${intent_says(s.w.intent)}</td><td class=\"wide small\">${esc(s.market.name())}</td><td><span class=\"tags\">${std.text.join(["<span class=\"tag\">${esc(t)}</span>" for t in s.tags], "")}</span></td></tr>")
+        out.push("<tr data-to=\"$to\"><td><input type=\"checkbox\" name=\"id\" value=\"${s.id}\" aria-label=\"Tick ${esc(s.w.word)}\"></td><td><a href=\"$to\">${esc(s.w.word)}</a></td><td class=\"n\">${show_volume(s.w.volume)}</td><td class=\"n\">${vial(s.w.hard)}</td><td class=\"n wide\">${show_cpc(s.w.cpc)}</td><td class=\"wide\">${intent_says(s.w.intent)}</td><td class=\"wide small\">${esc(s.market.name())}</td><td class=\"wide\"><span class=\"tags\">${std.text.join(["<span class=\"tag\">${esc(t)}</span>" for t in s.tags], "")}</span></td></tr>")
     }
     out.push("</tbody></table></div><div class=\"line\" style=\"margin:14px 0 34px\"><button class=\"quiet\" name=\"do\" value=\"remove\">Remove the ticked ones</button><input name=\"tags\" placeholder=\"Tags, with commas\" aria-label=\"Tags\"><button class=\"quiet\" name=\"do\" value=\"tag\">Tag the ticked ones</button>")
     if unknown > 0 { out.push("<button class=\"pay\" name=\"do\" value=\"numbers\">Ask the numbers of $unknown<span>${about(numbers_price(unknown))}</span></button>") }

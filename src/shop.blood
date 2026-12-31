@@ -27,6 +27,8 @@ pub fn set_up_demo(port: u64, now: i64) needs { Vault, Source, std.sys.Clock, st
     })?
     make_past_answers(q, now)?
     make_past_map(q, now)?
+    let (title, summary, page) = example_report(now)
+    let _ = keep_report(q, 0, title, summary, page, "keyword-research", 0, now - 5 * HOUR_MS)?
     let _ = start_audit(q, "http://localhost:$port/shop", 200, 0, now)?
 }
 

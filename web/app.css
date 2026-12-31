@@ -301,6 +301,7 @@ details.aside[open] summary { margin-bottom: 14px }
   .figure b { font-size: 30px }
   .figures { gap: 10px 26px }
   .table .wide { display: none }
-  .veins { grid-template-columns: minmax(0, 1fr) 70px minmax(0, 1fr) }
+  .veins { grid-template-columns: minmax(0, 1fr) 54px minmax(0, 1fr); gap: 12px }
+  .tubes li { flex-basis: 104px }
 }
 @media (prefers-reduced-motion: reduce) { *, ::view-transition-group(*) { animation: none !important; transition: none !important } }
