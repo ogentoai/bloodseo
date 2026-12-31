@@ -38,6 +38,11 @@ try:
         mine = ours.get(name, {}).get('properties', {})
         want(f'{name} has the inputs {inputs}', sorted(mine) == sorted(inputs), sorted(mine))
 
+    # The same skills, for an agent that asks for one
+    names = [x['name'] for x in rpc('prompts/list')['prompts']]
+    want('the twelve skills', names == sorted('ai-prompt-research ai-visibility-audit competitive-landscape competitor-analysis keyword-clustering keyword-research link-prospecting local-seo seo-audit seo-coach seo-project-setup seo-report'.split()), names)
+    for n in names: want(f'the skill {n}', len(rpc('prompts/get', {'name': n, 'arguments': {'about': 'x'}})['messages'][0]['content']['text']) > 2000)
+
     P = json.load(open(folder + '/projects.json'))[0]['id']; p = {'projectId': str(P)}
     near = {'latitude': 54.4863, 'longitude': -0.6133, 'radiusKm': 10}
     def ok(tool, *words, **args):

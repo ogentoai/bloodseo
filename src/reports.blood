@@ -113,11 +113,7 @@ pub fn reports_page(v: View) -> http.Response needs { Vault, std.sys.Random } {
 // ---------------------------------------------------------------------------------------------------------
 // The tools
 
-pub fn tool_report_format() -> str {
-    let a = asset("report.md") ?? return ""
-    let bytes: Option<Vec<u8>> = if a.zipped { try std.compress.gzip.decompress(a.bytes, 1024 * 1024) } else { .Some(a.bytes.clone()) }
-    std.text.from_utf8_lossy(bytes ?? [])
-}
+pub fn tool_report_format() -> str { packed_text("report.md") }
 
 priv fn link_of(c: Call, id: u64) -> str { "${c.home}/${c.p.id}/reports?id=$id" }
 

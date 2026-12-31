@@ -68,11 +68,28 @@ pub fn maybe_text(x: Option<f64>) -> str { if x is .Some(n) { show_num(n) } else
 priv fn reply(id: str, result: str) -> http.Response { http.Response.text(200, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}").with_content_type("application/json") }
 priv fn refuse(id: str, code: i64, why: str) -> http.Response { http.Response.text(200, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(why)}}}").with_content_type("application/json") }
 
-/// The list of tools, which is packed in the program.
-priv fn tool_list() -> str {
-    let a = asset("tools.json") ?? return "[]"
+/// A file for agents that is packed in the program.
+pub fn packed_text(name: str) -> str {
+    let a = asset(name) ?? return ""
     let bytes: Option<Vec<u8>> = if a.zipped { try std.compress.gzip.decompress(a.bytes, 4 * 1024 * 1024) } else { .Some(a.bytes.clone()) }
     std.text.from_utf8_lossy(bytes ?? [])
+}
+
+/// A way of working that an agent can ask for, such as an audit from the start to the report.
+@derive(std.Json)
+pub struct Skill { pub name: str, pub description: str, pub text: str }
+
+pub fn skills() -> Vec<Skill> { read_json<Vec<Skill>>(packed_text("skills.json")) ?? [] }
+
+/// A skill as one message. Most end with a report, so how to write one goes with them.
+pub fn skill_text(name: str, about: str) -> str {
+    let all = skills()
+    for s in all { if s.name == name {
+        let out = if about.trim().len() > 0 { "${s.text}\n\n---\n\nThis is about: ${about.trim()}" } else { s.text.clone() }
+        if s.text.contains("`seo-report`, and save") { for r in all { if r.name == "seo-report" { out = "$out\n\n---\n\n${r.text}" } } }
+        return out
+    } }
+    ""
 }
 
 pub fn mcp_answer(ask: Ask) -> http.Response needs { Vault, Source, Web, http.Client, Browser, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
@@ -86,15 +103,21 @@ pub fn mcp_answer(ask: Ask) -> http.Response needs { Vault, Source, Web, http.Cl
             let known = ["2025-03-26", "2025-06-18", "2025-11-25"]
             let asked = j.text(0, "params.protocolVersion")
             let v = if is_one_of(known, asked) { asked } else { "2025-11-25" }
-            reply(id, "{\"protocolVersion\":\"$v\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodseo\",\"title\":\"Blood SEO\",\"version\":\"$VERSION\"},\"instructions\":${std.json.encode(GUIDE)}}")
+            reply(id, "{\"protocolVersion\":\"$v\",\"capabilities\":{\"tools\":{},\"prompts\":{}},\"serverInfo\":{\"name\":\"bloodseo\",\"title\":\"Blood SEO\",\"version\":\"$VERSION\"},\"instructions\":${std.json.encode(GUIDE)}}")
         }
         "server/discover" => reply(id, "{\"supportedVersions\":[\"2025-11-25\"],\"serverInfo\":{\"name\":\"bloodseo\",\"version\":\"$VERSION\"}}")
         "ping" => reply(id, "{}")
-        "tools/list" => reply(id, "{\"tools\":${tool_list()}}")
+        "tools/list" => reply(id, "{\"tools\":${packed_text("tools.json")}}")
         "tools/call" => {
             let args = Json.read(j.raw(0, "params.arguments")) ?? Json {}
             let (text, bad, pictures) = call_tool(j.text(0, "params.name"), args, ask)
             reply(id, "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}${std.text.join([",{\"type\":\"image\",\"data\":\"$p\",\"mimeType\":\"image/png\"}" for p in pictures], "")}],\"isError\":$bad}")
+        }
+        "prompts/list" => reply(id, "{\"prompts\":[${std.text.join(["{\"name\":\"${s.name}\",\"description\":${std.json.encode(s.description)},\"arguments\":[{\"name\":\"about\",\"description\":\"Which website, subject or question it is about\",\"required\":false}]}" for s in skills()], ",")}]}")
+        "prompts/get" => {
+            let text = skill_text(j.text(0, "params.name"), j.text(0, "params.arguments.about"))
+            if text.len() == 0 { return refuse(id, -32602, "There is no such skill.") }
+            reply(id, "{\"messages\":[{\"role\":\"user\",\"content\":{\"type\":\"text\",\"text\":${std.json.encode(text)}}}]}")
         }
         _ => refuse(id, -32601, "There is no method $method.")
     }
@@ -226,4 +249,13 @@ priv fn use_tool(name: str, mut c: Call) -> str needs { Vault, Source, Web, http
         "delete_report_template" => tool_delete_template(c)?
         _ => fail no("There is no tool $name.")
     }
+}
+
+test "the skills are there" {
+    let all = skills()
+    assert all.len() == 12 && all.any({ s => s.name == "seo-audit" && s.description.len() > 60 && s.text.starts_with("# SEO audit") })
+    assert skill_text("seo-audit", "vanhelsing.example").contains("This is about: vanhelsing.example") && skill_text("seo-audit", "").contains("# SEO report") && !skill_text("seo-coach", "").contains("# SEO report") && skill_text("x", "") == ""
+    // They only name tools that exist.
+    let tools = packed_text("tools.json")
+    for s in all { for part in s.text.split("`") { if part.contains("_") && !part.contains(" ") && !part.contains(":") && part == part.lower() && !is_one_of(["business_overview", "current_goal", "positioning", "writing_preferences"], part) { assert tools.contains("\"name\":\"$part\"") } } }
 }
