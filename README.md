@@ -57,7 +57,7 @@ This opens a made-up shop for vampire hunters, where you can press every button 
 
 It runs on Macs with Apple silicon and macOS 15, and on Linux with glibc 2.34, such as Ubuntu 22.04 and Debian 12, or newer. For a team or for checks at night, put it [on a server](docs/server.md). There is a [Dockerfile](Dockerfile) too.
 
-> **Blood SEO is new.** Version 0.1.0 came out on 31 December 2026, and Blood itself is still in early development. It was tested with a stand-in that follows the rules of treg and with the example answers of DataForSEO, and not yet with a paid account. Nobody from outside has checked its security yet.
+> **Blood SEO is new.** Version 0.1.1 came out on 31 December 2026, and Blood itself is still in early development. It was tested with a stand-in that follows the rules of treg and with the example answers of DataForSEO, and not yet with a paid account. Nobody from outside has checked its security yet.
 
 ## What it costs
 
