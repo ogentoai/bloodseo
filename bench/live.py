@@ -99,14 +99,15 @@ try:
                  ('get_serp_results', dict(queries=['holy water', 'site:vanhelsing.example stakes'], depth=20)), ('get_domain_overview', dict(domain='stakesandmore.example')), ('get_ranked_keywords', dict(target='vanhelsing.example')), ('get_domain_keyword_suggestions', dict(domain='stakesandmore.example')),
                  ('find_serp_competitors', dict(keywords=['holy water', 'wooden stake'])), ('get_backlinks_overview', dict(target='vanhelsing.example')), ('get_backlinks_profile', dict(target='vanhelsing.example')), ('explore_prompt', dict(prompt='Where can I buy a good wooden stake?', models=['chat_gpt', 'gemini', 'google_ai_mode', 'perplexity', 'claude'])),
                  ('get_business_profile', shop), ('get_business_reviews', shop), ('get_business_updates', shop), ('get_google_business_questions', shop), ('search_local_businesses', dict(near=near, categories=['hardware_store'])), ('get_local_serp_results', dict(keyword='vampire hunting shop')),
-                 ('get_local_rank_grid', dict(keyword='holy water', target={'name': 'Van Helsing Supplies'}, center={'latitude': 54.4863, 'longitude': -0.6133}, gridSize=5, spacingKm=1)), ('list_search_console_sites', {}), ('set_search_console_site', dict(siteUrl='sc-domain:vanhelsing.example')), ('get_search_console_performance', {}),
-                 ('list_google_analytics_properties', {}), ('search_news', dict(query='vampires')), ('search_google_jobs', dict(keyword='night watch')), ('search_web', dict(query='vampire hunters')), ('get_brand_profile', dict(domain='vanhelsing.example'))]
+                 ('get_local_rank_grid', dict(keyword='holy water', target={'name': 'Van Helsing Supplies'}, center={'latitude': 54.4863, 'longitude': -0.6133}, gridSize=5, spacingKm=1)), ('list_google_analytics_properties', {}), ('search_news', dict(query='vampires')), ('search_google_jobs', dict(keyword='night watch')), ('search_web', dict(query='vampire hunters')), ('get_brand_profile', dict(domain='vanhelsing.example'))]
         def one(x):
             for _ in range(3):
                 text, wrong = call(x[0], **p, **x[1])
                 if not wrong and 'pending' not in text[:20]: return True, text
             return False, text
         for x, (ok, text) in zip(tools, concurrent.futures.ThreadPoolExecutor(6).map(one, tools)): want(x[0], ok, text)
+        # These need each other
+        for x in (('list_search_console_sites', {}), ('set_search_console_site', dict(siteUrl='sc-domain:vanhelsing.example')), ('get_search_console_performance', {})): ok, text = one(x); want(x[0], ok, text)
 
         # Answers get lost after they were paid. The next time they are free.
         n = len(treg('/books')['paid']); treg('/mode/lossy'); text, wrong = call('get_backlinks_overview', target='holywaterdirect.example', **p); treg('/mode/fine')
