@@ -120,7 +120,7 @@ a.figure:hover span { color: var(--ink) }
 .keys i.blob.none { background: var(--line); border-radius: 2px; height: 3px; margin: 0 }
 
 /* The map: the higher you are at a point, the larger its drop */
-.map { position: relative; margin: 0; width: min(100%, 560px); aspect-ratio: 1; display: grid; grid-template-columns: repeat(var(--n), 1fr); border-radius: 22px; background: var(--raised); overflow: hidden; padding: 6px }
+.map { position: relative; margin: 0; width: min(100%, 560px); aspect-ratio: 1; display: grid; grid-template-columns: repeat(var(--n), 1fr); grid-auto-rows: minmax(0, 1fr); border-radius: 22px; background: var(--raised); overflow: hidden; padding: 6px }
 .map i { place-self: center; width: calc(var(--s) * 82%); aspect-ratio: 1; display: grid; place-items: center; border-radius: 50%; font: 600 clamp(11px, 2.4cqw, 17px)/1 Gabarito, system-ui, sans-serif; color: #fff; background: var(--blood); position: relative; z-index: 1 }
 .map { container-type: inline-size }
 .map i.ten { background: color-mix(in srgb, var(--blood) 62%, var(--raised)) }
