@@ -64,14 +64,18 @@ document.addEventListener('click', e => {
 const money = x => '$' + (x >= 1000 ? Math.round(x).toLocaleString('en') : x.toFixed(x >= .1 ? 2 : x >= .01 ? 3 : 4));
 const sums = root => { for (const el of all('[data-sum]', root)) {
   const form = el.closest('form'), parts = JSON.parse(el.dataset.sum), button = el.matches('button');
-  form.addEventListener('input', () => {
+  const count = () => {
     const sent = new FormData(form);
     const lines = name => new Set((sent.get(name) ?? '').split(/[\r\n]+/).map(t => t.trim().replace(/\s+/g, ' ').toLowerCase()).filter(Boolean)).size;
     const price = parts.reduce((x, p) => x * (p[0] === undefined ? p : p[1] ? sent.getAll(p[0]).reduce((y, v) => y + (p[1][v] ?? p[1]['*'] ?? 0), 0) : lines(p[0])), 1);
     (button ? $('span', el) : el).textContent = price > 0 ? el.dataset.say.replace('$', () => money(price)) : '';
     if (button) el.classList.toggle('pay', price > 0);
     el.previousElementSibling.value = price.toFixed(6);
-  });
+  };
+  form.addEventListener('input', count);
+  // The browser's Back button puts back what somebody typed after this ran.
+  const typed = () => JSON.stringify([...new FormData(form)].filter(([k]) => !k.startsWith('ok'))), first = typed();
+  addEventListener('pageshow', () => { if (typed() !== first) count(); });
 } };
 sums(document);
 

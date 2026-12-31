@@ -64,7 +64,10 @@ priv fn change_maps(v: View) -> Result<str, str> needs { Vault, Source, std.sys.
                 m.rhythm = w.rhythm.clone()
             })
         }
-        "look" => done = try { let _ = add_job("map", v.p.id, 0, 0)? }
+        "look" => {
+            say_map(v.p, "")
+            done = try { let _ = add_job("map", v.p.id, 0, 0)? }
+        }
         "reviews" => {
             done = try { let _ = add_job_about("reviews", v.p.id, 0, 0, place_key(plan))? }
             here = "$here?tab=reviews"
@@ -170,7 +173,7 @@ priv fn around_part(v: View, plan: MapPlan, busy: bool) -> str needs { Vault, st
     let button = if busy { "" } else { "<form method=\"post\" class=\"push\">${hidden("do", "look")}${pay("Look now", plan.price())}</form>" }
     let out = "<div class=\"line\">${tabs([("$here?word=${w.id}", w.word.clone()) for w in plan.words], name)}$button</div>"
     if busy { out.push("<p class=\"say\">Looking at the map from ${plan.size * plan.size} points. This takes a few minutes, and goes on if you leave.</p>") }
-    if plan.why.len() > 0 && !busy { out.push("<p class=\"wrong\">The last look didn't work. ${esc(plan.why)}</p>") }
+    if plan.why.len() > 0 { out.push("<p class=\"wrong\">${if busy { "It has to wait, and goes on by itself." } else { "The last look didn't work." }} ${esc(plan.why)}</p>") }
     let all = map_checks(v.p, word)
     if all.len() == 0 {
         if !busy { out.push("<p class=\"say\">Nobody looked yet.</p>") }

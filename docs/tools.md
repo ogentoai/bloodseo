@@ -76,7 +76,7 @@ They have the names and inputs of [OpenSEO's tools](https://github.com/every-app
 | `complete_ai_research_setup` | The topics to research prompts for, from what is saved in the project. Free. |
 | `update_ai_research_keywords` | Add or remove topics for prompt research, or read the list if you pass neither. Free. |
 | `get_ai_visibility_tracker` | Which questions are asked to AI for this project, to which engines, how often, and the last runs. Free. |
-| `save_ai_visibility_tracker` | Save the questions, engines, country and language that are followed. A new tracker checks every week from then on. Saving is free. |
+| `save_ai_visibility_tracker` | Save the questions, engines, country and language that are followed. Free. A new tracker asks nothing by itself: set_ai_visibility_schedule starts that, once the person agrees with the price of a month, which is in the answer. |
 | `estimate_ai_visibility_cost` | What a check costs, now and in a month, also with changes that you propose. Free. |
 | `set_ai_visibility_schedule` | Ask the questions every day, week or month, or stop that. Every check costs money: tell the person the price first. |
 | `run_ai_visibility_check` | Ask the questions now. Costs what estimate_ai_visibility_cost says as runNowCostUsd. |

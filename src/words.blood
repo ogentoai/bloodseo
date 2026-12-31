@@ -20,7 +20,12 @@ pub struct Word {
     pub month: u64 = 0
     /// What is on the page with results, besides the ten links: `ai_overview`, `local_pack` …
     pub extras: Vec<str> = []
+    /// Its numbers were asked. What is still empty then, nobody knows.
+    pub looked: bool = false
 }
+
+/// Whether it makes sense to ask for its numbers.
+pub fn Word.wants_numbers(w: Word, m: Market) -> bool { w.volume is .None && !w.looked && numbers_questions([w.word.clone()], m).len() > 0 }
 
 /// Reads what the Labs of DataForSEO say about one keyword.
 pub fn word_at(j: Json, at: u64) -> Word {
@@ -155,7 +160,7 @@ pub fn numbers_questions(words: Vec<str>, m: Market) -> Vec<Question> {
     out
 }
 
-/// The numbers in the answers to those questions, for every keyword. What nobody searches for has 0.
+/// The numbers in the answers to those questions, for every keyword. What isn't in them is unknown.
 pub fn read_numbers(answers: Vec<Json>, words: Vec<str>, m: Market) -> Vec<Word> {
     let own = m.place.len() > 0 || !country(m.country).full
     let national: Vec<Word> = []
@@ -166,15 +171,16 @@ pub fn read_numbers(answers: Vec<Json>, words: Vec<str>, m: Market) -> Vec<Word>
     }
     let out: Vec<Word> = []
     for x in words {
-        let w = Word { word: x.clone(), volume: .Some(0.0) }
+        let w = Word { word: x.clone() }
         for y in national { if y.word == x { w = y.clone() } }
+        w.looked = true
         if own {
-            w.volume = .Some(0.0)
+            w.volume = .None
             w.cpc = .None
             w.ads = .None
             w.months = []
             for y in here { if y.word == x {
-                w.volume = .Some(y.volume ?? 0.0)
+                w.volume = y.volume
                 w.cpc = y.cpc
                 w.ads = y.ads
                 w.months = y.months.clone()
@@ -358,6 +364,10 @@ test "keywords that spoil an answer" {
     assert !can_ask("one two three four five six seven eight nine ten eleven", false) && !can_ask("x".repeat(81), false) && !can_ask("stake 🧛", true) && !can_ask("", false)
     let q = numbers_questions(["holy water", "what is holy water?"], Market { country: 2352, lang: "is" })
     assert q.len() == 1 && !q[0].body.contains("what is") && numbers_questions(["why?"], Market { country: 2352, lang: "is" }).len() == 0
+    // What wasn't asked, or isn't in the answer, isn't 0.
+    let some = read_numbers([Json.read(r#"{"tasks":[{"result":[{"keyword":"holy water","search_volume":50}]}]}"#) ?? Json {}], ["holy water", "why?", "garlic"], Market { country: 2352, lang: "is" })
+    assert some[0].volume == .Some(50.0) && some[1].volume is .None && some[2].volume is .None && some.all({ w => !w.wants_numbers(Market { country: 2352, lang: "is" }) })
+    assert (Word { word: "garlic" }).wants_numbers(Market { country: 2352, lang: "is" }) && !(Word { word: "why?" }).wants_numbers(Market { country: 2352, lang: "is" })
     let both = numbers_questions(["holy water", "why?"], Market { country: 2826, lang: "en", place: "Whitby,England,United Kingdom" })
     assert both.len() == 2 && both[0].body.contains("why?") && !both[1].body.contains("why?")
 }

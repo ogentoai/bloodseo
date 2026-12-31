@@ -518,6 +518,7 @@ pub fn tool_map_site(c: Call) -> str needs { Web, http.Client, std.sys.Clock } f
     let start = clean_url(if c.text("domain").contains("://") { c.text("domain") } else { "https://${c.text("domain")}" }, "")
     if start.len() == 0 { fail no("Give the address of a website.") }
     let (p, _) = look_at(start, start, 30)
+    if p.status == 0 { fail no("The website doesn't answer: ${p.why}") }
     if p.to.len() > 0 { start = p.to.clone() }
     let all = site_urls(start)
     let like = c.text("urlRegex")
@@ -642,7 +643,7 @@ pub fn tool_news(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fail
     let n = std.num.clamp(c.count("limit", 10), 1, 100)
     // Google gives a list from the top, so a later part of it is a longer list.
     let deep = std.num.min((from + n + 9) / 10 * 10, 200)
-    let j = c.ask(Question { path: "dataforseo/serp/google/news/live/advanced", price: .Some(0.002 * (deep / 10).to_f64()), keep: HOUR_MS, why: "News: ${clip(q, 60)}", body: "[{\"keyword\":${std.json.encode(coded(q))},${c.p.market.country_json()},\"depth\":$deep}]" })?
+    let j = c.ask(Question { path: "dataforseo/serp/google/news/live/advanced", price: .Some(0.002 * (deep / 10).to_f64() * (if has_operator(q) { 5.0 } else { 1.0 })), keep: HOUR_MS, why: "News: ${clip(q, 60)}", body: "[{\"keyword\":${std.json.encode(coded(q))},${c.p.market.country_json()},\"depth\":$deep}]" })?
     let rows: Vec<(str, Vec<str>)> = []
     for i in j.items(0, "$RESULT.items") {
         if j.text(i, "type") == "news_search" { rows.push((j.text(i, "timestamp"), [day_of(j.text(i, "timestamp")), j.text(i, "title"), if j.text(i, "source").len() > 0 { j.text(i, "source") } else { j.text(i, "domain") }, j.text(i, "url"), clip(j.text(i, "snippet"), 240)])) }

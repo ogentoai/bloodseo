@@ -65,7 +65,7 @@ Blood SEO is free. You pay treg for what you ask:
 | --- | --- |
 | 150 ideas around a keyword, with searches a month, difficulty and price | $0.05 |
 | Your place for 100 keywords, among the first 30 results on phones | $0.24 |
-| What a competitor is found for: visits, keywords, pages | $0.04 |
+| What a competitor is found for, with its visits | $0.04 |
 | Who links to a website, now and in the past year | $0.08 |
 | What ChatGPT answers to 100 questions of your customers, on a schedule | $0.12 |
 | Your place on Google Maps from 25 points around you | $0.015 |

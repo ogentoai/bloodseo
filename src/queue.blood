@@ -51,34 +51,18 @@ pub fn from_queue(base: str, bodies: Vec<str>, each: f64, why: str, salt: str, w
         if kept is .None { fail NoAnswer.Down { why: "The disk of this computer doesn't take anything anymore." } }
         let_go(q)
     }
-    let since = now_ms()
-    let looks: u64 = 0
-    let late: u64 = 0
-    loop {
-        let open: Vec<u64> = [i for i in 0..line.tasks.len() if line.tasks[i].len() > 0 && out.all[i] is .None]
-        if open.len() == 0 { break }
-        if now_ms() - since > wait { late += 1 }
-        let news = false
-        for part in parts_of(open, looks) {
-            if stop.load(.Relaxed) { break }
-            let found = std.tasks.run_workers(part.len(), { i => look_at_task(base, line.tasks[part[i]]) })
-            let some = false
-            for i in 0..part.len() { match found[i] {
-                .Here(j) => {
-                    out.all[part[i]] = .Some(j.clone())
-                    some = true
-                }
-                .Never => {
-                    line.tasks[part[i]] = ""
-                    some = true
-                }
-                .NotYet => {}
-            } }
-            if some { news = true } else if late == 0 { break }
-        }
-        if news { looks = 0 } else { looks += 1 }
-        if !out.all.any({ x => x is .None }) { break }
-        if stop.load(.Relaxed) || late > (if salt.len() == 0 { 0 } else { LAST_LOOKS }) || (!news && rest(if Source.is_demo() { 1 } else { pause_after(looks) }, stop)) {
+    // Some were not taken, so they are nowhere.
+    let open: Vec<u64> = [i for i in 0..line.tasks.len() if line.tasks[i].len() > 0]
+    let end = wait_for_tasks([(base.clone(), line.tasks[i].clone()) for i in open], now_ms(), wait, if salt.len() == 0 { 0 } else { LAST_LOOKS }, stop, { found =>
+        for (k, x) in found { match x {
+            .Here(j) => out.all[open[k]] = .Some(j.clone())
+            _ => line.tasks[open[k]] = ""
+        } }
+    })
+    match end {
+        .All => {}
+        .Down(why) => fail NoAnswer.Down { why }
+        _ => {
             out.whole = false
             return out
         }
@@ -107,16 +91,61 @@ pub fn parts_of(open: Vec<u64>, looks: u64) -> Vec<Vec<u64>> {
     out
 }
 
-pub enum InQueue { Here(Json), NotYet, Never }
+/// What there is of a task: its answer, nothing yet, never an answer, or no treg to ask.
+pub enum InQueue { Here(Json), NotYet, Never(str), Down(str) }
 
-pub fn look_at_task(base: str, task: str) -> InQueue needs { Vault, Source, std.sys.Clock } {
+priv fn look_at_task(base: str, task: str) -> InQueue needs { Vault, Source, std.sys.Clock } {
     // Some lists have more than one kind of answer, and `advanced` is the full one. Lists of a business have only one.
     let door = if base.contains("business_data") { "task_get" } else { "task_get/advanced" }
     let r: Result<Answered, NoAnswer> = try ask(Question { path: "dataforseo/$base/$door/$task", keep: 0, price: .Some(0.0) })
     match r {
         .Ok(a) => if in_queue(a.json.count(0, "tasks.0.status_code")) { .NotYet } else { .Here(a.json.clone()) }
-        .Err(NoAnswer.Refused { .. }) => .Never
-        .Err(_) => .NotYet
+        .Err(NoAnswer.Refused { why }) => .Never(why.clone())
+        .Err(e) => .Down(e.say())
+    }
+}
+
+pub enum Waited { All, Late, Stopped, Down(str) }
+
+/// Looks for the answers to tasks until all of them are there: for each its address without the rest, and its number.
+/// `take` gets what came, with the places in the list. `since` is when the last one was asked. Most answers come in a few
+/// minutes, and after `wait` milliseconds they mostly don't come anymore. But the program may have slept until then, so it
+/// looks `last` times more before it gives up. While treg itself is gone nobody knows, and then nothing is given up.
+pub fn wait_for_tasks(tasks: Vec<(str, str)>, since: i64, wait: i64, last: u64, stop: std.sync.Atomic<bool>, take: Vec<(u64, InQueue)> -> ()) -> Waited needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
+    let done: Vec<bool> = [false for _ in tasks]
+    let (looks, late, gone): (u64, u64, u64) = (0, 0, 0)
+    loop {
+        let open: Vec<u64> = [i for i in 0..tasks.len() if !done[i]]
+        if open.len() == 0 { return .All }
+        let is_late = now_ms() - since > wait
+        let (news, heard, why): (bool, bool, str) = (false, false, "")
+        for part in parts_of(open, looks) {
+            if stop.load(.Relaxed) { return .Stopped }
+            let found = std.tasks.run_workers(part.len(), { i => look_at_task(tasks[part[i]].0, tasks[part[i]].1) })
+            let here: Vec<(u64, InQueue)> = []
+            for i in 0..found.len() { match found[i] {
+                .Here(j) => here.push((part[i], .Here(j.clone())))
+                .Never(x) => here.push((part[i], .Never(x.clone())))
+                .NotYet => heard = true
+                .Down(x) => why = x.clone()
+            } }
+            for x in here { done[x.0] = true }
+            if here.len() > 0 {
+                news = true
+                take(here)
+            } else if !is_late || why.len() > 0 { break }
+        }
+        if !done.contains(false) { return .All }
+        if !news && !heard && why.len() > 0 {
+            gone += 1
+            if gone >= 3 { return .Down(why) }
+        } else {
+            gone = 0
+            if is_late { late += 1 }
+            if late > last { return .Late }
+        }
+        looks = if news { 0 } else { looks + 1 }
+        if !news && rest(if Source.is_demo() { 1 } else { pause_after(looks) }, stop) { return .Stopped }
     }
 }
 
@@ -126,6 +155,29 @@ test "every task gets its turn" {
     assert a.len() == 3 && a[0] == [0, 1, 2, 3, 4, 5, 6, 7] && a[2] == [16, 17, 18, 19]
     let b = parts_of(all, 2)
     assert b[0] == [16, 17, 18, 19, 0, 1, 2, 3] && b[2].len() == 4 && parts_of([5], 3) == [[5]] && parts_of([], 1).len() == 0
+}
+
+/// treg is there for asking, and gone for answers.
+priv layer Source.Half: Source needs { Vault } {
+    fn fetch(path: str, _body: str, _most: f64, _secs: u64, _label: str) -> Fetched fails { NoAnswer } {
+        if !path.contains("task_post") { fail NoAnswer.Broken { why: "Nobody there.", sent: false } }
+        Vault.append("asked", path) ?? ()
+        Fetched { text: r#"{"status_code":20000,"tasks":[{"status_code":20100,"id":"t1"}]}"#, micro: 600, id: "c1" }
+    }
+    fn purse(_token: str) -> Purse fails { NoAnswer } { Purse {} }
+    fn is_demo() -> bool { true }
+}
+
+test "nothing is given up while treg is gone" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { Vault.Disk("/d"), Source.Half } {
+        let stop = std.sync.Atomic.new<bool>(false)
+        for _ in 0..2u64 {
+            // It is far too late already, and still the task stays.
+            let r: Result<FromQueue, NoAnswer> = try from_queue("serp/google/maps", ["{\"keyword\":\"garlic\"}"], 0.0006, "x", "7", -1, stop)
+            assert r is .Err(NoAnswer.Down { why }) && why == "Nobody there."
+        }
+        assert Vault.read("asked").trim() == "dataforseo/serp/google/maps/task_post" && Vault.list("queue").len() == 1 && spent_in(now_ms()).len() == 1
+    } }
 }
 
 test "the queue is paid once" {

@@ -5,7 +5,7 @@
 
 It starts the demo in new folders, looks whether every tool of OpenSEO is there with the same inputs, and calls each of
 them. Then it goes through the pages. Nothing leaves this computer. The parts run next to each other."""
-import json, os, re, subprocess, sys, tempfile, time, urllib.parse, urllib.request, http.cookiejar
+import datetime, json, os, re, subprocess, sys, tempfile, time, urllib.parse, urllib.request, http.cookiejar
 
 program, here = os.path.abspath(sys.argv[1]), os.path.dirname(os.path.abspath(__file__))
 PARTS = ('words', 'watch', 'ai', 'rest', 'pages')
@@ -122,6 +122,7 @@ try:
         want('monthly is the last day, in UTC', (lambda x: (x['hour'], x['minute'], x['utc'], x['monthday']))(mine()['rhythm']) == (4, 0, True, 31) and mine()['market']['place'] == 'Whitby,England,United Kingdom', mine()); no('create_rank_tracker', 'know a place', locationName='Zzyzx'); no('create_rank_tracker', 'time zone', scheduleInterval='daily', scheduleTime={'hour': 9, 'minute': 0, 'timeZone': 'Mars/Phobos'}); no('create_rank_tracker', 'has a time', scheduleTime={'hour': 9, 'minute': 0})
         no('add_rank_tracking_keywords', 'a month', trackerId=t, keywords=['silver']); r = ok('add_rank_tracking_keywords', 'Added 1 keyword', 'This cost $0.10', '1 were left out', trackerId=t, keywords=['silver', 'Silver '], maxEstimatedScheduledCheckCredits=100); r = ok('add_rank_tracking_keywords', 'Added 0', '1 were there already', trackerId=t, keywords=['silver'], maxEstimatedScheduledCheckCredits=100)
         cost = lambda **x: float(re.search(r'estimatedCostUsd: ([\d.]+)', ok('estimate_rank_tracker_cost', 'schedule: monthly', trackerId=t, **x))[1]); want('an operator costs more', cost(additionalKeywords=['site:a.example silver']) > cost(additionalKeywords=['silver spoon']) == cost(additionalKeywordCount=1))
+        ok('set_rank_tracker_schedule', 'on the day before the last day at 23:30 UTC', trackerId=t, scheduleInterval='monthly', scheduleTime={'hour': 5, 'minute': 0, 'timeZone': 'Asia/Kolkata'}, maxEstimatedScheduledCheckCredits=100); at = datetime.datetime.fromtimestamp(mine()['rhythm']['next'] / 1000, datetime.timezone.utc) + datetime.timedelta(hours=5.5); want('the last day of the month there', (at + datetime.timedelta(days=1)).day == 1 and (at.hour, at.minute) == (5, 0), at)
         was = mine()['rhythm']; ok('set_rank_tracker_schedule', 'Every month', trackerId=t, scheduleInterval='monthly', maxEstimatedScheduledCheckCredits=100); want('the same schedule keeps its time', mine()['rhythm'] == was); ok('archive_rank_tracker', trackerId=t)
         # The audit of a real little website, with mistakes on purpose
         a = re.search(r'Audit (\d+)', ok('run_site_audit', 'started', url=home + '/shop', scope='domain', maxPages=100))[1]
@@ -148,6 +149,13 @@ try:
         ok('get_ai_visibility_answer', 'engine:', observationId=o); ok('get_ai_visibility_sources', 'ownership', runId=run, groupBy='domain'); ok('get_ai_visibility_trend', 'mentionRate', days=28)
         link = re.search(r'http\S+', ok('export_ai_visibility_data', 'ready', format='csv'))[0]; ok('set_ai_visibility_schedule', 'Every day', enabled=True, scheduleInterval='daily'); ok('set_ai_visibility_schedule', 'Paused', enabled=False)
         want('the file of an export', b'observationId' in jar.open(link).read())
+        n = re.search(r'\d+', call('create_project', name='Fresh', domain='fresh.example')[0])[0]; r = ok('save_ai_visibility_tracker', 'Nothing is asked by itself yet', 'a month', projectId=n, engines=['google_ai_overview'], prompts=[{'text': f'site:clean.example garlic {i}'} for i in range(5)])
+        want('no schedule by itself', json.load(open(f'{folder}/p{n}/ai.json'))['rhythm']['every'] == 'manual'); no('run_ai_visibility_check', 'maxCostUsd: 0.07', projectId=n, maxCostUsd=.03); r = ok('run_ai_visibility_check', 'started', projectId=n, maxCostUsd=.07)
+        for _ in range(60):
+            r = json.load(open(f'{folder}/p{n}/airuns.json'))[0]
+            if r['state'] != 'running': break
+            time.sleep(.3)
+        want('it costs what it said', abs(r['cost'] - .07) < 1e-6 and r['state'] == 'done', r); call('archive_project', projectId=n)
         cost = lambda **x: float(re.search(r'costUsd: ([\d.]+)', ok('estimate_ai_visibility_cost', 'costUsd', **x))[1]); q = json.load(open(f'{folder}/p{P}/ai.json'))['prompts']
         want('a paused question costs nothing', cost(patch={'prompts': [{'id': str(q[0]['id']), 'paused': True}]}) < cost() < cost(patch={'prompts': [{'text': 'One more?'}]}) and cost(patch={'prompts': [{'text': 'One more?', 'paused': True}]}) == cost()); no('save_ai_visibility_tracker', '500 characters', prompts=[{'text': 'x' * 501}])
         one, all_ = (int(re.search(r'cited in (\d+) answers', ok('get_ai_visibility_sources', 'cited in', runId=run, includeHistory=x))[1]) for x in (False, True)); want('sources of every check', 0 < one < all_, (one, all_))
@@ -166,7 +174,7 @@ try:
         for tool in ('get_analytics_organic_overview', 'get_google_analytics_organic_overview', 'get_analytics_organic_landing_pages', 'get_google_analytics_organic_landing_pages', 'get_analytics_traffic_acquisition', 'get_google_analytics_traffic_acquisition', 'get_analytics_conversions', 'get_google_analytics_key_events', 'get_google_analytics_page_performance', 'get_google_analytics_ecommerce_performance', 'get_google_analytics_site_search', 'get_google_analytics_audience_breakdown', 'get_google_analytics_measurement_health', 'get_search_opportunities'): ok(tool, ' | ')
         ok('get_analytics_traffic_acquisition', 'sessions before', comparePreviousPeriod=True)
         # The web
-        r = ok('map_website', '/shop/', domain=home + '/shop', search='holy water, about, for'); want('only addresses about it', '/shop/garlic' not in r and re.search(r'/shop/(holy-water|about)', r), r)
+        no('map_website', "doesn't answer", domain='http://localhost:9'); r = ok('map_website', '/shop/', domain=home + '/shop', search='holy water, about, for'); want('only addresses about it', '/shop/garlic' not in r and re.search(r'/shop/(holy-water|about)', r), r)
         ok('search_web', 'url', query='vampire hunters', freshness='last_week', country='gb'); no('search_web', 'no country', query='x', country='zz'); r = ok('search_news', 'nextCursor: 3', query='vampires', limit=3); r2 = ok('search_news', 'title', query='vampires', limit=3, cursor='3'); want('the next articles', not set(r.split('\n')[1:4]) & set(r2.split('\n')[1:4]), r2)
         r = ok('search_people', 'Mina', 'companyDomain', query='vampire hunters'); w = re.search(r'\| ([\w.-]+\.example) \|', r); want('one company less', w and w[1] not in ok('search_people', query='vampire hunters', excludedCompanyDomains=[w[1]]) if w else False, r)
         ok('scrape_page', 'Wooden stakes', 'wordCount', url=home + '/shop/stakes', query='hawthorn'); ok('map_website', '/shop/', domain=home + '/shop'); ok('crawl_website', 'pages read', url=home + '/shop', maxPages=5)
@@ -213,6 +221,15 @@ try:
         r = jar.open(f'{home}/{P}/saved?tag=tree').read().decode(); want('a country with less data', 'Ask the numbers of 1<' in r and stood(r, 'oknumbers') == .09)
         send('/saved?tag=wood', do='numbers'); saved = {x['w']['word']: x['w'] for x in json.load(open(f'{folder}/p{P}/words.json'))}
         want('only those were asked', all(saved[x].get('volume') is not None for x in ('amber', 'birch')) and saved['cedar'].get('volume') is None, saved.get('cedar'))
+        send('/saved', do='type', words='is birch safe?\nabc', country=2352, lang='is'); r = jar.open(f'{home}/{P}/saved').read().decode(); want('only what can be asked is counted', 'Ask the numbers of 2<' in r, re.findall(r'Ask the numbers[^<]*', r)); send('/saved', do='numbers')
+        saved = {x['w']['word']: x['w'] for x in json.load(open(f'{folder}/p{P}/words.json'))}; want('what nobody knows is unknown', saved['is birch safe?'].get('volume') is None and saved['cedar'].get('volume') is not None and 'Ask the numbers' not in jar.open(f'{home}/{P}/saved').read().decode(), saved['is birch safe?'])
+        t = ranks()[0]; file = f"{folder}/p{P}/ranks/{t['id']}.now.json"; r = jar.open(f"{home}/{P}/rankings?id={t['id']}").read().decode(); two = re.search(r'Check now<span>(\$[\d.]+), at most (\$[\d.]+)</span>', r); want('a check says the most that it can cost', two and float(two[1][1:]) < float(two[2][1:]) == round(stood(r, 'ok'), 2), two and two[0])
+        want('not without the higher price', 'at most' in send(f"/rankings?id={t['id']}", ok=stood(r, 'ok') - .01, do='check', id=t['id']) and not os.path.exists(file)); n = len(t['words'])
+        send(f"/rankings?id={t['id']}", do='check', id=t['id']); send(f"/rankings?id={t['id']}", do='add', id=t['id'], words='a late one'); want('a check keeps to its keywords', not os.path.exists(file) or len(json.load(open(file))['words']) == n)
+        for _ in range(60):
+            if not os.path.exists(file): break
+            time.sleep(.3)
+        last = json.loads(open(f"{folder}/p{P}/ranks/{t['id']}.log").read().strip().split('\n')[-1]); want('and the new one waits', len(ranks()[0]['words']) == n + 1 and len(last['rows']) == n, (n, len(last['rows'])))
         # A folder, one page, and links to them
         read = lambda path: jar.open(f'{home}/{P}{path}').read().decode()
         r = read('/sites?q=vanhelsing.example/stakes'); r = send('/sites?q=vanhelsing.example/stakes', again=0) if 'Look it up' in r else r; want('the page of a folder', 'keywords it is found for' in r and 'With everything in it' in r and 'See the past year' not in r, r[:200]); want('the pages in it', '/stakes' in send('/sites?q=vanhelsing.example/stakes&tab=pages', again=0))

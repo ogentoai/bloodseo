@@ -21,7 +21,7 @@ What do AI answers say about this market, which pages did they read, and what ca
 - **There is a finished check**: use the latest one. Don't pay for new answers.
 - **One is going on**: follow it with `get_ai_visibility_run`, and don't start another.
 - **There are questions and no check**: `estimate_ai_visibility_cost` says what one costs. Ask the person once, then `run_ai_visibility_check` with that amount as `maxCostUsd`.
-- **There is nothing**: propose 10 to 15 questions that don't name anybody, on two or three subjects. Show the price of one check and of a month. After a yes, save them with `save_ai_visibility_tracker` and run one check. A new tracker goes on every week: switch that off with `set_ai_visibility_schedule` if the person only wants this audit.
+- **There is nothing**: propose 10 to 15 questions that don't name anybody, on two or three subjects. Show the price of one check and of a month. After a yes, save them with `save_ai_visibility_tracker` and run one check. A new tracker asks nothing by itself. If the person wants to follow this every week and agrees with the price of a month, start that with `set_ai_visibility_schedule`.
 
 ### 2. See where the business stands
 

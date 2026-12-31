@@ -230,9 +230,9 @@ pub fn tool_research(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, s
                 if place.len() > 0 && words.len() > 0 {
                     // In one place, only how often and what it costs is another number.
                     m.place = place
-                    let some: Vec<str> = [w.word.clone() for w in words]
+                    let some: Vec<str> = [w.word.clone() for w in words if can_ask(w.word, true)]
                     if some.len() > 700 { some.truncate(700) }
-                    let local = read_volumes(c.ask(volume_question(some, m))?)
+                    let local = if some.len() > 0 { read_volumes(c.ask(volume_question(some, m))?) } else { [] }
                     for w in mut words { for l in local { if l.word == w.word {
                         w.volume = l.volume
                         w.cpc = l.cpc

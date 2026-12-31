@@ -19,6 +19,7 @@ Blood SEO has the same tools with the same inputs, and the same workflows. This 
 - **The grid of Google Maps** is a drawing with drops of blood, and not a live map of Google.
 - **Credits** in the inputs of tools are thousandths of a dollar, because there are no credits here.
 - **A few inputs have no effect**, because there is nothing to choose here: `provider`, `taskId`, `matchCase`, `poll`, `maxBaselineCostUsd`, `gscAccountId`, `ga4AccountId`, `colorScheme`, and the place of a person in `enrich_person`. Their text says so to your agent.
+- **A new list of questions for AI** asks nothing by itself until somebody says how often. In OpenSEO an agent that makes one starts it for every week.
 - **A schedule** that you set in the pages is on the clock of the server, and goes along when that changes to summer time. One that an agent sets is in UTC, as in OpenSEO.
 - **The report** has its own look, and its own page to start from.
 

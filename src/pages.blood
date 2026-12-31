@@ -105,6 +105,12 @@ priv fn missing(demo: bool, now: i64) -> http.Response needs { Vault } {
 /// A button that costs money, with the price on it.
 pub fn pay(label: str, price: f64) -> str { pay_for("", label, price, [], "$$") }
 
+/// The same for something that can cost more than usual. The button says both, and nothing goes over the higher one.
+pub fn pay_up_to(label: str, price: f64, most: f64) -> str {
+    if most <= price { return pay(label, price) }
+    "${hidden("ok", digits(most, 6))}<button class=\"pay\">${esc(label)}<span>${about(price)}, at most ${about(most)}</span></button>"
+}
+
 /// The same in a form that can do more than one thing, or with a price that depends on what somebody fills in. `sum` is what
 /// the page multiplies to count it again while they do, and `say` is how it is said, such as `$$ a month`. The form sends the
 /// price that stood on the button too, for `View.fine`. What is free looks like any other button.

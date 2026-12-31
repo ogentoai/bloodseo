@@ -15,6 +15,7 @@ Blood SEO is free. The data isn't: it comes from [DataForSEO](https://dataforseo
 | Your place for a keyword, 30 results | $0.0024 |
 | Your place for a keyword, 100 results | $0.0066 |
 | What a website is found for, with its visits | $0.036 |
+| Its best pages | $0.024 |
 | Who links to a website, now and in the past year | $0.075 |
 | ChatGPT, Gemini or Google's AI Mode, right now | $0.004 |
 | The same through the queue, for checks at night | $0.0012 |
@@ -40,7 +41,7 @@ These are the prices of 31 December 2026. treg decides about them, and its answe
 
 ## Good to know
 
-- **Claude has no fixed price.** It is mostly about $0.025, and now and then up to $0.30. Blood SEO puts $0.06 aside for it, so with Claude a day can end a little over your limit.
-- A keyword that you follow and that is gone all of a sudden is looked up a second time, to be sure. That costs the same again.
+- **Claude has no fixed price.** It is mostly about $0.025, and now and then up to $0.30. Blood SEO puts $0.06 aside for it, so with Claude a day can end a little over your limit. In small that goes for every question whose price depends on the answer: treg checks the ceiling against what it expects, and not against the bill.
+- A keyword that was found the last time and is gone all of a sudden is looked up a second time, to be sure. That costs the same again, so the button has two prices: the usual one, and the most that it can be.
 - A keyword with something like `site:` in it costs five times as much. DataForSEO asks that, and the price on the button knows it.
 - Tools for agents that say "credits" mean thousandths of a dollar, because OpenSEO's tools have inputs with that name.

@@ -20,8 +20,23 @@ pub fn prose(text: str) -> str {
     out
 }
 
+/// Letters that can also be written as two: the letter itself, then its base and its accent.
+const ACCENTS: str = "àa\u{300}áa\u{301}âa\u{302}ãa\u{303}äa\u{308}åa\u{30a}çc\u{327}èe\u{300}ée\u{301}êe\u{302}ëe\u{308}ìi\u{300}íi\u{301}îi\u{302}ïi\u{308}ñn\u{303}òo\u{300}óo\u{301}ôo\u{302}õo\u{303}öo\u{308}ùu\u{300}úu\u{301}ûu\u{302}üu\u{308}ýy\u{301}ÿy\u{308}āa\u{304}ăa\u{306}ąa\u{328}ćc\u{301}ĉc\u{302}ċc\u{307}čc\u{30c}ďd\u{30c}ēe\u{304}ĕe\u{306}ėe\u{307}ęe\u{328}ěe\u{30c}ĝg\u{302}ğg\u{306}ġg\u{307}ģg\u{327}ĥh\u{302}ĩi\u{303}īi\u{304}ĭi\u{306}įi\u{328}ĵj\u{302}ķk\u{327}ĺl\u{301}ļl\u{327}ľl\u{30c}ńn\u{301}ņn\u{327}ňn\u{30c}ōo\u{304}ŏo\u{306}őo\u{30b}ŕr\u{301}ŗr\u{327}řr\u{30c}śs\u{301}ŝs\u{302}şs\u{327}šs\u{30c}ţt\u{327}ťt\u{30c}ũu\u{303}ūu\u{304}ŭu\u{306}ůu\u{30a}űu\u{30b}ųu\u{328}ŵw\u{302}ŷy\u{302}źz\u{301}żz\u{307}žz\u{30c}ơo\u{31b}ưu\u{31b}ǎa\u{30c}ǐi\u{30c}ǒo\u{30c}ǔu\u{30c}ǖü\u{304}ǘü\u{301}ǚü\u{30c}ǜü\u{300}ǟä\u{304}ǡȧ\u{304}ǣæ\u{304}ǧg\u{30c}ǩk\u{30c}ǫo\u{328}ǭǫ\u{304}ǯʒ\u{30c}ǰj\u{30c}ǵg\u{301}ǹn\u{300}ǻå\u{301}ǽæ\u{301}ǿø\u{301}ȁa\u{30f}ȃa\u{311}ȅe\u{30f}ȇe\u{311}ȉi\u{30f}ȋi\u{311}ȍo\u{30f}ȏo\u{311}ȑr\u{30f}ȓr\u{311}ȕu\u{30f}ȗu\u{311}șs\u{326}țt\u{326}ȟh\u{30c}ȧa\u{307}ȩe\u{327}ȫö\u{304}ȭõ\u{304}ȯo\u{307}ȱȯ\u{304}ȳy\u{304}΅¨\u{301}ΐϊ\u{301}άα\u{301}έε\u{301}ήη\u{301}ίι\u{301}ΰϋ\u{301}ϊι\u{308}ϋυ\u{308}όο\u{301}ύυ\u{301}ώω\u{301}ϓϒ\u{301}ϔϒ\u{308}йи\u{306}ѐе\u{300}ёе\u{308}ѓг\u{301}їі\u{308}ќк\u{301}ѝи\u{300}ўу\u{306}ѷѵ\u{30f}ӂж\u{306}ӑа\u{306}ӓа\u{308}ӗе\u{306}ӛә\u{308}ӝж\u{308}ӟз\u{308}ӣи\u{304}ӥи\u{308}ӧо\u{308}ӫө\u{308}ӭэ\u{308}ӯу\u{304}ӱу\u{308}ӳу\u{30b}ӵч\u{308}ӹы\u{308}ḁa\u{325}ḃb\u{307}ḅb\u{323}ḇb\u{331}ḉç\u{301}ḋd\u{307}ḍd\u{323}ḏd\u{331}ḑd\u{327}ḓd\u{32d}ḕē\u{300}ḗē\u{301}ḙe\u{32d}ḛe\u{330}ḝȩ\u{306}ḟf\u{307}ḡg\u{304}ḣh\u{307}ḥh\u{323}ḧh\u{308}ḩh\u{327}ḫh\u{32e}ḭi\u{330}ḯï\u{301}ḱk\u{301}ḳk\u{323}ḵk\u{331}ḷl\u{323}ḹḷ\u{304}ḻl\u{331}ḽl\u{32d}ḿm\u{301}ṁm\u{307}ṃm\u{323}ṅn\u{307}ṇn\u{323}ṉn\u{331}ṋn\u{32d}ṍõ\u{301}ṏõ\u{308}ṑō\u{300}ṓō\u{301}ṕp\u{301}ṗp\u{307}ṙr\u{307}ṛr\u{323}ṝṛ\u{304}ṟr\u{331}ṡs\u{307}ṣs\u{323}ṥś\u{307}ṧš\u{307}ṩṣ\u{307}ṫt\u{307}ṭt\u{323}ṯt\u{331}ṱt\u{32d}ṳu\u{324}ṵu\u{330}ṷu\u{32d}ṹũ\u{301}ṻū\u{308}ṽv\u{303}ṿv\u{323}ẁw\u{300}ẃw\u{301}ẅw\u{308}ẇw\u{307}ẉw\u{323}ẋx\u{307}ẍx\u{308}ẏy\u{307}ẑz\u{302}ẓz\u{323}ẕz\u{331}ẖh\u{331}ẗt\u{308}ẘw\u{30a}ẙy\u{30a}ẛſ\u{307}ạa\u{323}ảa\u{309}ấâ\u{301}ầâ\u{300}ẩâ\u{309}ẫâ\u{303}ậạ\u{302}ắă\u{301}ằă\u{300}ẳă\u{309}ẵă\u{303}ặạ\u{306}ẹe\u{323}ẻe\u{309}ẽe\u{303}ếê\u{301}ềê\u{300}ểê\u{309}ễê\u{303}ệẹ\u{302}ỉi\u{309}ịi\u{323}ọo\u{323}ỏo\u{309}ốô\u{301}ồô\u{300}ổô\u{309}ỗô\u{303}ộọ\u{302}ớơ\u{301}ờơ\u{300}ởơ\u{309}ỡơ\u{303}ợơ\u{323}ụu\u{323}ủu\u{309}ứư\u{301}ừư\u{300}ửư\u{309}ữư\u{303}ựư\u{323}ỳy\u{300}ỵy\u{323}ỷy\u{309}ỹy\u{303}ἀα\u{313}ἁα\u{314}ἂἀ\u{300}ἃἁ\u{300}ἄἀ\u{301}ἅἁ\u{301}ἆἀ\u{342}ἇἁ\u{342}ἐε\u{313}ἑε\u{314}ἒἐ\u{300}ἓἑ\u{300}ἔἐ\u{301}ἕἑ\u{301}ἠη\u{313}ἡη\u{314}ἢἠ\u{300}ἣἡ\u{300}ἤἠ\u{301}ἥἡ\u{301}ἦἠ\u{342}ἧἡ\u{342}ἰι\u{313}ἱι\u{314}ἲἰ\u{300}ἳἱ\u{300}ἴἰ\u{301}ἵἱ\u{301}ἶἰ\u{342}ἷἱ\u{342}ὀο\u{313}ὁο\u{314}ὂὀ\u{300}ὃὁ\u{300}ὄὀ\u{301}ὅὁ\u{301}ὐυ\u{313}ὑυ\u{314}ὒὐ\u{300}ὓὑ\u{300}ὔὐ\u{301}ὕὑ\u{301}ὖὐ\u{342}ὗὑ\u{342}ὠω\u{313}ὡω\u{314}ὢὠ\u{300}ὣὡ\u{300}ὤὠ\u{301}ὥὡ\u{301}ὦὠ\u{342}ὧὡ\u{342}ὰα\u{300}ὲε\u{300}ὴη\u{300}ὶι\u{300}ὸο\u{300}ὺυ\u{300}ὼω\u{300}ᾀἀ\u{345}ᾁἁ\u{345}ᾂἂ\u{345}ᾃἃ\u{345}ᾄἄ\u{345}ᾅἅ\u{345}ᾆἆ\u{345}ᾇἇ\u{345}ᾐἠ\u{345}ᾑἡ\u{345}ᾒἢ\u{345}ᾓἣ\u{345}ᾔἤ\u{345}ᾕἥ\u{345}ᾖἦ\u{345}ᾗἧ\u{345}ᾠὠ\u{345}ᾡὡ\u{345}ᾢὢ\u{345}ᾣὣ\u{345}ᾤὤ\u{345}ᾥὥ\u{345}ᾦὦ\u{345}ᾧὧ\u{345}ᾰα\u{306}ᾱα\u{304}ᾲὰ\u{345}ᾳα\u{345}ᾴά\u{345}ᾶα\u{342}ᾷᾶ\u{345}῁¨\u{342}ῂὴ\u{345}ῃη\u{345}ῄή\u{345}ῆη\u{342}ῇῆ\u{345}῍᾿\u{300}῎᾿\u{301}῏᾿\u{342}ῐι\u{306}ῑι\u{304}ῒϊ\u{300}ῖι\u{342}ῗϊ\u{342}῝῾\u{300}῞῾\u{301}῟῾\u{342}ῠυ\u{306}ῡυ\u{304}ῢϋ\u{300}ῤρ\u{313}ῥρ\u{314}ῦυ\u{342}ῧϋ\u{342}῭¨\u{300}ῲὼ\u{345}ῳω\u{345}ῴώ\u{345}ῶω\u{342}ῷῶ\u{345}"
+
+/// The letter that a base and an accent make together.
+priv fn put_together(base: std.text.Char, accent: std.text.Char) -> Option<std.text.Char> {
+    let seen: Vec<std.text.Char> = []
+    for c in ACCENTS.chars() {
+        seen.push(c)
+        if seen.len() < 3 { continue }
+        if seen[1] == base && seen[2] == accent { return .Some(seen[0]) }
+        seen.truncate(0)
+    }
+    .None
+}
+
 /// A text in small letters with plain signs, and for every byte of it where it comes from. The same name is written with
-/// other apostrophes, hyphens and spaces.
+/// other apostrophes and accents, with a hyphen or a space, and with `&` or `and`.
 priv struct Folded { text: str = "", from: Vec<u64> = [] }
 
 priv fn fold(s: str) -> Folded {
@@ -29,11 +44,27 @@ priv fn fold(s: str) -> Folded {
     let at: u64 = 0
     for c in s.chars() {
         let was = out.text.len()
-        if c <= 32 || c == 160 || (c >= 8192 && c <= 8202) || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288 {
+        if c <= 32 || c == 45 || c == 8208 || c == 8209 || c == 8722 || c == 160 || (c >= 8192 && c <= 8202) || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288 {
             if was > 0 && std.text.byte(out.text, was - 1) != ' ' { out.text.push(" ") }
         } else if c == 173 || (c >= 8203 && c <= 8207) || c == 8288 || c == 65279 {
             // Nobody sees these.
-        } else if c == 8216 || c == 8217 || c == 8219 || c == 700 || c == 180 || c == 96 { out.text.push("'") } else if c == 8208 || c == 8209 || c == 8722 { out.text.push("-") } else { std.text.push_char(mut out.text, std.text.lower_char(c)) }
+        } else if c == 8216 || c == 8217 || c == 8219 || c == 700 || c == 180 || c == 96 { out.text.push("'") } else if c == '&' {
+            if was > 0 && std.text.byte(out.text, was - 1) != ' ' { out.text.push(" ") }
+            out.text.push("and ")
+        } else if c >= 768 && c <= 879 && was > 0 {
+            let start = std.text.char_start_before(out.text, was)
+            if put_together(std.text.Char(std.text.scalar_at(out.text, start)), c) is .Some(both) {
+                // The letter before it was only a half.
+                let from = out.from[start]
+                out.text = out.text[0..start].clone()
+                out.from.truncate(start)
+                std.text.push_char(mut out.text, both)
+                for _ in start..out.text.len() { out.from.push(from) }
+                at += std.text.from_scalar(c).len()
+                continue
+            }
+            std.text.push_char(mut out.text, c)
+        } else { std.text.push_char(mut out.text, std.text.lower_char(c)) }
         for _ in was..out.text.len() { out.from.push(at) }
         at += std.text.from_scalar(c).len()
     }
@@ -43,6 +74,15 @@ priv fn fold(s: str) -> Folded {
 /// Where a place in the folded text is in the text itself.
 priv fn Folded.place(f: Folded, at: u64, size: u64) -> u64 { if at < f.from.len() { f.from[at] } else { size } }
 
+/// Where something ends in the text itself that ends before `at` in the folded one: right after its last sign, with its
+/// accents.
+priv fn Folded.end_of(f: Folded, at: u64, text: str) -> u64 {
+    let k = f.from[at - 1]
+    k += std.text.from_scalar(std.text.scalar_at(text, k)).len()
+    while k < text.len() && std.text.scalar_at(text, k) >= 768 && std.text.scalar_at(text, k) <= 879 { k += std.text.from_scalar(std.text.scalar_at(text, k)).len() }
+    k
+}
+
 priv fn is_letter(c: u32) -> bool { std.text.is_alphanumeric(std.text.Char(c)) || c == 95 || (c >= 768 && c <= 879) }
 
 /// Chinese, Japanese and Thai have no spaces between words, and in Korean a name gets an ending.
@@ -51,18 +91,19 @@ priv fn has_no_spaces(c: u32) -> bool { (c >= 0xE00 && c <= 0xEFF) || (c >= 0x10
 /// Whether two signs next to each other belong to one word.
 priv fn in_one_word(a: u32, b: u32) -> bool { is_letter(a) && is_letter(b) && !has_no_spaces(a) && !has_no_spaces(b) }
 
-/// Whether a name isn't a part of something longer. `example.com` isn't named by `example.com.evil.com` or `my-example.com`.
-priv fn stands_alone(s: str, from: u64, to: u64, address: bool) -> bool {
-    if from > 0 {
-        let c = std.text.scalar_at(s, std.text.char_start_before(s, from))
-        if in_one_word(c, std.text.scalar_at(s, from)) || (address && c == 45) { return false }
-    }
-    if to < s.len() {
-        let c = std.text.scalar_at(s, to)
-        if in_one_word(std.text.scalar_at(s, std.text.char_start_before(s, to)), c) || (address && c == 45) { return false }
-        if address && c == 46 && to + 1 < s.len() && is_letter(std.text.scalar_at(s, to + 1)) { return false }
-    }
-    true
+/// Whether a name isn't a part of a longer word.
+priv fn stands_alone(s: str, from: u64, to: u64) -> bool {
+    if from > 0 && in_one_word(std.text.scalar_at(s, std.text.char_start_before(s, from)), std.text.scalar_at(s, from)) { return false }
+    !(to < s.len() && in_one_word(std.text.scalar_at(s, std.text.char_start_before(s, to)), std.text.scalar_at(s, to)))
+}
+
+/// The same for an address, in the text as it is written: `example.com` isn't named by `example.com.evil.com` or
+/// `my-example.com`.
+priv fn is_whole_address(s: str, from: u64, to: u64) -> bool {
+    if from > 0 && std.text.scalar_at(s, std.text.char_start_before(s, from)) == '-' { return false }
+    if to >= s.len() { return true }
+    let c = std.text.scalar_at(s, to)
+    !(c == '-' || (c == '.' && to + 1 < s.len() && is_letter(std.text.scalar_at(s, to + 1))))
 }
 
 /// The places in a text where a name stands on its own, as start and end.
@@ -70,15 +111,17 @@ pub fn name_places(text: str, names: Vec<str>) -> Vec<(u64, u64)> {
     let low = fold(text)
     let out: Vec<(u64, u64)> = []
     for n in names {
-        let name = fold(tidy(n)).text
+        let name = fold(tidy(n)).text.trim().clone()
         if name.len() < 2 { continue }
-        let address = name.contains(".") && !name.contains(" ")
+        let address = n.contains(".") && !tidy(n).contains(" ")
         let from: u64 = 0
         loop {
             let hit: Option<u64> = try low.text.find_from(name, from)
             let .Some(i) = hit else { break }
             let end = i + name.len()
-            if stands_alone(low.text, i, end, address) { out.push((low.place(i, text.len()), low.place(end, text.len()))) }
+            // A space after the name is a hyphen or a space in the text itself.
+            let (a, b) = (low.place(i, text.len()), low.end_of(end, text))
+            if stands_alone(low.text, i, end) && (!address || is_whole_address(text, a, b)) { out.push((a, b)) }
             from = end
         }
     }
@@ -107,8 +150,8 @@ priv fn written_apart(mut out: Vec<(u64, u64)>, text: str, low: Folded, names: V
     for i in 0..low.text.len() + 1 {
         if i < low.text.len() && std.text.byte(low.text, i) != ' ' { continue }
         let (a, b) = (from, i)
-        while a < b && std.text.byte(low.text, a) < 128 && !std.text.is_ascii_alnum(std.text.byte(low.text, a)) && std.text.byte(low.text, a) != '&' { a += 1 }
-        while b > a && std.text.byte(low.text, b - 1) < 128 && !std.text.is_ascii_alnum(std.text.byte(low.text, b - 1)) && std.text.byte(low.text, b - 1) != '&' { b -= 1 }
+        while a < b && std.text.byte(low.text, a) < 128 && !std.text.is_ascii_alnum(std.text.byte(low.text, a)) { a += 1 }
+        while b > a && std.text.byte(low.text, b - 1) < 128 && !std.text.is_ascii_alnum(std.text.byte(low.text, b - 1)) { b -= 1 }
         if b > a {
             let c = std.text.Char(std.text.scalar_at(text, low.from[a]))
             words.push((a, b, squash(low.text[a..b].clone()), std.text.upper_char(c) == c))
@@ -121,7 +164,7 @@ priv fn written_apart(mut out: Vec<(u64, u64)>, text: str, low: Folded, names: V
         for k in i + 1..std.num.min(i + 5, words.len()) {
             if !words[k].3 && !is_one_of(["and", "of", "the", "for", "to", "de", "van", "en", "und", "et", "la", "y"], words[k].2) { break }
             joined.push(words[k].2)
-            if wanted.contains(joined) { out.push((low.place(words[i].0, text.len()), low.place(words[k].1, text.len()))) }
+            if wanted.contains(joined) { out.push((low.place(words[i].0, text.len()), low.end_of(words[k].1, text))) }
         }
     }
 }
@@ -179,6 +222,17 @@ test "the same name in other signs" {
     let text = "Try Dracula’s Coffee\u{a0}Shop, or the all\u{2011}night one."
     let at = name_places(text, ["Dracula's coffee shop"])
     assert at.len() == 1 && text[at[0].0..at[0].1] == "Dracula’s Coffee\u{a0}Shop" && name_places(text, ["All-Night"]).len() == 1
+    // Without accents of their own, with `and`, and with a hyphen or a space.
+    let cafe = "At Cafe\u{301} Dracula, or Café Dracula."
+    let two = name_places(cafe, ["Café Dracula"])
+    assert two.len() == 2 && cafe[two[0].0..two[0].1] == "Cafe\u{301} Dracula" && name_places(cafe, ["Cafe\u{301} Dracula"]).len() == 2 && name_places("Cafe Dracula", ["Café Dracula"]).len() == 0
+    assert name_places("Tiệm phở Ế", ["phơ\u{309}"]).len() == 1
+    let stakes = "Stakes and More, or Stakes & More, or Stakes&More."
+    let three = name_places(stakes, ["Stakes & More"])
+    assert three.len() == 3 && stakes[three[0].0..three[0].1] == "Stakes and More" && stakes[three[2].0..three[2].1] == "Stakes&More" && name_places("AT&T", ["AT&T"]).len() == 1
+    let van = "Van-Helsing Supplies and Van Helsing\u{2011}Supplies"
+    let four = name_places(van, ["Van Helsing Supplies"])
+    assert four.len() == 2 && van[four[0].0..four[0].1] == "Van-Helsing Supplies" && name_places("a my-acme.com b", ["acme.com"]).len() == 0 && name_places("acme.com-pany", ["acme.com"]).len() == 0 && name_places("Go to acme.com.", ["acme.com"]) == [(6, 14)]
     assert name_places("Nintendoの新しいゲーム", ["Nintendo"]).len() == 1 && name_places("삼성은 좋다", ["삼성"]).len() == 1 && name_places("ไปที่Acmeกัน", ["acme"]).len() == 1
     assert name_places("Nintendos", ["Nintendo"]).len() == 0 && name_places("İstanbul Kebab", ["istanbul kebab"]).len() + name_places("İSTANBUL", ["İstanbul"]).len() >= 1
 }

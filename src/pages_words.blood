@@ -170,6 +170,9 @@ pub fn keyword_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clo
         out.push("<div class=\"figures\">${figure(show_volume(w.volume), "searches a month in ${esc(m.name())}")}${if w.hard is .Some(h) { figure(show_num(h), "of 100 for difficulty${how_hard(h)}") } else { "" }}${if w.cpc is .Some(c) { figure(dollars(c), "for a click on an ad") } else { "" }}${if w.intent.len() > 0 { figure(intent_says(w.intent), "is what most people want") } else { "" }}</div>")
         if w.months.len() == 12 { out.push("<section><header><h2>Searches in the past year</h2></header>${year_chart(w)}</section>") }
     }
+    if told.len() == numbers.len() && w.volume is .None && w.hard is .None {
+        out.push("<p class=\"soft\">${if numbers.len() == 0 { "There are no numbers for a keyword like this. DataForSEO takes ten words and 80 characters at most, and Google Ads no signs such as a question mark." } else { "Nobody knows how often this is searched in ${esc(m.name())}. Mostly that means nearly never." }}</p>")
+    }
     if b is .Some(x) {
         out.push("<section><header><h2>Who is found</h2>${asked_at(x.at, v.ask.now)}</header>${hit_list(v, read_hits(x.json), m)}</section>")
     }
@@ -312,7 +315,7 @@ priv fn find_word(have: Vec<Idea>, word: str) -> Word {
 priv fn unknown_words(p: Project, tag: str) -> Vec<(Market, Vec<str>)> needs { Vault } {
     let out: Vec<(Market, Vec<str>)> = []
     for s in saved_words(p) {
-        if s.w.volume is .Some(_) || (tag.len() > 0 && !s.tags.contains(tag)) { continue }
+        if (tag.len() > 0 && !s.tags.contains(tag)) || !s.w.wants_numbers(s.market) { continue }
         let at = out.len()
         for i in 0..out.len() { if out[i].0 == s.market { at = i } }
         if at == out.len() { out.push((s.market.clone(), [])) }

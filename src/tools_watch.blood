@@ -23,6 +23,8 @@ priv fn Call.rhythm(c: Call, usual: str, old: Rhythm) -> Rhythm needs { Vault, s
     let ahead = if zone.len() == 0 || zone == "UTC" { 0 } else { zone_ahead(Vault.zone(zone), c.now) ?? fail no("The computer that Blood SEO runs on doesn't know the time zone $zone. Use a name such as Europe/Amsterdam, or give the time in UTC.") }
     let (at, days) = to_utc(c.a.num(0, "scheduleTime.hour").to_i64() * 60 + c.a.num(0, "scheduleTime.minute").to_i64(), ahead)
     r.minute = at % 60
+    // The last day of the month on their clock can be the day before or after in UTC.
+    r.shift = days
     // Agents count from Sunday, which is 0. Here Monday is 1 and Sunday is 7.
     let day = if c.a.maybe(0, "scheduleTime.weekday") is .Some(d) { floor_mod(d.to_i64() - 1 + days, 7) + 1 } else { 0 }
     set_rhythm(mut r, every, at / 60, day, 31, c.now)
@@ -198,7 +200,7 @@ pub fn tool_run_ranks(c: Call) -> str needs { Vault } fails { NoAnswer } {
     if t.words.len() == 0 { fail no("This tracker has no keywords yet.") }
     let (_, high) = check_cost(t, [], 0)
     if high * 1000.0 > c.count("maxCostCredits", 0).to_f64() + 0.5 { fail no("This check can cost ${credits(high)} credits, which is more than you allow. Ask the person, and pass maxCostCredits: ${credits(high)}.") }
-    let r: Option<bool> = try start_check(c.p, t.id)
+    let r: Option<bool> = try start_check(c.p, t.id, c.now)
     if kept(r)? { "The check started. It goes through the queue of DataForSEO and takes a few minutes. get_rank_tracker shows the new positions when it is done." } else { "A check is going on already." }
 }
 
@@ -397,14 +399,8 @@ pub fn tool_save_ai(c: Call) -> str needs { Vault, std.sys.Clock } fails { NoAns
     let gone = a.texts(0, "archivePromptIds")
     let now = c.now
     let m = c.market("")
-    let r = Rhythm {}
-    set_rhythm(mut r, "weekly", 6, 0, 0, now)
     let done: Option<()> = try change_plan(c.p, { mut x =>
-        // A new tracker checks every week, and not at once.
-        if x.made == 0 {
-            x.made = now
-            x.rhythm = r.clone()
-        }
+        if x.made == 0 { x.made = now }
         let engines = a.texts(0, "engines")
         if engines.len() > 0 { x.minds = [e.clone() for e in engines if mind(e) is .Some(_)] }
         if a.count(0, "locationCode") > 0 || a.text(0, "languageCode").len() > 0 { x.market = m.clone() }
@@ -432,7 +428,9 @@ pub fn tool_save_ai(c: Call) -> str needs { Vault, std.sys.Clock } fails { NoAns
         }
     })
     kept(done)?
-    "Saved. Nothing was spent.\n\n${tool_ai_plan(c)}"
+    let plan = ai_plan(c.p)
+    let by_itself = if plan.rhythm.every == "manual" { "Nothing is asked by itself yet. Every week would cost about ${dollars(a_month(plan.price(true), "weekly"))} a month: if the person agrees, set_ai_visibility_schedule starts it." } else { "${plan.rhythm.name()} it asks them, for about ${dollars(plan.month())} a month. Tell the person." }
+    "Saved. Nothing was spent now. $by_itself\n\n${tool_ai_plan(c)}"
 }
 
 pub fn tool_ai_cost(c: Call) -> str needs { Vault } {
@@ -460,7 +458,7 @@ pub fn tool_ai_schedule(c: Call) -> str needs { Vault, std.sys.Clock } fails { N
     let r = if on { c.rhythm(if a.rhythm.every != "manual" { a.rhythm.every.clone() } else { "weekly" }, a.rhythm)? } else { Rhythm {} }
     let done: Option<()> = try change_plan(c.p, { mut x => x.rhythm = r.clone() })
     kept(done)?
-    if on { "${r.name()}, for about ${dollars(a.price(true))} each time. The next check is at ${iso_time(r.next)}. No check was started now." } else { "Paused. No more checks start by themselves." }
+    if on { "${r.name()}, for about ${dollars(a.price(true))} each time, and ${dollars(a_month(a.price(true), r.every))} a month. The next check is at ${iso_time(r.next)}. No check was started now." } else { "Paused. No more checks start by themselves." }
 }
 
 pub fn tool_run_ai(c: Call) -> str needs { Vault } fails { NoAnswer } {

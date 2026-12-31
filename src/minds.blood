@@ -206,7 +206,7 @@ pub struct AiRun {
 
 /// What a round has in the queue, and what is going out right now, word for word.
 @derive(std.Json, Eq)
-priv struct Going { queue: Vec<Waiting> = [], batch: Vec<Waiting> = [], path: str = "", body: str = "", price: f64 = 0.0, why: str = "" }
+priv struct Going { queue: Vec<Waiting> = [], batch: Vec<Waiting> = [], path: str = "", body: str = "", price: f64 = 0.0, why: str = "", sent: i64 = 0 }
 
 @derive(std.Json, Eq)
 priv struct Waiting { prompt: u64 = 0, mind: str = "", ask: str = "", task: str = "", done: bool = false }
@@ -238,9 +238,9 @@ pub fn add_prompts(p: Project, list: Vec<str>, topic: str, now: i64) -> u64 need
 
 /// What one round costs. `slow` is through the queue.
 pub fn AiPlan.price(a: AiPlan, slow: bool) -> f64 {
-    let n = a.prompts.count({ x => !x.paused }).to_f64()
     let sum: f64 = 0.0
-    for id in a.minds { if mind(id) is .Some(m) { sum += n * (if slow && m.queued > 0.0 { m.queued } else { m.price }) } }
+    // Exactly what is asked later, because something like `site:` in a question costs more.
+    for id in a.minds { if mind(id) is .Some(m) { for x in a.prompts { if !x.paused { sum += mind_question(m, x.text, a.market, !(slow && m.queued > 0.0)).cost() } } } }
     sum
 }
 
@@ -269,6 +269,7 @@ pub fn run_round(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
     let mine = [r.clone() for r in ai_runs(p) if r.id == id]
     if mine.len() == 0 { return .Done }
     let run = mine[0].clone()
+    if run.why.len() > 0 { change_run(p, id, { mut r => r.why = "" }) }
     let said = answers_of(p, id)
     let file = p.file("ai/$id.now.json")
     let g: Going = read_json<Going>(Vault.read(file)) ?? Going {}
@@ -324,39 +325,39 @@ pub fn run_round(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
         }
         keep_round(p, id, said, cost)
     }
-    let looks: u64 = 0
-    let late: u64 = 0
     let why = ""
-    loop {
-        let wait: Vec<u64> = [i for i in 0..queue.len() if !queue[i].done]
-        if wait.len() == 0 { break }
-        // The program may have slept, so it looks a few times more before it gives up.
-        if now_ms() - run.at > 6 * HOUR_MS { late += 1 }
-        if late > LAST_LOOKS {
-            why = "Some answers never came."
-            break
-        }
-        let news = false
-        for part in parts_of(wait, looks) {
-            if stop.load(.Relaxed) { break }
-            let found = std.tasks.run_workers(part.len(), { i => fetch_said(queue[part[i]], a, p) })
-            let some = false
-            for i in 0..found.len() { if found[i] is .Some(s) {
-                queue[part[i]].done = true
-                said.push(numbered(s, said.len()))
-                some = true
-            } }
-            if !some {
-                if late == 0 { break }
-                continue
+    let wait: Vec<u64> = [i for i in 0..queue.len() if !queue[i].done && queue[i].task.len() > 0]
+    for i in 0..queue.len() { if !queue[i].done && queue[i].task.len() == 0 {
+        queue[i].done = true
+        said.push(numbered(waiting_said(queue[i], "DataForSEO didn't take the question."), said.len()))
+    } }
+    let end = wait_for_tasks([((mind(queue[i].mind) ?? minds()[0].clone()).path.clone(), queue[i].task.clone()) for i in wait], std.num.max(run.at, g.sent), 6 * HOUR_MS, LAST_LOOKS, stop, { found =>
+        for (k, x) in found {
+            let w = queue[wait[k]].clone()
+            queue[wait[k]].done = true
+            let s = match x {
+                .Here(j) => {
+                    let y = read_said(mind(w.mind) ?? minds()[0].clone(), j)
+                    judge(mut y, p)
+                    y
+                }
+                .Never(why) => waiting_said(w, why)
+                _ => waiting_said(w, "The answer never came.")
             }
-            news = true
-            keep_round(p, id, said, cost)
-            g.queue = queue.clone()
-            Vault.write(file, std.json.encode(g)) ?? ()
+            s.prompt = w.prompt
+            s.ask = w.ask.clone()
+            s.at = now_ms()
+            said.push(numbered(s, said.len()))
         }
-        if news { looks = 0 } else { looks += 1 }
-        if stop.load(.Relaxed) || (!news && rest(if Source.is_demo() { 1 } else { pause_after(looks) }, stop)) { return .Stopped }
+        keep_round(p, id, said, cost)
+        g.queue = queue.clone()
+        Vault.write(file, std.json.encode(g)) ?? ()
+    })
+    match end {
+        .All => {}
+        .Stopped => return .Stopped
+        .Late => why = "Some answers never came."
+        .Down(x) => down = x.clone()
     }
     if down.len() > 0 {
         change_run(p, id, { mut r => r.why = down.clone() })
@@ -384,6 +385,7 @@ priv fn send_off(p: Project, id: u64, file: str, mut g: Going, mut said: Vec<Sai
         .Err(e) => for x in g.batch { said.push(numbered(Said { prompt: x.prompt, mind: x.mind.clone(), ask: x.ask.clone(), at: now_ms(), why: e.say() }, said.len())) }
         .Ok(x) => {
             cost += x.cost
+            g.sent = now_ms()
             let ids = task_ids(x.json, g.batch.len())
             for i in 0..g.batch.len() {
                 let w = g.batch[i].clone()
@@ -425,33 +427,7 @@ priv fn keep_round(p: Project, id: u64, said: Vec<Said>, cost: f64) needs { Vaul
     })
 }
 
-/// Looks in the queue. Nothing means: not yet.
-priv fn fetch_said(w: Waiting, a: AiPlan, p: Project) -> Option<Said> needs { Vault, Source, std.sys.Clock } {
-    let m = mind(w.mind) ?? return .None
-    let s = Said { mind: w.mind.clone(), prompt: w.prompt, at: now_ms() }
-    for x in a.prompts { if x.id == w.prompt { s.ask = x.text.clone() } }
-    if w.task.len() == 0 {
-        s.why = "DataForSEO didn't take the question."
-        return .Some(s)
-    }
-    let r: Result<Answered, NoAnswer> = try ask(Question { path: "dataforseo/${m.path}/task_get/advanced/${w.task}", keep: 0, price: .Some(0.0) })
-    match r {
-        .Ok(x) => {
-            if in_queue(x.json.count(0, "tasks.0.status_code")) { return .None }
-            let y = read_said(m, x.json)
-            y.prompt = w.prompt
-            y.ask = s.ask.clone()
-            y.at = s.at
-            judge(mut y, p)
-            .Some(y)
-        }
-        .Err(NoAnswer.Refused { why }) => {
-            s.why = why.clone()
-            .Some(s)
-        }
-        .Err(_) => .None
-    }
-}
+priv fn waiting_said(w: Waiting, why: str) -> Said { Said { mind: w.mind.clone(), prompt: w.prompt, ask: w.ask.clone(), why: why.clone() } }
 
 /// How often somebody is named, as a share of the answers. With an empty site it is about you.
 pub fn named_share(list: Vec<Said>, site: str) -> f64 {

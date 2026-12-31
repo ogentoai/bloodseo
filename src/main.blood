@@ -222,7 +222,8 @@ priv fn keep_time(stop: std.sync.Atomic<bool>) needs { Vault, Source, std.sys.Cl
 priv fn throw_away(now: i64) needs { Vault } {
     for name in Vault.list("downloads") { if now - Vault.written("downloads/$name") > DAY_MS { Vault.remove("downloads/$name") } }
     for name in Vault.list("answers") { if now - Vault.written("answers/$name") > 180 * DAY_MS { Vault.remove("answers/$name") } }
-    for name in Vault.list("queue") { if now - Vault.written("queue/$name") > 2 * DAY_MS { Vault.remove("queue/$name") } }
+    // Answers stay in the queue of DataForSEO for a month.
+    for name in Vault.list("queue") { if now - Vault.written("queue/$name") > 32 * DAY_MS { Vault.remove("queue/$name") } }
 }
 
 pub fn start_what_is_due(now: i64) needs { Vault, std.sys.Clock } {
@@ -233,7 +234,7 @@ pub fn start_what_is_due(now: i64) needs { Vault, std.sys.Clock } {
             // The next time is set first, so that a check that fails doesn't start over and over.
             let next = t.rhythm.next_after(now)
             let set: Option<bool> = try change_tracker(p, t.id, { mut x => x.rhythm.next = next })
-            if set == .Some(true) { let _: Option<bool> = try start_check(p, t.id) }
+            if set == .Some(true) { let _: Option<bool> = try start_check(p, t.id, now) }
         }
         let g = map_plan(p)
         if g.rhythm.next > 0 && g.rhythm.next <= now {

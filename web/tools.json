@@ -2652,7 +2652,7 @@
  {
   "name": "save_ai_visibility_tracker",
   "title": "Save AI visibility tracker",
-  "description": "Save the questions, engines, country and language that are followed. A new tracker checks every week from then on. Saving is free.",
+  "description": "Save the questions, engines, country and language that are followed. Free. A new tracker asks nothing by itself: set_ai_visibility_schedule starts that, once the person agrees with the price of a month, which is in the answer.",
   "inputSchema": {
    "type": "object",
    "properties": {

@@ -148,7 +148,7 @@ priv fn ai_result(v: View, a: AiPlan, bad: Option<str>) -> http.Response needs {
     let out = "${ai_top(v, if sources { "What they read" } else { "Result" }, a, busy)}${no_answer(bad)}<div class=\"stack\"${if busy { " data-again=\"2000\"" } else { "" }}>"
     if busy { for r in runs { if r.state == "running" {
         let k = if r.all == 0 { 2.0 } else { std.f64.max(r.done.to_f64() / r.all.to_f64() * 100.0, 2.0) }
-        out.push("<div><p class=\"say\">Asking them. ${r.done} of ${r.all} answers are here.${if r.slow { " This goes through the queue, and takes a few minutes." } else { "" }}</p><div class=\"progress\" style=\"--k:${digits(k, 1)}%;margin-top:10px\"></div></div>")
+        out.push("<div><p class=\"say\">Asking them. ${r.done} of ${r.all} answers are here.${if r.slow { " This goes through the queue, and takes a few minutes." } else { "" }}</p><div class=\"progress\" style=\"--k:${digits(k, 1)}%;margin-top:10px\"></div>${if r.why.len() > 0 { "<p class=\"wrong\" style=\"margin-top:10px\">It has to wait, and goes on by itself. ${esc(r.why)}</p>" } else { "" }}</div>")
     } } }
     if runs.len() > 0 && runs[runs.len() - 1].state == "failed" { out.push("<p class=\"wrong\">The last round didn't work. ${esc(runs[runs.len() - 1].why)}</p>") }
     if done.len() == 0 {

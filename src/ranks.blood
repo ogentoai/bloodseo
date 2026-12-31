@@ -24,6 +24,8 @@ pub struct Rhythm {
     /// 1 for Monday to 7 for Sunday, and the day of the month. 0 is the day on which it was set.
     pub weekday: i64 = 0
     pub monthday: i64 = 0
+    /// For every month: so many days after that day, because on somebody's own clock it is still that day then, or already.
+    pub shift: i64 = 0
     /// The next time, or 0.
     pub next: i64 = 0
 }
@@ -97,6 +99,13 @@ pub struct Checking {
     pub batch: Vec<Queued> = []
     pub body: str = ""
     pub price: f64 = 0.0
+    /// When the last ones went out.
+    pub sent: i64 = 0
+    /// What somebody agreed to pay for: these keywords, on these devices, so far down. What is added later waits for the
+    /// next check.
+    pub words: Vec<u64> = []
+    pub devices: str = ""
+    pub depth: u64 = 0
 }
 
 pub fn trackers(p: Project) -> Vec<Tracker> needs { Vault } { load<Vec<Tracker>>(p.file("trackers.json"), []) }
@@ -164,6 +173,18 @@ pub fn checking(p: Project, id: u64) -> Option<Checking> needs { Vault } { read_
 
 pub fn Tracker.phones(t: Tracker) -> Vec<bool> { match t.devices { "both" => [true, false], "desktop" => [false], _ => [true] } }
 
+/// The most that a check costs now: a keyword that was found the last time, and now isn't, is looked up twice.
+pub fn most_of_check(p: Project, t: Tracker) -> f64 needs { Vault } {
+    let sum = t.price()
+    let words: Map<str, f64> = Map.new()
+    for w in t.words { words.insert("${w.id}", word_price(w.w.word, t.depth, true)) }
+    for phone in t.phones() {
+        let all = checks(p, t.id, phone)
+        if all.len() > 0 { for r in all[all.len() - 1].rows { if r.p > 0 { sum += words.get_cloned("${r.w}") ?? 0.0 } } }
+    }
+    sum
+}
+
 /// What a check costs, if no keyword has to be asked twice.
 pub fn Tracker.price(t: Tracker) -> f64 {
     let sum: f64 = 0.0
@@ -193,9 +214,9 @@ pub fn Rhythm.after(r: Rhythm, now: i64, ahead: i64, days: Vec<i64>) -> i64 {
     for d in 0..days.len() {
         let at = r.on_day(now + ahead, d.to_i64())
         if at - days[d] <= now { continue }
-        let c = Civil.of(at)
+        let c = Civil.of(at - (if r.every == "monthly" { r.shift } else { 0 }) * DAY_MS)
         // In a short month the 31st is the last day.
-        let last = Civil.of(at + DAY_MS).day == 1
+        let last = Civil.of(at - r.shift * DAY_MS + DAY_MS).day == 1
         if r.every == "daily" || (r.every == "weekly" && c.weekday == weekday) || (r.every == "monthly" && (c.day == monthday || (last && c.day < monthday))) { return at - days[d] }
     }
     0
@@ -213,7 +234,10 @@ pub fn Rhythm.name(r: Rhythm) -> str {
     match r.every {
         "daily" => "Every day $at"
         "weekly" => "Every ${if r.weekday > 0 { WEEKDAY_NAMES[r.weekday.to_u64() - 1].clone() } else { "week" }} $at"
-        "monthly" => "Every month${if r.monthday > 0 { " on the ${nth(r.monthday.to_u64())}" } else { "" }} $at"
+        "monthly" => {
+            let day = if r.monthday == 31 { "the last day" } else { "the ${nth(r.monthday.to_u64())}" }
+            "Every month${if r.monthday == 0 { "" } else if r.shift < 0 { " on the day before $day" } else if r.shift > 0 { " on the day after $day" } else { " on $day" }} $at"
+        }
         _ => "Only when you ask"
     }
 }
@@ -228,6 +252,7 @@ pub fn Rhythm.here(r: Rhythm) -> Rhythm needs { std.sys.Clock } {
     out.hour = (at - days * 1440) / 60
     out.minute = (at - days * 1440) % 60
     if r.weekday > 0 { out.weekday = (r.weekday - 1 + days + 7) % 7 + 1 }
+    if r.every == "monthly" { out.shift = r.shift + days }
     out
 }
 
@@ -239,14 +264,29 @@ pub fn set_rhythm(mut r: Rhythm, every: str, hour: i64, weekday: i64, monthday: 
     let c = Civil.of(if r.utc { now } else { now + offset_at(now) })
     r.weekday = if r.every != "weekly" { 0 } else if weekday >= 1 && weekday <= 7 { weekday } else { c.weekday }
     r.monthday = if r.every != "monthly" { 0 } else if monthday >= 1 && monthday <= 31 { monthday } else { c.day }
+    if r.every != "monthly" || monthday < 1 { r.shift = 0 }
     r.next = r.next_after(now)
 }
 
 // ---------------------------------------------------------------------------------------------------------
 // A check
 
-pub fn start_check(p: Project, id: u64) -> bool needs { Vault } fails { std.sys.IoError } {
+pub fn start_check(p: Project, id: u64, now: i64) -> bool needs { Vault } fails { std.sys.IoError } {
+    let .Some(t) = tracker(p, id) else { return false }
+    if t.words.len() == 0 || has_job("ranks", p.id, id) { return false }
+    // A check that was broken off for good goes on, because a part of it is paid.
+    let c = checking(p, id) ?? Checking { id: now.to_u64() }
+    c.at = now
+    take_words(mut c, t)
+    Vault.write(checking_file(p, id), std.json.encode(c))?
+    let _ = change_tracker(p, id, { mut x => x.why = "" })?
     add_job("ranks", p.id, id, 0)?
+}
+
+priv fn take_words(mut c: Checking, t: Tracker) {
+    c.words = [w.id for w in t.words]
+    c.devices = t.devices.clone()
+    c.depth = t.depth
 }
 
 /// Puts questions in the queue, a hundred at a time. What goes out is written down before, and the numbers of the tasks
@@ -274,6 +314,7 @@ priv fn put_in_queue(p: Project, t: Tracker, mut c: Checking, list: Vec<Queued>)
         let ids: Vec<str> = match r {
             .Ok(a) => {
                 c.cost += a.cost
+                c.sent = now_ms()
                 task_ids(a.json, c.batch.len())
             }
             .Err(NoAnswer.Down { why }) => fail NoAnswer.Down { why }
@@ -300,9 +341,8 @@ priv fn put_in_queue(p: Project, t: Tracker, mut c: Checking, list: Vec<Queued>)
     }
 }
 
-/// What a page with results says about us, or nothing if it isn't there yet.
-priv fn read_place(j: Json, t: Tracker, w: u64, rivals: Vec<str>) -> Option<Placed> {
-    if in_queue(j.count(0, "tasks.0.status_code")) { return .None }
+/// What a page with results says about us.
+priv fn read_place(j: Json, t: Tracker, w: u64, rivals: Vec<str>) -> Placed {
     let r = Placed { w }
     for h in read_hits(j) {
         if h.kind == "organic" {
@@ -314,13 +354,7 @@ priv fn read_place(j: Json, t: Tracker, w: u64, rivals: Vec<str>) -> Option<Plac
         } else if !r.x.contains(h.kind) { r.x.push(h.kind.clone()) }
         if h.kind == "ai_overview" && h.more.any({ u => is_on(bare_site(u), t.site) }) { r.ai = true }
     }
-    .Some(r)
-}
-
-/// Looks whether an answer is there. With `true` it will never come.
-priv fn look_in_queue(q: Queued, t: Tracker, rivals: Vec<str>) -> (Option<Placed>, bool) needs { Vault, Source, std.sys.Clock } {
-    let a: Result<Answered, NoAnswer> = try ask(Question { path: "dataforseo/serp/google/organic/task_get/advanced/${q.task}", keep: 0, price: .Some(0.0) })
-    match a { .Ok(x) => (read_place(x.json, t, q.w, rivals), false), .Err(NoAnswer.Refused { .. }) => (.None, true), .Err(_) => (.None, false) }
+    r
 }
 
 /// What still has to be asked: every keyword once, and then the ones that are gone all of a sudden once more. Google
@@ -338,12 +372,19 @@ priv fn to_ask(p: Project, t: Tracker, c: Checking) -> Vec<Queued> needs { Vault
 pub fn run_check(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
     let .Some(p) = project(project_id) else { return .Done }
     let .Some(t) = tracker(p, id) else { return .Done }
-    if t.words.len() == 0 { return .Done }
     let rivals: Vec<str> = [r.site.clone() for r in p.rivals]
     if rivals.len() > 8 { rivals.truncate(8) }
     let c = checking(p, id) ?? Checking { id: now_ms().to_u64(), at: now_ms() }
-    let looks: u64 = 0
-    let late: u64 = 0
+    if c.words.len() == 0 { take_words(mut c, t) }
+    if t.why.len() > 0 { let _: Option<bool> = try change_tracker(p, id, { mut x => x.why = "" }) }
+    // It is about what was agreed when it started.
+    t.words.retain({ w => c.words.contains(w.id) })
+    t.devices = c.devices.clone()
+    t.depth = c.depth
+    if t.words.len() == 0 {
+        say_why(p, id, "")
+        return .Done
+    }
     let r: Result<(), NoAnswer> = try {
         write_down(p, id, c)?
         loop {
@@ -354,36 +395,26 @@ pub fn run_check(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
             if list.len() > 0 { put_in_queue(p, t, mut c, list)? }
             let wait: Vec<u64> = [i for i in 0..c.asked.len() if !c.asked[i].done]
             if wait.len() == 0 { break }
-            // Most answers are there in a few minutes. After three hours they mostly don't come anymore, but the program
-            // may have slept in the meantime. So it looks a few times more before it gives up.
-            if now_ms() - c.at > 3 * HOUR_MS { late += 1 }
-            if late > LAST_LOOKS {
-                c.missed += wait.len()
-                for i in wait { c.asked[i].done = true }
-                break
-            }
-            let news = false
-            for part in parts_of(wait, looks) {
-                if stop.load(.Relaxed) { break }
-                let found = std.tasks.run_workers(part.len(), { i => look_in_queue(c.asked[part[i]], t, rivals) })
-                let some = false
-                for i in 0..found.len() {
-                    let q = c.asked[part[i]].clone()
-                    let (place, gone) = found[i].clone()
-                    if place is .None && !gone { continue }
-                    some = true
-                    c.asked[part[i]].done = true
-                    if place is .Some(x) { keep_place(mut c, q, x) } else { c.missed += 1 }
+            let end = wait_for_tasks([("serp/google/organic", c.asked[i].task.clone()) for i in wait], std.num.max(c.at, c.sent), 3 * HOUR_MS, LAST_LOOKS, stop, { found =>
+                for (k, x) in found {
+                    let q = c.asked[wait[k]].clone()
+                    c.asked[wait[k]].done = true
+                    if x is .Here(j) { keep_place(mut c, q, read_place(j, t, q.w, rivals)) } else { c.missed += 1 }
                 }
-                if !some {
-                    if late == 0 { break }
-                    continue
+                let _: Result<(), NoAnswer> = try write_down(p, id, c)
+            })
+            match end {
+                .All => {}
+                .Stopped => break
+                .Down(why) => fail NoAnswer.Down { why }
+                .Late => {
+                    for i in wait { if !c.asked[i].done {
+                        c.missed += 1
+                        c.asked[i].done = true
+                    } }
+                    break
                 }
-                news = true
-                write_down(p, id, c)?
             }
-            if news { looks = 0 } else { looks += 1 }
-            if !news { let _ = rest(if Source.is_demo() { 1 } else { pause_after(looks) }, stop) }
         }
     }
     match r {
@@ -511,6 +542,18 @@ test "a check from the queue to the history" {
     } }
 }
 
+test "the last day of the month on another clock" {
+    // Half past midnight in Amsterdam is half past eleven in UTC the day before.
+    let r = Rhythm { every: "monthly", hour: 23, minute: 30, utc: true, monthday: 31, shift: -1 }
+    let flat: Vec<i64> = [0 for _ in 0..63u64]
+    let from = read_time("2026-12-31T12:00:00Z") ?? 0
+    assert iso_time(r.after(from, 0, flat)) == iso_time(read_time("2027-01-30T23:30:00Z") ?? 0) && iso_time(r.after(from + 31 * DAY_MS, 0, flat)) == iso_time(read_time("2027-02-27T23:30:00Z") ?? 0)
+    assert r.name() == "Every month on the day before the last day at 23:30 UTC"
+    // And eight in the evening in Los Angeles is four in UTC the day after.
+    let w = Rhythm { every: "monthly", hour: 4, utc: true, monthday: 31, shift: 1 }
+    assert iso_time(w.after(from, 0, flat)) == iso_time(read_time("2027-01-01T04:00:00Z") ?? 0) && iso_time(w.after(from + 2 * DAY_MS, 0, flat)) == iso_time(read_time("2027-02-01T04:00:00Z") ?? 0)
+}
+
 test "a check that lost an answer, and went on hours later" {
     provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { Vault.Disk("/d") } {
         let p = project(make_project(Project { name: "x", site: SHOP }, 1)?) ?? Project {}
@@ -526,8 +569,10 @@ test "a check that lost an answer, and went on hours later" {
         Vault.write(checking_file(p, id), std.json.encode(was))?
         provide { Source.Demo(0) } { assert run_check(p.id, id, stop) is .Done }
         let all = checks(p, id, true)
-        assert all.len() == 1 && all[0].rows.len() == 3 && all[0].missed == 0 && Vault.read("labels").trim().split("\n").len() == 1
-        // Two batches: the one that was lost, word for word, and the new keyword.
-        assert spent_in(now_ms()).len() == 2 && !Vault.read("open.json").contains("bloodseo-")
+        assert all.len() == 1 && all[0].rows.len() == 2 && all[0].missed == 0 && Vault.read("labels").trim().split("\n").len() == 1
+        // One batch: the one that was lost, word for word. The new keyword waits for the next check, which has a price of its own.
+        assert spent_in(now_ms()).len() == 1 && !Vault.read("open.json").contains("bloodseo-")
+        let now = tracker(p, id) ?? Tracker {}
+        assert dollars(most_of_check(p, now)) != dollars(now.price()) || all[0].rows.all({ r => r.p == 0 })
     } }
 }

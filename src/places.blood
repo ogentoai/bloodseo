@@ -164,6 +164,7 @@ pub fn run_map(project_id: u64, job: u64, stop: std.sync.Atomic<bool>) -> Left n
     let plan: MapPlan = read_json<MapPlan>(Vault.read(start)) ?? map_plan(p)
     if plan.words.len() == 0 { return .Done }
     Vault.write(start, std.json.encode(plan)) ?? ()
+    if plan.why.len() > 0 { say_map(p, "") }
     let points = grid_points(plan.place.lat, plan.place.lng, plan.size, plan.km)
     let zoom = grid_zoom(plan.size, plan.km)
     let bodies: Vec<str> = []
