@@ -119,9 +119,9 @@ priv fn serve(o: Options) needs { std.sys.Host, std.tasks.Tasks } fails { std.sy
         if std.sys.Env.var("BLOODSEO_KEY") is .Some(key) && key.len() > 0 { change<Settings, ()>("settings.json", Settings {}, { mut s => s.key = key.clone() })? }
         let token = std.sys.Env.var("TREG_API_TOKEN") ?? std.sys.Env.var("TREG_TOKEN") ?? ""
         let curl = find_curl()
-        if curl is .Some(zips) { provide { Web.Curl(zips) } { choose_source(o, token)? } } else {
+        if curl is .Some(zips) { provide { Web.Curl(zips, "${o.data}/chrome") } { choose_source(o, token)? } } else {
             std.sys.Stdio.eprintln("There is no curl here, so Blood SEO talks to treg with Blood's own TLS, which is new and unchecked.")
-            provide { Web.Own } { choose_source(o, token)? }
+            provide { Web.Own("${o.data}/chrome") } { choose_source(o, token)? }
         }
     }
 }

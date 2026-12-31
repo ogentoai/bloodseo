@@ -9,12 +9,18 @@ pub struct Letter {
     pub body: str = ""
     /// After so many seconds we give up.
     pub secs: u64 = 60
+    /// Stop reading after so many bytes. 0 is never.
+    pub most: u64 = 0
 }
 
 pub struct Back {
     pub status: u64
     pub headers: Vec<(str, str)> = []
     pub body: str = ""
+    /// The bytes themselves, if they aren't text in UTF-8.
+    pub raw: Vec<u8> = []
+    /// There was more than somebody wanted to read.
+    pub cut: bool = false
 }
 
 /// `late` is when it took too long, so that it may be done after all. `never` is when nothing was sent for sure, because
@@ -26,7 +32,11 @@ pub fn Back.header(b: Back, name: str) -> str {
     ""
 }
 
-pub shareable service Web { fn send(l: Letter) -> Back fails { Unreachable } }
+pub shareable service Web {
+    fn send(l: Letter) -> Back fails { Unreachable }
+    /// Text that is written in other signs, such as those of Japan or China, if this computer can read them.
+    fn reads(bytes: [u8], name: str) -> Option<str>
+}
 
 // ---------------------------------------------------------------------------------------------------------
 // Where a website lives
@@ -64,7 +74,8 @@ priv fn curl_quote(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "
 
 /// Everything goes to curl through a pipe, so that no other user of this computer can see it in the list of programs.
 priv fn curl_settings(l: Letter, zips: bool) -> str {
-    let out = "url = ${curl_quote(l.url)}\nrequest = ${curl_quote(l.method)}\nsilent\nshow-error\ninclude\nmax-time = ${l.secs}\nconnect-timeout = 15\nproto = \"=https,http\"\n"
+    let most = if l.most > 0 { "max-filesize = ${l.most}\n" } else { "" }
+    let out = "url = ${curl_quote(l.url)}\nrequest = ${curl_quote(l.method)}\nsilent\nshow-error\ninclude\nmax-time = ${l.secs}\nconnect-timeout = 15\nproto = \"=https,http\"\n$most"
     if zips { out.push("compressed\n") }
     for (k, v) in l.headers { out.push("header = ${curl_quote("$k: $v")}\n") }
     if l.body.len() > 0 { out.push("header = \"Expect:\"\ndata-binary = ${curl_quote(l.body)}\n") }
@@ -72,28 +83,47 @@ priv fn curl_settings(l: Letter, zips: bool) -> str {
 }
 
 /// Takes apart what curl shows: a status, headers, an empty line and the rest.
-priv fn read_back(text: str) -> Option<Back> {
-    let rest = text.clone()
+priv fn read_back(raw: [u8]) -> Option<Back> {
+    let at: u64 = 0
     loop {
-        if !rest.starts_with("HTTP/") { return .None }
-        let end: u64 = rest.find("\r\n\r\n") ?? return .None
-        let head = rest[0..end].clone()
-        let body = rest[end + 4..].clone()
+        // The headers are never large.
+        let some = std.text.from_utf8_lossy(raw[at..std.num.min(raw.len(), at + 65_536)])
+        if !some.starts_with("HTTP/") { return .None }
+        let end: u64 = some.find("\r\n\r\n") ?? return .None
+        let head = some[0..end].clone()
         let lines = head.split("\r\n")
         let words = lines[0].split(" ")
         let status: u64 = std.num.parse_u64(if words.len() > 1 { words[1].clone() } else { "" }) ?? return .None
+        at += end + 4
         // Before the answer itself there can be others, such as "go on".
-        if status < 200 || (body.starts_with("HTTP/") && status == 200 && lines[0].contains("established")) {
-            rest = body
-            continue
-        }
-        let b = Back { status, body }
+        let more = at + 5 < raw.len() && std.text.from_utf8_lossy(raw[at..at + 5]) == "HTTP/"
+        if status < 200 || (more && status == 200 && lines[0].contains("established")) { continue }
+        let b = body_back(status, raw[at..])
         for i in 1..lines.len() {
             let cut: Option<u64> = try lines[i].find(":")
             if cut is .Some(k) { b.headers.push((lines[i][0..k].lower(), lines[i][k + 1..].trim())) }
         }
         return .Some(b)
     }
+}
+
+priv fn body_back(status: u64, bytes: [u8]) -> Back {
+    let text: Option<str> = try std.text.from_utf8_slice(bytes)
+    if text is .Some(t) { Back { status, body: t } } else { Back { status, body: std.text.from_utf8_lossy(bytes), raw: bytes.to_vec() } }
+}
+
+/// Lets `iconv` read signs that aren't in this program. It wants a file, and that is gone again right after.
+priv fn by_iconv(bytes: [u8], name: str, room: str) -> Option<str> needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    if name.len() == 0 || !std.bytes.of_str(name).all({ b => std.text.is_ascii_alnum(b) || b == '-' || b == '_' }) { return .None }
+    let file = "$room/${random_name(10)}"
+    std.sys.Fs.make_dir_all(room) ?? return .None
+    std.sys.Fs.write(file, bytes.to_vec()) ?? return .None
+    let cmd = std.sys.command("iconv")
+    cmd.args = ["-c", "-f", name.clone(), "-t", "UTF-8", file.clone()]
+    cmd.timeout_ns = 10_000_000_000
+    let out: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
+    std.sys.Fs.remove(file) ?? ()
+    if out is .Some(o) && o.stdout.len() > 0 { .Some(o.stdout.clone()) } else { .None }
 }
 
 /// Whether there is a curl here, and if so whether it can unpack an answer.
@@ -104,26 +134,36 @@ pub fn find_curl() -> Option<bool> needs { std.sys.Process } {
     if r is .Some(o) && o.status == (.Code { code: 0 }) { .Some(o.stdout.contains("libz")) } else { .None }
 }
 
-pub layer Web.Curl(zips: bool): Web needs { std.sys.Process } {
+/// `room` is a folder for files that are only there for a moment.
+pub layer Web.Curl(zips: bool, move room: str): Web needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    fn reads(bytes: [u8], name: str) -> Option<str> { by_iconv(bytes, name, room) }
     fn send(l: Letter) -> Back fails { Unreachable } {
         let cmd = std.sys.command("curl")
         cmd.args = ["-q", "-K", "-"]
+        let said = std.bytes.Bytes.new()
         let out: std.sys.Output = try {
             let c = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
             c.write_all(std.bytes.of_str(curl_settings(l, zips))) ?? ()
             c.close_stdin()
+            loop {
+                let n: Option<u64> = try c.read_stdout_some(mut said)
+                if (n ?? 0) == 0 { break }
+            }
             c.close()?
         } catch { std.sys.IoError { .. } => fail Unreachable { why: "curl didn't start", never: true } }
-        let b: Option<Back> = read_back(out.stdout)
+        let b = read_back(said.view_of())
         // 28 is when the time is up. 5, 6, 7, 35 and 60 are for an address that isn't found, a computer that isn't there, and
         // a line that isn't safe.
         let code: i64 = if out.status is .Code { code } { code.to_i64() } else { -1 }
+        // 63 is when there is more than we want.
+        if code == 63 { if b is .Some(x) { return Back { status: x.status, headers: x.headers.clone(), cut: true } } }
         b ?? fail Unreachable { why: if out.stderr.trim().len() > 0 { out.stderr.trim().replace("curl: ", "") } else { "There was no answer" }, late: code == 28, never: code == 5 || code == 6 || code == 7 || code == 35 || code == 60 }
     }
 }
 
 /// Without curl. It only speaks TLS 1.3.
-pub layer Web.Own: Web needs { http.Client } {
+pub layer Web.Own(move room: str): Web needs { http.Client, std.sys.Process, std.sys.Fs, std.sys.Random } {
+    fn reads(bytes: [u8], name: str) -> Option<str> { by_iconv(bytes, name, room) }
     fn send(l: Letter) -> Back fails { Unreachable } {
         let method: http.Method = match l.method { "POST" => .Post, "PUT" => .Put, "DELETE" => .Delete, _ => .Get }
         let r = http.ClientRequest.new(method, l.url)
@@ -136,7 +176,7 @@ pub layer Web.Own: Web needs { http.Client } {
         let got: Result<http.ClientResponse, http.ClientError> = try http.Client.execute(r.with_max_response_bytes(256 * 1024 * 1024))
         match got {
             .Ok(x) => {
-                let b = Back { status: x.status.to_u64(), body: std.text.from_utf8_lossy(x.body) }
+                let b = body_back(x.status.to_u64(), x.body)
                 for name in ["content-type", "x-treg-cost-micro", "x-treg-original-cost-micro", "x-treg-idempotent-replay", "x-treg-call-id", "x-treg-error", "x-treg-error-code", "retry-after"] {
                     if x.header(name) is .Some(v) { b.headers.push((name.clone(), v)) }
                 }
@@ -148,6 +188,12 @@ pub layer Web.Own: Web needs { http.Client } {
             }
         }
     }
+}
+
+/// For tests: nobody answers.
+pub layer Web.Nobody: Web {
+    fn reads(_bytes: [u8], _name: str) -> Option<str> { .None }
+    fn send(_l: Letter) -> Back fails { Unreachable } { fail Unreachable { why: "There is nobody", never: true } }
 }
 
 priv layer Lookup.Shaky: http.HostLookup needs { Vault } {
@@ -166,7 +212,7 @@ test "an address is looked up again, and then remembered" {
 }
 
 test "curl's answers are taken apart" {
-    let b = read_back("HTTP/1.1 100 Continue\r\n\r\nHTTP/2 402 \r\nX-Treg-Error: 1\r\ncontent-type: application/json\r\n\r\n{\"detail\":\"empty\"}") ?? Back { status: 0 }
+    let b = read_back(std.bytes.of_str("HTTP/1.1 100 Continue\r\n\r\nHTTP/2 402 \r\nX-Treg-Error: 1\r\ncontent-type: application/json\r\n\r\n{\"detail\":\"empty\"}")) ?? Back { status: 0 }
     assert b.status == 402 && b.header("x-treg-error") == "1" && b.body == "{\"detail\":\"empty\"}"
-    assert read_back("nothing") is .None && curl_quote("a\"b\\c\nd") == "\"a\\\"b\\\\c\\nd\""
+    assert read_back(std.bytes.of_str("nothing")) is .None && b.raw.len() == 0 && curl_quote("a\"b\\c\nd") == "\"a\\\"b\\\\c\\nd\""
 }

@@ -1,0 +1,129 @@
+/// The signs in which a page is written. Nearly all are in UTF-8, and old websites often in something else.
+namespace bloodseo
+
+/// Sets with one byte for a sign: their name, and what stands for the bytes from 128, or from 160 if there are only 96.
+const SETS: [(str, str); 17] = [
+    ("windows-1250", "€\u{fffd}‚\u{fffd}„…†‡\u{fffd}‰Š‹ŚŤŽŹ\u{fffd}‘’“”•–—\u{fffd}™š›śťžź\u{a0}ˇ˘Ł¤Ą¦§¨©Ş«¬\u{ad}®Ż°±˛ł´µ¶·¸ąş»Ľ˝ľżŔÁÂĂÄĹĆÇČÉĘËĚÍÎĎĐŃŇÓÔŐÖ×ŘŮÚŰÜÝŢßŕáâăäĺćçčéęëěíîďđńňóôőö÷řůúűüýţ˙"),
+    ("windows-1251", "ЂЃ‚ѓ„…†‡€‰Љ‹ЊЌЋЏђ‘’“”•–—\u{fffd}™љ›њќћџ\u{a0}ЎўЈ¤Ґ¦§Ё©Є«¬\u{ad}®Ї°±Ііґµ¶·ё№є»јЅѕїАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдежзийклмнопрстуфхцчшщъыьэюя"),
+    ("windows-1253", "€\u{fffd}‚ƒ„…†‡\u{fffd}‰\u{fffd}‹\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}‘’“”•–—\u{fffd}™\u{fffd}›\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{a0}΅Ά£¤¥¦§¨©\u{fffd}«¬\u{ad}®―°±²³΄µ¶·ΈΉΊ»Ό½ΎΏΐΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡ\u{fffd}ΣΤΥΦΧΨΩΪΫάέήίΰαβγδεζηθικλμνξοπρςστυφχψωϊϋόύώ\u{fffd}"),
+    ("windows-1254", "€\u{fffd}‚ƒ„…†‡ˆ‰Š‹Œ\u{fffd}\u{fffd}\u{fffd}\u{fffd}‘’“”•–—˜™š›œ\u{fffd}\u{fffd}Ÿ\u{a0}¡¢£¤¥¦§¨©ª«¬\u{ad}®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏĞÑÒÓÔÕÖ×ØÙÚÛÜİŞßàáâãäåæçèéêëìíîïğñòóôõö÷øùúûüışÿ"),
+    ("windows-1255", "€\u{fffd}‚ƒ„…†‡ˆ‰\u{fffd}‹\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}‘’“”•–—˜™\u{fffd}›\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{a0}¡¢£₪¥¦§¨©×«¬\u{ad}®¯°±²³´µ¶·¸¹÷»¼½¾¿\u{5b0}\u{5b1}\u{5b2}\u{5b3}\u{5b4}\u{5b5}\u{5b6}\u{5b7}\u{5b8}\u{5b9}\u{fffd}\u{5bb}\u{5bc}\u{5bd}\u{5be}\u{5bf}\u{5c0}\u{5c1}\u{5c2}\u{5c3}\u{5f0}\u{5f1}\u{5f2}\u{5f3}\u{5f4}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{5d0}\u{5d1}\u{5d2}\u{5d3}\u{5d4}\u{5d5}\u{5d6}\u{5d7}\u{5d8}\u{5d9}\u{5da}\u{5db}\u{5dc}\u{5dd}\u{5de}\u{5df}\u{5e0}\u{5e1}\u{5e2}\u{5e3}\u{5e4}\u{5e5}\u{5e6}\u{5e7}\u{5e8}\u{5e9}\u{5ea}\u{fffd}\u{fffd}\u{200e}\u{200f}\u{fffd}"),
+    ("windows-1256", "€\u{67e}‚ƒ„…†‡ˆ‰\u{679}‹Œ\u{686}\u{698}\u{688}\u{6af}‘’“”•–—\u{6a9}™\u{691}›œ\u{200c}\u{200d}\u{6ba}\u{a0}،¢£¤¥¦§¨©\u{6be}«¬\u{ad}®¯°±²³´µ¶·¸¹\u{61b}»¼½¾\u{61f}\u{6c1}\u{621}\u{622}\u{623}\u{624}\u{625}\u{626}\u{627}\u{628}\u{629}\u{62a}\u{62b}\u{62c}\u{62d}\u{62e}\u{62f}\u{630}\u{631}\u{632}\u{633}\u{634}\u{635}\u{636}×\u{637}\u{638}\u{639}\u{63a}\u{640}\u{641}\u{642}\u{643}à\u{644}â\u{645}\u{646}\u{647}\u{648}çèéêë\u{649}\u{64a}îï\u{64b}\u{64c}\u{64d}\u{64e}ô\u{64f}\u{650}÷\u{651}ù\u{652}ûü\u{200e}\u{200f}\u{6d2}"),
+    ("windows-1257", "€\u{fffd}‚\u{fffd}„…†‡\u{fffd}‰\u{fffd}‹\u{fffd}¨ˇ¸\u{fffd}‘’“”•–—\u{fffd}™\u{fffd}›\u{fffd}¯˛\u{fffd}\u{a0}\u{fffd}¢£¤\u{fffd}¦§Ø©Ŗ«¬\u{ad}®Æ°±²³´µ¶·ø¹ŗ»¼½¾æĄĮĀĆÄÅĘĒČÉŹĖĢĶĪĻŠŃŅÓŌÕÖ×ŲŁŚŪÜŻŽßąįāćäåęēčéźėģķīļšńņóōõö÷ųłśūüżž˙"),
+    ("windows-1258", "€\u{fffd}‚ƒ„…†‡ˆ‰\u{fffd}‹Œ\u{fffd}\u{fffd}\u{fffd}\u{fffd}‘’“”•–—˜™\u{fffd}›œ\u{fffd}\u{fffd}Ÿ\u{a0}¡¢£¤¥¦§¨©ª«¬\u{ad}®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂĂÄÅÆÇÈÉÊË\u{300}ÍÎÏĐÑ\u{309}ÓÔƠÖ×ØÙÚÛÜƯ\u{303}ßàáâăäåæçèéêë\u{301}íîïđñ\u{323}óôơö÷øùúûüư₫ÿ"),
+    ("windows-874", "€\u{fffd}\u{fffd}\u{fffd}\u{fffd}…\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}‘’“”•–—\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{a0}กขฃคฅฆงจฉชซฌญฎฏฐฑฒณดตถทธนบปผฝพฟภมยรฤลฦวศษสหฬอฮฯะ\u{e31}าำ\u{e34}\u{e35}\u{e36}\u{e37}\u{e38}\u{e39}\u{e3a}\u{fffd}\u{fffd}\u{fffd}\u{fffd}฿เแโใไๅๆ\u{e47}\u{e48}\u{e49}\u{e4a}\u{e4b}\u{e4c}\u{e4d}\u{e4e}๏๐๑๒๓๔๕๖๗๘๙๚๛\u{fffd}\u{fffd}\u{fffd}\u{fffd}"),
+    ("koi8-r", "─│┌┐└┘├┤┬┴┼▀▄█▌▐░▒▓⌠■∙√≈≤≥\u{a0}⌡°²·÷═║╒ё╓╔╕╖╗╘╙╚╛╜╝╞╟╠╡Ё╢╣╤╥╦╧╨╩╪╫╬©юабцдефгхийклмнопярстужвьызшэщчъЮАБЦДЕФГХИЙКЛМНОПЯРСТУЖВЬЫЗШЭЩЧЪ"),
+    ("koi8-u", "─│┌┐└┘├┤┬┴┼▀▄█▌▐░▒▓⌠■∙√≈≤≥\u{a0}⌡°²·÷═║╒ёє╔ії╗╘╙╚╛ґ╝╞╟╠╡ЁЄ╣ІЇ╦╧╨╩╪Ґ╬©юабцдефгхийклмнопярстужвьызшэщчъЮАБЦДЕФГХИЙКЛМНОПЯРСТУЖВЬЫЗШЭЩЧЪ"),
+    ("iso-8859-2", "\u{a0}Ą˘Ł¤ĽŚ§¨ŠŞŤŹ\u{ad}ŽŻ°ą˛ł´ľśˇ¸šşťź˝žżŔÁÂĂÄĹĆÇČÉĘËĚÍÎĎĐŃŇÓÔŐÖ×ŘŮÚŰÜÝŢßŕáâăäĺćçčéęëěíîďđńňóôőö÷řůúűüýţ˙"),
+    ("iso-8859-4", "\u{a0}ĄĸŖ¤ĨĻ§¨ŠĒĢŦ\u{ad}Ž¯°ą˛ŗ´ĩļˇ¸šēģŧŊžŋĀÁÂÃÄÅÆĮČÉĘËĖÍÎĪĐŅŌĶÔÕÖ×ØŲÚÛÜŨŪßāáâãäåæįčéęëėíîīđņōķôõö÷øųúûüũū˙"),
+    ("iso-8859-5", "\u{a0}ЁЂЃЄЅІЇЈЉЊЋЌ\u{ad}ЎЏАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдежзийклмнопрстуфхцчшщъыьэюя№ёђѓєѕіїјљњћќ§ўџ"),
+    ("iso-8859-7", "\u{a0}‘’£€₯¦§¨©ͺ«¬\u{ad}\u{fffd}―°±²³΄΅Ά·ΈΉΊ»Ό½ΎΏΐΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡ\u{fffd}ΣΤΥΦΧΨΩΪΫάέήίΰαβγδεζηθικλμνξοπρςστυφχψωϊϋόύώ\u{fffd}"),
+    ("iso-8859-13", "\u{a0}”¢£¤„¦§Ø©Ŗ«¬\u{ad}®Æ°±²³“µ¶·ø¹ŗ»¼½¾æĄĮĀĆÄÅĘĒČÉŹĖĢĶĪĻŠŃŅÓŌÕÖ×ŲŁŚŪÜŻŽßąįāćäåęēčéźėģķīļšńņóōõö÷ųłśūüżž’"),
+    ("iso-8859-15", "\u{a0}¡¢£€¥Š§š©ª«¬\u{ad}®¯°±²³Žµ¶·ž¹º»ŒœŸ¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿ"),
+]
+
+/// Other names for the same.
+const SAME: [(str, str); 21] = [
+    ("utf8", "utf-8"), ("unicode-1-1-utf-8", "utf-8"), ("latin1", "windows-1252"), ("iso-8859-1", "windows-1252"), ("iso8859-1", "windows-1252"), ("cp1252", "windows-1252"), ("us-ascii", "windows-1252"),
+    ("ascii", "windows-1252"), ("cp1250", "windows-1250"), ("cp1251", "windows-1251"), ("cp1253", "windows-1253"), ("cp1254", "windows-1254"), ("iso-8859-9", "windows-1254"), ("latin5", "windows-1254"),
+    ("iso-8859-11", "windows-874"), ("tis-620", "windows-874"), ("koi8", "koi8-r"), ("latin2", "iso-8859-2"), ("cyrillic", "iso-8859-5"), ("greek", "iso-8859-7"), ("utf-16", "utf-16le"),
+]
+
+/// The bytes of a page or a file as text. `kind` is its content type.
+pub fn as_text(bytes: [u8], kind: str) -> str needs { Web } {
+    // A sitemap can be packed, whatever its headers say.
+    if bytes.len() > 18 && bytes[0] == 0x1F && bytes[1] == 0x8B {
+        let open: Option<Vec<u8>> = try std.compress.gzip.decompress(bytes, 64 * 1024 * 1024)
+        if open is .Some(x) { return if x.len() > 1 && x[0] == 0x1F && x[1] == 0x8B { "" } else { as_text(x, "") } }
+    }
+    let name = signs_of(bytes, kind)
+    let text = match name {
+        "" | "utf-8" => {
+            let good: Option<str> = try std.text.from_utf8_slice(bytes)
+            // Browsers take a page that says nothing, and isn't in UTF-8, for one of the old ones in Western Europe.
+            good ?? if name.len() == 0 { std.text.from_windows_1252(bytes) } else { std.text.from_utf8_lossy(bytes) }
+        }
+        "windows-1252" => std.text.from_windows_1252(bytes)
+        "utf-16le" => wide_text(bytes, false)
+        "utf-16be" => wide_text(bytes, true)
+        _ => small_text(bytes, name) ?? Web.reads(bytes, name) ?? std.text.from_utf8_lossy(bytes)
+    }
+    text.replace("\u{feff}", "")
+}
+
+/// The name of the signs in a page, in small letters: from its first bytes, its headers, or its first lines. Browsers look
+/// in the same places.
+priv fn signs_of(bytes: [u8], kind: str) -> str {
+    if bytes.len() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF { return "utf-8" }
+    if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF { return "utf-16be" }
+    if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE { return "utf-16le" }
+    let named = named_after(kind.lower(), "charset=")
+    if named.len() == 0 {
+        let start = std.text.from_utf8_lossy(bytes[0..std.num.min(bytes.len(), 4096)]).lower()
+        named = named_after(start, "charset=")
+        if named.len() == 0 && start.trim_start().starts_with("<?xml") { named = named_after(start.split("?>")[0], "encoding=") }
+        // What we just read as single bytes can't be in two bytes.
+        if named.starts_with("utf-16") { named = "utf-8" }
+    }
+    for (other, name) in SAME { if other == named { return name.clone() } }
+    named
+}
+
+priv fn named_after(s: str, key: str) -> str {
+    let at: Option<u64> = try s.find(key)
+    let .Some(i) = at else { return "" }
+    let out = ""
+    for c in s[i + key.len()..].chars() {
+        if out.len() == 0 && (c == '"' || c == 39 || c == ' ') { continue }
+        if out.len() > 30 || !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == ':' || c == '.') { break }
+        std.text.push_char(mut out, c)
+    }
+    out
+}
+
+priv fn small_text(bytes: [u8], name: str) -> Option<str> {
+    for (known, signs) in SETS {
+        if known != name { continue }
+        let list: Vec<std.text.Char> = []
+        for c in signs.chars() { list.push(c) }
+        let from = 256 - list.len()
+        let out = std.text.Builder.with_capacity(bytes.len() * 2)
+        for b in bytes { if b.to_u64() < from { let _ = out.push_scalar(b.to_u32()) } else { let _ = out.push_scalar(list[b.to_u64() - from]) } }
+        return .Some(out.finish())
+    }
+    .None
+}
+
+/// Two bytes for a sign, or four for a rare one.
+priv fn wide_text(bytes: [u8], big_first: bool) -> str {
+    let out = std.text.Builder.with_capacity(bytes.len())
+    let at: u64 = 0
+    let high: u32 = 0
+    while at + 1 < bytes.len() {
+        let (a, b) = (bytes[at].to_u32(), bytes[at + 1].to_u32())
+        let c = if big_first { a * 256 + b } else { b * 256 + a }
+        at += 2
+        if c >= 0xD800 && c < 0xDC00 {
+            high = c
+            continue
+        }
+        let _ = out.push_scalar(if c >= 0xDC00 && c < 0xE000 { if high > 0 { 0x10000 + (high - 0xD800) * 1024 + c - 0xDC00 } else { 0xFFFD } } else { c })
+        high = 0
+    }
+    out.finish()
+}
+
+test "pages in old signs" {
+    provide { Web.Nobody } {
+        let cafe: Vec<u8> = [99, 97, 102, 233]
+        assert as_text(cafe, "text/html; charset=ISO-8859-1") == "café" && as_text(cafe, "text/html") == "café" && as_text(std.bytes.of_str("café"), "") == "café"
+        let page: Vec<u8> = []
+        for b in std.bytes.of_str("<meta http-equiv='Content-Type' content='text/html; charset=windows-1251'>") { page.push(b) }
+        for b in [207u8, 240, 232, 226, 229, 242] { page.push(b) }
+        assert as_text(page, "text/html").ends_with(">Привет")
+        assert as_text([0xA3u8, 0xF3, 0x64, 0xBC], "text/html;charset=\"iso-8859-2\"") == "Łódź" && as_text([0xD0u8, 0xD2, 0xC9], "x; charset=koi8-r") == "при"
+        assert as_text([0xFFu8, 0xFE, 0x48, 0, 0x3D, 0xD8, 0x00, 0xDE], "") == "H😀" && as_text([0xFEu8, 0xFF, 0, 0x48, 0x20, 0xAC], "") == "H€" && as_text([0xEFu8, 0xBB, 0xBF, 0x48], "") == "H"
+        assert as_text(std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-16\"?>é"), "").ends_with("é")
+        assert as_text(std.compress.gzip.compress(std.bytes.of_str("<urlset>é</urlset>")), "application/octet-stream") == "<urlset>é</urlset>"
+    }
+}

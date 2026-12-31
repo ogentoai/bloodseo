@@ -23,13 +23,13 @@ pub struct Rule {
 
 const RULES: [(str, u64, str, str, str); 31] = [
     ("blocked-page", 0, "The crawler was stopped", "The website showed a check for robots, or said no, instead of the page. Other crawlers may be stopped too.", "Let the user agent BloodSEO-Audit through in the settings of your firewall, and run the audit again."),
-    ("server-error", 0, "The server fails", "The page answers with an error of the server. Google comes back less often, and may drop the page.", "Look in the logs of the server for this address and repair what is broken. If the page is gone, answer with 404 or 410, or send people on to a page that fits."),
+    ("server-error", 0, "The server fails", "The page answers with an error of the server, or it never comes. Google comes back less often, and may drop the page.", "Look in the logs of the server for this address and repair what is broken. If the page is gone, answer with 404 or 410, or send people on to a page that fits."),
     ("broken-internal-link", 0, "Link to a page that isn't there", "This page links to a page of your own that gives an error. Visitors and search engines hit a dead end.", "Point the link to the right page, or take it away. If the page has moved, link to the new address itself."),
     ("missing-title", 0, "No title", "The title is the line that people click on in Google, and it says most about what the page is about.", "Add a title of its own of 50 to 60 characters, with the subject of the page in it."),
     ("javascript-rendering-suspected", 1, "The page may need JavaScript", "There is a place for an app in the page, and nearly no text, headings, links or images. The rest of the rules were skipped for it.", "Send the important text and links along in the page itself, by rendering it on the server or beforehand."),
     ("rate-limited-page", 1, "Too many questions", "The server said that we asked too much, so this page wasn't checked. We waited and tried once more.", "Allow crawlers a little more, or make an exception for the user agent BloodSEO-Audit. Then run the audit again."),
     ("crawl-rate-limited", 1, "Stopped early: too many questions", "The website kept saying that we asked too much, so we stopped. This list isn't complete.", "Run the audit again later, or let the user agent BloodSEO-Audit through."),
-    ("crawl-time-limit", 1, "Stopped early: it took too long", "The audit took more than an hour, so it stopped. This list isn't complete.", "Run the audit again with fewer pages."),
+    ("crawl-time-limit", 1, "Stopped early: it took too long", "The audit took more than an hour, or twelve pages in a row didn't answer, so it stopped. This list isn't complete.", "Look whether the website is up, and run the audit again. If it is just large, ask for fewer pages."),
     ("crawl-page-limit", 1, "Stopped early: enough pages", "There are more pages than you asked for, so this is only a part of the website. Pages without links to them weren't looked for.", "Run the audit again with more pages. You can keep us away from parts that don't matter with a group for BloodSEO-Audit in robots.txt."),
     ("broken-page", 1, "Page that isn't there", "This address gives an error such as 404. If your sitemap or other pages name it, crawlers keep coming back for nothing.", "Bring the page back if it should be there. If not, take it out of the sitemap and out of your links, and send people on to the page that comes closest."),
     ("duplicate-title", 1, "The same title twice", "Several pages have the same title, so Google can't tell which one to show.", "Give every page a title of its own. If a template makes them, put the name or the place in it."),
@@ -117,6 +117,7 @@ priv fn add_issue(mut out: Vec<Issue>, p: Page, kind: str, what: str) { out.push
 priv fn page_issues(mut out: Vec<Issue>, p: Page) {
     if p.how == "blocked" { return add_issue(mut out, p, "blocked-page", "${p.status}") }
     if p.how == "busy" { return add_issue(mut out, p, "rate-limited-page", "${p.status}") }
+    if p.how == "failed" { return add_issue(mut out, p, "server-error", if p.why.len() > 0 { if p.status == 0 { "No answer, two times: ${clip(p.why, 160)}" } else { p.why.clone() } } else { "No answer, two times" }) }
     if p.how != "ok" { return }
     if p.status >= 500 { return add_issue(mut out, p, "server-error", "${p.status}") }
     if p.status >= 400 { return add_issue(mut out, p, "broken-page", "${p.status}") }

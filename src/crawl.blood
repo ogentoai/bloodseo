@@ -89,7 +89,8 @@ pub fn drop_audit(p: Project, id: u64) needs { Vault } fails { std.sys.IoError }
 // ---------------------------------------------------------------------------------------------------------
 // One page
 
-priv struct Got { status: u64 = 0, headers: Vec<(str, str)> = [], body: str = "", ms: u64 = 0, why: str = "" }
+/// `size` is how many bytes there were. `cut` is when there were more than we read.
+priv struct Got { status: u64 = 0, headers: Vec<(str, str)> = [], body: str = "", size: u64 = 0, cut: bool = false, ms: u64 = 0, why: str = "" }
 
 priv fn Got.header(g: Got, name: str) -> str {
     for (k, v) in g.headers { if k == name { return v.clone() } }
@@ -97,6 +98,7 @@ priv fn Got.header(g: Got, name: str) -> str {
 }
 
 const BODY_MAX: u64 = 12 * 1024 * 1024
+const HEADERS: [str; 6] = ["location", "content-type", "x-robots-tag", "link", "retry-after", "cf-mitigated"]
 
 /// Reads an address, without going on to where it sends us.
 priv fn get(url: str, secs: u64) -> Got needs { http.Client, Web, std.sys.Clock } {
@@ -109,16 +111,24 @@ priv fn get(url: str, secs: u64) -> Got needs { http.Client, Web, std.sys.Clock 
     let ms = (std.perf.now_ns() - t0) / 1_000_000
     match first {
         .Ok(x) => {
-            let g = Got { status: x.status.to_u64(), ms, body: std.text.from_utf8_lossy(x.body) }
-            for name in ["location", "content-type", "x-robots-tag", "link", "retry-after", "cf-mitigated"] { if x.header(name) is .Some(v) { g.headers.push((name.clone(), v)) } }
+            let g = Got { status: x.status.to_u64(), ms, size: x.body.len(), body: as_text(x.body, x.header("content-type") ?? "") }
+            for name in HEADERS { if x.header(name) is .Some(v) { g.headers.push((name.clone(), v)) } }
+            g
+        }
+        .Err(.Response { status, headers, kind: .BodyTooLarge { .. }, .. }) => {
+            let g = Got { status: status.to_u64(), ms, size: BODY_MAX, cut: true }
+            for name in HEADERS { if headers.get(name) is .Some(v) { g.headers.push((name.clone(), v)) } }
             g
         }
         .Err(e) => {
             let why = e.describe()
             // Blood only speaks the newest TLS. For older websites we ask curl.
             if why.contains("tls handshake") {
-                let again: Result<Back, Unreachable> = try Web.send(Letter { url: url.clone(), secs, headers: [("User-Agent", agent), ("Accept", kinds)] })
-                return match again { .Ok(b) => Got { status: b.status, headers: b.headers.clone(), body: b.body.clone(), ms: (std.perf.now_ns() - t0) / 1_000_000 }, .Err(u) => Got { why: u.why.clone(), ms } }
+                let again: Result<Back, Unreachable> = try Web.send(Letter { url: url.clone(), secs, most: BODY_MAX, headers: [("User-Agent", agent), ("Accept", kinds)] })
+                return match again {
+                    .Ok(b) => Got { status: b.status, headers: b.headers.clone(), size: if b.raw.len() > 0 { b.raw.len() } else { b.body.len() }, cut: b.cut, body: if b.raw.len() > 0 { as_text(b.raw, b.header("content-type")) } else { b.body.clone() }, ms: (std.perf.now_ns() - t0) / 1_000_000 }
+                    .Err(u) => Got { why: u.why.clone(), ms }
+                }
             }
             let cut: Option<u64> = try why.find(": ")
             Got { why: if cut is .Some(i) { why[i + 2..].clone() } else { why }, ms }
@@ -149,7 +159,7 @@ priv fn canonical_in(link: str, url: str) -> str {
 /// Reads a page and takes it apart.
 pub fn look_at(url: str, home: str, secs: u64) -> (Page, str) needs { http.Client, Web, std.sys.Clock } {
     let g = get(url, secs)
-    let p = Page { url: url.clone(), status: g.status, ms: g.ms, bytes: g.body.len() }
+    let p = Page { url: url.clone(), status: g.status, ms: g.ms, bytes: g.size }
     if g.status == 0 {
         p.how = "failed"
         p.why = g.why
@@ -172,6 +182,12 @@ pub fn look_at(url: str, home: str, secs: u64) -> (Page, str) needs { http.Clien
     p.header_canonical = canonical_in(g.header("link"), url)
     let kind = g.header("content-type").lower()
     p.html = kind.contains("html") || (kind.len() == 0 && g.body.trim_start().starts_with("<"))
+    if g.cut && p.html {
+        // A film or a book may be this large, and a page may not.
+        p.how = "failed"
+        p.why = "It is larger than 12 MB. Search engines stop reading long before that"
+        return (p, "")
+    }
     let text = if p.html { read_page(mut p, std.bytes.of_str(g.body), home) } else { g.body.clone() }
     (p, text)
 }
@@ -250,6 +266,8 @@ pub fn run_audit(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
     let poured = false
     let why = ""
     let busy: u64 = 0
+    // How many pages in a row didn't answer.
+    let silent: u64 = 0
     // When a website says that it goes too fast, we ask for fewer pages at the same time.
     let hands = AT_ONCE
     let slow: u64 = 0
@@ -290,7 +308,13 @@ pub fn run_audit(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
                 let (again, _) = look_at(batch[i].url, start, 30)
                 page = again
             }
-            // One slow answer can be the line. Two are the website.
+            // The line can break once. Twice is the website.
+            if page.how == "failed" && page.status == 0 && !stop.load(.Relaxed) {
+                let _ = rest(1, stop)
+                let (again, _) = look_at(batch[i].url, start, 30)
+                page = again
+            }
+            // One slow answer can be the line too.
             if page.fine() && page.ms > SLOW && slow < 30 {
                 let (again, _) = look_at(batch[i].url, start, 30)
                 if again.status == page.status && again.ms < page.ms { page = again }
@@ -305,6 +329,7 @@ pub fn run_audit(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
             page.depth = batch[i].depth
             page.in_sitemap = listed.contains(page.url)
             busy = if page.how == "busy" { busy + 1 } else { 0 }
+            silent = if page.how == "failed" && page.status == 0 { silent + 1 } else { 0 }
             let next: Vec<str> = [l.to.clone() for l in page.links if l.inside]
             if page.to.len() > 0 && same_site(page.to, start) { next.push(page.to.clone()) }
             // A page that somebody is sent on to is as near as the one that sends them.
@@ -315,6 +340,10 @@ pub fn run_audit(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
                 queue.push(Trip { url: u.clone(), depth, listed: false })
             }
             done.push(move page)
+        }
+        if silent >= 12 {
+            why = "crawl-time-limit"
+            break
         }
         if busy >= 5 {
             why = "crawl-rate-limited"
