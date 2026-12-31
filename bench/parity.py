@@ -141,6 +141,13 @@ try:
     want('the file of an export', b'observationId' in jar.open(link).read())
     for path in ('', '/keywords', '/keywords?q=wooden+stake', '/keyword?q=holy+water', '/saved', '/rankings', '/rankings?new=1', '/console', '/console?tab=near', '/console?tab=pages', '/console?tab=visits', '/console?tab=check&url=/stakes', '/sites', '/sites?q=stakesandmore.example', '/links', '/audit', '/audit?tab=pages', '/ai', '/ai?tab=sources', '/ai?tab=ask', '/ai?tab=set', '/ai?answer=1', '/local', '/local?tab=reviews', '/local?tab=talk', '/local?tab=profile', '/local?tab=set', '/reports', '/project'):
         r = jar.open(f'{home}/{P}{path}'); body = r.read().decode(); want(f'the page {path}', r.status == 200 and '<main>' in body and 'There is no such page' not in body, body[:200])
+    def send(path, **form): return jar.open(f'{home}/{P}{path}', urllib.parse.urlencode(form).encode(), timeout=60).read().decode()
+    make = dict(do='make', words='holy water', site='vanhelsing.example', country=2826, lang='en', devices='mobile', depth=30, every='manual')
+    want('a city that nobody knows', 'know a place called Zzyzx' in send('/rankings', place='Zzyzx', **make)); want('rankings in a city', 'Whitby' in send('/rankings', place='whitby', **make))
+    want('an audit of one folder', 'Site audit' in send('/audit', url=home + '/shop', most=50, folder='shop/stakes', skip='/shop/stakes/oak')); want('it is only about that folder', json.load(open(f'{folder}/p{P}/audits.json'))[-1]['folder'] == '/shop/stakes')
+    want('a kind of report', 'Every month, one page.' in send('/reports', do='keep', name='Month', text='Every month, one page.')); want('it is gone again', 'Every month, one page.' not in send('/reports', do='forget', id=json.load(open(f'{folder}/p{P}/templates.json'))[-1]['id']))
+    want('telling Bing about a page', 'Put a file at' in send('/console?tab=check&url=/stakes', do='tell', url='https://vanhelsing.example/stakes'))
+    want('a project that is put away and brought back', '<main>' in send('/project', do='archive') and 'How far down you are' in send('/project', do='archive'))
     for path in ('/costs', '/setup', '/new'): want(f'the page {path}', b'<main>' in jar.open(home + path).read())
 finally:
     server.terminate(); server.wait(10)

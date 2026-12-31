@@ -59,7 +59,7 @@ priv fn link_sum_part(v: View, q: str, s: LinkSum, past: Vec<LinkMonth>, list: F
             line.labels.push("${month_name(c.month)} ${c.year}")
             if i % 3 == 0 || i + 1 == past.len() { line.marks.push((i, month_name(c.month))) }
         }
-        out.push("<section><header><h2>Websites that link to it, in the past year</h2></header>${line_chart(line)}</section>")
+        out.push("<section><header><h2>Websites that link to it, in the past year</h2></header>${line_chart(line)}${tide(past)}</section>")
     }
     out.push("<div class=\"halves\">")
     for (title, rows) in [("Kinds of links", s.kinds.clone()), ("Countries", s.countries.clone())] {
@@ -124,4 +124,17 @@ priv fn link_groups_part(r: Found<LinkGroup>, pages: bool) -> str {
     for g in r.rows { out.push("<tr><td>${if pages { link_out(g.name, clip(path_of(g.name), 100)) } else if g.name.len() > 0 { esc(clip(g.name, 120)) } else { "<span class=\"soft\">no words, such as a picture</span>" }}${if pages && g.broken > 0.0 { " <span class=\"tag\">gone</span>" } else { "" }}</td><td class=\"n\">${short(g.sites)}</td><td class=\"n\">${short(g.links)}</td></tr>") }
     out.push("</tbody></table></div>")
     out
+}
+
+/// New websites above the line and lost ones below it, month by month.
+priv fn tide(past: Vec<LinkMonth>) -> str {
+    let most: f64 = 0.0
+    for m in past { most = std.f64.max(most, std.f64.max(m.fresh, m.lost)) }
+    if most <= 0.0 { return "" }
+    let out = "<h3 class=\"tidehead\">New and lost websites</h3><ol class=\"tide\">"
+    for m in past {
+        let name = month_name(Civil.of(m.at).month)
+        out.push("<li title=\"$name: ${short(m.fresh)} new, ${short(m.lost)} lost\"><span>${if m.fresh > 0.0 { "+${short(m.fresh)}" } else { "" }}</span><i style=\"--h:${digits(m.fresh / most * 100.0, 1)}%\"></i><b style=\"--h:${digits(m.lost / most * 100.0, 1)}%\"></b><span>${if m.lost > 0.0 { "-${short(m.lost)}" } else { "" }}</span></li>")
+    }
+    "$out</ol>"
 }

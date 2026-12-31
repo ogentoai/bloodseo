@@ -89,10 +89,23 @@ pub fn reports_page(v: View) -> http.Response needs { Vault, std.sys.Random } {
         let secret = random_name(24)
         let _: Option<()> = match what {
             "drop" => try drop_report(v.p, id)
+            "forget" => try change<Vec<Template>, ()>(v.p.file("templates.json"), [], { mut list => list.retain({ x => x.id != id }) })
+            "keep" => {
+                let (name, text) = (clip(tidy(v.ask.get("name")), 80), clip(v.ask.get("text").trim(), 3000))
+                if name.len() > 0 && text.len() > 0 {
+                    try {
+                        let n = next_id()?
+                        change<Vec<Template>, ()>(v.p.file("templates.json"), [], { mut list =>
+                            list.retain({ x => x.name.lower() != name.lower() })
+                            list.push(Template { id: n, name: name.clone(), about: clip(tidy(v.ask.get("about")), 200), text: text.clone() })
+                        })?
+                    }
+                } else { .None }
+            }
             "share" | "hide" => try change<Vec<Report>, ()>(v.p.file("reports.json"), [], { mut all => for i in 0..all.len() { if all[i].id == id { all[i].open = if what == "share" { secret.clone() } else { "" } } } })
             _ => .None
         }
-        return see_other(if what == "drop" { v.to("/reports") } else { "${v.to("/reports")}?id=$id" })
+        return see_other(if is_one_of(["drop", "keep", "forget"], what) { v.to("/reports") } else { "${v.to("/reports")}?id=$id" })
     }
     let all = latest_reports(reports(v.p), 1000)
     for r in all { if r.id == id {
@@ -101,13 +114,25 @@ pub fn reports_page(v: View) -> http.Response needs { Vault, std.sys.Random } {
     } }
     let out = "<div class=\"top\"><h1>Reports</h1></div><div class=\"stack\">"
     if all.len() == 0 {
-        out.push("<p class=\"say\">Your agent writes these. Connect it on the page <a href=\"/setup\">Set up</a>, and ask it for something, such as:</p><ul class=\"todo\"><li><p>“Audit my website, and tell me what to repair first.”</p></li><li><p>“Which keywords should ${esc(v.p.called())} go for next?”</p></li><li><p>“What do ${esc(if v.p.rivals.len() > 0 { v.p.rivals[0].site } else { "my competitors" })} do better in Google?”</p></li></ul></div>")
+        out.push("<p class=\"say\">Your agent writes these. Connect it on the page <a href=\"/setup\">Set up</a>, and ask it for something, such as:</p><ul class=\"todo\"><li><p>“Audit my website, and tell me what to repair first.”</p></li><li><p>“Which keywords should ${esc(v.p.called())} go for next?”</p></li><li><p>“What do ${esc(if v.p.rivals.len() > 0 { v.p.rivals[0].site } else { "my competitors" })} do better in Google?”</p></li></ul>${templates_part(v)}</div>")
         return v.page("Reports", "/reports", out)
     }
     out.push("<table class=\"table\"><thead><tr><th>Report</th><th class=\"wide\">Made with</th><th class=\"n\"></th></tr></thead><tbody>")
     for r in all { out.push("<tr data-to=\"${v.to("/reports")}?id=${r.id}\"><td><a href=\"${v.to("/reports")}?id=${r.id}\"><b>${esc(r.title)}</b></a><br><span class=\"small\">${esc(clip(tidy(r.summary.replace("*", "").replace("#", "")), 220))}</span></td><td class=\"wide small\">${esc(r.skill)}</td><td class=\"t\">${day_name(r.changed, v.ask.now)}${if r.open.len() > 0 { "<br>shared" } else { "" }}</td></tr>") }
-    out.push("</tbody></table></div>")
+    out.push("</tbody></table>${templates_part(v)}</div>")
     v.page("Reports", "/reports", out)
+}
+
+/// How the person wants a kind of report. The agent reads it before it writes one.
+priv fn templates_part(v: View) -> str needs { Vault } {
+    let list = templates(v.p)
+    let out = "<section><header><h2>Your own kinds of reports</h2></header>"
+    if list.len() > 0 {
+        out.push("<table class=\"table\"><tbody>")
+        for t in list { out.push("<tr><td><b>${esc(t.name)}</b>${if t.about.len() > 0 { "<br><span class=\"small\">${esc(t.about)}</span>" } else { "" }}</td><td class=\"small\">${esc(clip(t.text, 300))}</td><td class=\"n\"><form method=\"post\">${hidden("id", "${t.id}")}<button class=\"quiet\" name=\"do\" value=\"forget\">Delete</button></form></td></tr>") }
+        out.push("</tbody></table>")
+    }
+    "$out<details class=\"aside\"><summary>Add one</summary><form method=\"post\" class=\"make\">${hidden("do", "keep")}<label class=\"field\">Name<input name=\"name\" placeholder=\"For the boss\" maxlength=\"80\" required></label><label class=\"field\">When to use it<input name=\"about\" placeholder=\"At the end of every month\" maxlength=\"200\"></label><label class=\"field\">What your agent has to do<textarea name=\"text\" maxlength=\"3000\" placeholder=\"One page. Start with what changed since last month. No tables.\" required></textarea></label><div><button>Save</button></div></form></details></section>"
 }
 
 // ---------------------------------------------------------------------------------------------------------

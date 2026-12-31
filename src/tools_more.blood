@@ -230,13 +230,9 @@ pub fn tool_indexnow(c: Call) -> str needs { Vault, Web, http.Client, std.sys.Cl
     let urls: Vec<str> = [clean_url(u, "") for u in c.a.texts(0, "urls")]
     if urls.len() == 0 || urls.len() > 10_000 { fail no("Give 1 to 10,000 addresses.") }
     for u in urls { if !is_on(bare_site(u), c.p.site) { fail no("${if u.len() > 0 { u } else { "One of them" }} isn't on ${c.p.site}.") } }
-    let key = c.p.indexnow.clone()
-    if key.len() == 0 {
-        key = random_name(32)
-        let r: Option<bool> = try change_project(c.p.id, { mut p => p.indexnow = key.clone() })
-        let _ = kept(r)?
-    }
-    "key: $key\n${std.text.join(["- ${x.0}: ${x.1}" for x in indexnow(urls, key)], "\n")}"
+    let said = tell_engines(c.p, urls)?
+    let p = project(c.p.id) ?? c.p.clone()
+    "key: ${p.indexnow}\n${std.text.join(["- ${x.0}: ${x.1}" for x in said], "\n")}"
 }
 
 pub fn tool_ga_list(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {

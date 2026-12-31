@@ -109,6 +109,17 @@ pub fn read_visits(j: Json) -> Vec<(Vec<str>, Vec<f64>)> { [([j.text(d, "value")
 // ---------------------------------------------------------------------------------------------------------
 // Telling search engines that pages changed
 
+/// Tells them with the key of the project, which gets one if it has none.
+pub fn tell_engines(p: Project, urls: Vec<str>) -> Vec<(str, str)> needs { Vault, Web, http.Client, std.sys.Clock, std.sys.Random } fails { NoAnswer } {
+    let key = p.indexnow.clone()
+    if key.len() == 0 {
+        key = random_name(32)
+        let r: Option<bool> = try change_project(p.id, { mut x => x.indexnow = key.clone() })
+        let _ = kept(r)?
+    }
+    indexnow(urls, key)
+}
+
 /// Asks a website for a small file, to see whether the key is there.
 pub fn indexnow(urls: Vec<str>, key: str) -> Vec<(str, str)> needs { Web, http.Client, std.sys.Clock } {
     let hosts: Vec<str> = []

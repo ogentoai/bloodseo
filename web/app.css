@@ -144,6 +144,15 @@ a.figure:hover span { color: var(--ink) }
 .health { display: flex; align-items: center; gap: 24px }
 .health b { font-size: 46px; line-height: 1; letter-spacing: -.02em }
 
+/* New websites rise above the line, and lost ones drip below it */
+.tidehead { font-size: 15px; margin: 22px 0 6px }
+.tide { list-style: none; margin: 0; padding: 0; display: flex; gap: 6px }
+.tide li { flex: 1 1 0; min-width: 0; display: grid; grid-template-rows: 20px 44px 44px 20px; justify-items: center; text-align: center; font-size: 13px; color: var(--soft) }
+.tide i, .tide b { width: 100%; max-width: 30px }
+.tide i { align-self: end; height: var(--h); background: var(--blood); border-radius: 4px 4px 0 0 }
+.tide b { align-self: start; height: var(--h); background: var(--stain); border-radius: 0 0 14px 14px }
+.tide li { background: linear-gradient(var(--line), var(--line)) 0 64px / 100% 1px no-repeat }
+
 /* Links run like veins from the websites on the left to the pages on the right */
 .veins { display: grid; grid-template-columns: minmax(130px, auto) minmax(120px, 1fr) minmax(130px, auto) }
 .veins ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; justify-content: space-around }

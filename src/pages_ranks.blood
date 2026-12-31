@@ -20,7 +20,7 @@ pub fn rankings_page(v: View) -> http.Response needs { Vault, Source, std.sys.Cl
     if v.ask.post {
         match change_rankings(v, id) { .Ok(to) => return see_other(to), .Err(why) => bad = .Some(why.clone()) }
     }
-    if v.ask.get("new") == "1" || all.len() == 0 { return new_tracker(v, bad) }
+    if v.ask.get("new") == "1" || all.len() == 0 || (v.ask.get("do") == "make" && bad is .Some(_)) { return new_tracker(v, bad) }
     for t in all { if t.id == id { return one_tracker(v, t, all, bad) } }
     see_other(v.to("/rankings"))
 }
@@ -34,7 +34,21 @@ priv fn change_rankings(v: View, id: u64) -> Result<str, str> needs { Vault, Sou
         let words = lines_of(a.get("words"), TRACKED_MAX)
         if !site.contains(".") { return .Err("Type the address of a website, such as example.com.") }
         if words.len() == 0 { return .Err("Type at least one keyword.") }
-        let t = Tracker { site, market: v.market(), devices: if DEVICES.any({ d => d.0 == a.get("devices") }) { a.get("devices") } else { "mobile" }, depth: std.num.clamp(a.num("depth", 30), 10, 100) }
+        let where_ = v.market()
+        if where_.place.len() > 0 {
+            let found: Result<Answered, NoAnswer> = try ask(places_question(country(where_.country).short))
+            match found {
+                .Err(e) => return .Err(e.say())
+                .Ok(x) => {
+                    let list = read_places(x.json, where_.place)
+                    let same = [r.0.clone() for r in list if r.0.lower() == where_.place.lower() || r.0.lower().split(",")[0] == where_.place.lower()]
+                    if list.len() == 0 { return .Err("Google doesn't know a place called ${where_.place} in ${country(where_.country).name}.") }
+                    if same.len() != 1 && list.len() > 1 { return .Err("There is more than one place like that. Choose one from the list.") }
+                    where_.place = if same.len() == 1 { same[0].clone() } else { list[0].0.clone() }
+                }
+            }
+        }
+        let t = Tracker { site, market: where_, devices: if DEVICES.any({ d => d.0 == a.get("devices") }) { a.get("devices") } else { "mobile" }, depth: std.num.clamp(a.num("depth", 30), 10, 100) }
         set_rhythm(mut t.rhythm, a.get("every"), a.num("hour", 6).to_i64(), a.num("weekday", 0).to_i64(), 0, a.now)
         let made: Option<u64> = try {
             let n = make_tracker(v.p, t, a.now)?
@@ -83,7 +97,13 @@ pub fn ask_tracked(p: Project, id: u64) needs { Vault, Source, std.sys.Clock } f
 priv fn new_tracker(v: View, bad: Option<str>) -> http.Response needs { Vault } {
     let saved = std.text.join([s.w.word.clone() for s in saved_words(v.p) if s.market == v.p.market], "\n")
     let typed = v.ask.get("words")
-    v.page("Rankings", "/rankings", "<div class=\"top\"><h1>Rankings</h1></div>${no_answer(bad)}<div class=\"stack\"><p class=\"say\">Choose the keywords that matter, and Blood SEO looks up where you stand in Google, as often as you like. A keyword costs ${dollars(search_price(10, true))} for the first ten results, and ${dollars(0.0006)} for every ten more.</p><form method=\"post\" class=\"make\">${hidden("do", "make")}<label class=\"field\">Keywords, one on every line<textarea name=\"words\" required placeholder=\"wooden stake\nholy water\">${esc(if typed.len() > 0 { typed } else { saved })}</textarea></label><label class=\"field\">Website<input name=\"site\" value=\"${esc(v.p.site)}\" required></label><div class=\"field\">Where<div class=\"line\">${choose_market(v.p.market)}</div></div><div class=\"field\">How<div class=\"line\">${choose("devices", "Device", list_options(DEVICES), "mobile")}${choose("depth", "How far down", list_options(DEPTHS), "30")}</div></div><div class=\"field\">How often<div class=\"line\">${choose_rhythm(Rhythm { every: "weekly" })}</div></div><div class=\"line\"><button class=\"pay\">Follow and check now<span>${dollars(search_price(30, true))} a keyword</span></button></div></form></div>")
+    let m = if v.ask.post { v.market() } else { v.p.market.clone() }
+    let place = "<input name=\"place\" value=\"${esc(m.place)}\" placeholder=\"City, if it matters\" aria-label=\"City or region, if it matters\">"
+    if m.place.len() > 0 { if known(places_question(country(m.country).short)) is .Some(a) {
+        let list = read_places(a.json, m.place)
+        if list.len() > 1 { place = choose("place", "City or region", [(r.0.clone(), r.0.replace(",", ", ")) for r in list], m.place) }
+    } }
+    v.page("Rankings", "/rankings", "<div class=\"top\"><h1>Rankings</h1></div>${no_answer(bad)}<div class=\"stack\"><p class=\"say\">Choose the keywords that matter, and Blood SEO looks up where you stand in Google, as often as you like. A keyword costs ${dollars(search_price(10, true))} for the first ten results, and ${dollars(0.0006)} for every ten more.</p><form method=\"post\" class=\"make\">${hidden("do", "make")}<label class=\"field\">Keywords, one on every line<textarea name=\"words\" required placeholder=\"wooden stake\nholy water\">${esc(if typed.len() > 0 { typed } else { saved })}</textarea></label><label class=\"field\">Website<input name=\"site\" value=\"${esc(v.p.site)}\" required></label><div class=\"field\">Where<div class=\"line\">${choose_where(m, true)}$place</div></div><div class=\"field\">How<div class=\"line\">${choose("devices", "Device", list_options(DEVICES), "mobile")}${choose("depth", "How far down", list_options(DEPTHS), "30")}</div></div><div class=\"field\">How often<div class=\"line\">${choose_rhythm(Rhythm { every: "weekly" })}</div></div><div class=\"line\"><button class=\"pay\">Follow and check now<span>${dollars(search_price(30, true))} a keyword</span></button></div></form></div>")
 }
 
 priv fn one_tracker(v: View, t: Tracker, all: Vec<Tracker>, bad: Option<str>) -> http.Response needs { Vault } {

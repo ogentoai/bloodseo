@@ -1,7 +1,7 @@
 /// The audit of a website, written up as the result of a blood test: what we found next to what is normal.
 namespace bloodseo
 
-pub fn audit_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock } {
+pub fn audit_page(v: View) -> http.Response needs { Vault, Source, Browser, std.sys.Clock } {
     let bad: Option<str> = .None
     if v.ask.post {
         let id = v.ask.num("id", 0)
@@ -17,7 +17,10 @@ pub fn audit_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock
             _ => {
                 let url = v.ask.get("url").trim()
                 if clean_url(if url.contains("://") { url } else { "https://$url" }, "").len() == 0 { bad = .Some("That isn't the address of a website.") } else {
-                    let made: Option<u64> = try start_audit(v.p, url, v.ask.num("most", 200), v.ask.num("speed", 0), v.ask.now)
+                    let folder = v.ask.get("folder").trim()
+                    if folder.len() > 0 && !folder.starts_with("/") { folder = "/$folder" }
+                    let a = Audit { url: url.clone(), most: std.num.clamp(v.ask.num("most", 200), 1, 10_000), speed: std.num.min(v.ask.num("speed", 0), 10), folder, skip: lines_of(v.ask.get("skip"), 100), render: v.ask.get("render") == "1" && Browser.is_here() }
+                    let made: Option<u64> = try start_audit_with(v.p, a, v.ask.now)
                     match made { .Some(n) => return see_other("${v.to("/audit")}?id=$n"), .None => bad = .Some("The disk didn't take it. Try again.") }
                 }
             }
@@ -32,16 +35,17 @@ pub fn audit_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock
 
 const SPEED_PRICE: f64 = 0.01
 
-priv fn audit_form(v: View) -> str {
+priv fn audit_form(v: View) -> str needs { Browser } {
     let speeds: Vec<(str, str)> = [("0", "No speed test")]
     for n in [1u64, 3, 5, 10] { speeds.push(("$n", "Speed of ${count_of(n, "page", "pages")}, ${dollars(n.to_f64() * SPEED_PRICE)}")) }
     let sizes: Vec<(str, str)> = [("${n}", "At most ${with_commas(n)} pages") for n in [50u64, 200, 1000, 5000]]
-    "<form method=\"post\" class=\"line\"><input class=\"grow\" name=\"url\" value=\"${esc(if v.demo { "${v.ask.home}/shop" } else { v.p.site.clone() })}\" aria-label=\"The website\" required>${choose("most", "How many pages", sizes, "200")}${choose("speed", "Speed test", speeds, "0")}<button>Start</button></form>"
+    let more = "<details class=\"aside\"><summary>More choices</summary><div class=\"make\"><label class=\"field\">Only pages under<input name=\"folder\" placeholder=\"/guides\"></label><label class=\"field\">Leave these alone, one on every line<textarea name=\"skip\" placeholder=\"/search\n/*.pdf$$\"></textarea><small>Written as in robots.txt.</small></label>${if Browser.is_here() { "<label class=\"line\"><input type=\"checkbox\" name=\"render\" value=\"1\">Let Chrome run the scripts of every page first. That is slower, and only needed for pages that are empty without scripts.</label>" } else { "" }}</div></details>"
+    "<form method=\"post\"><div class=\"line\"><input class=\"grow\" name=\"url\" value=\"${esc(if v.demo { "${v.ask.home}/shop" } else { v.p.site.clone() })}\" aria-label=\"The website\" required>${choose("most", "How many pages", sizes, "200")}${choose("speed", "Speed test", speeds, "0")}<button>Start</button></div>$more</form>"
 }
 
 priv fn state_name(a: Audit) -> str { match a.state { "waiting" => "Starts in a moment", "running" => "Reading", "stopping" => "Stopping", "stopped" => "Stopped", "failed" => "Failed", _ => "Done" } }
 
-priv fn one_audit(v: View, a: Audit) -> http.Response needs { Vault } {
+priv fn one_audit(v: View, a: Audit) -> http.Response needs { Vault, Browser } {
     let here = "${v.to("/audit")}?id=${a.id}"
     let out = "<div class=\"top\"><h1>${esc(clip(bare_site(a.url), 60))}</h1>"
     let others: Vec<(str, str)> = []

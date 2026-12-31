@@ -59,7 +59,7 @@ pub fn with_status(move r: http.Response, status: u16) -> http.Response {
     r
 }
 
-pub fn page_answer(ask: Ask) -> http.Response needs { Vault, Source, Web, http.Client, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+pub fn page_answer(ask: Ask) -> http.Response needs { Vault, Source, Web, http.Client, Browser, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let demo = Source.is_demo()
     let parts = [x.clone() for x in ask.path.split("/") if x.len() > 0]
     if parts.len() == 0 {
@@ -121,9 +121,10 @@ pub fn choose(name: str, label: str, options: Vec<(str, str)>, now: str) -> str 
     "<select name=\"$name\" aria-label=\"${esc(label)}\">${std.text.join([option(o.0, o.1, o.0 == now) for o in options], "")}</select>"
 }
 
-/// Where and in which language.
-pub fn choose_market(m: Market) -> str {
-    "${choose("country", "Country", [("${c.code}", c.name.clone()) for c in countries() if c.full || c.code == m.country], "${m.country}")}${choose("lang", "Language", [(l.0.clone(), l.1.clone()) for l in LANGUAGES], m.lang)}"
+/// Where and in which language. For ideas about keywords there are fewer countries than for places in Google.
+pub fn choose_market(m: Market) -> str { choose_where(m, false) }
+pub fn choose_where(m: Market, all: bool) -> str {
+    "${choose("country", "Country", [("${c.code}", c.name.clone()) for c in countries() if all || c.full || c.code == m.country], "${m.country}")}${choose("lang", "Language", [(l.0.clone(), l.1.clone()) for l in LANGUAGES], m.lang)}"
 }
 
 /// The market that a form or an address names, and else the one of the project.

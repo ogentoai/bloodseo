@@ -358,18 +358,25 @@ pub fn tool_serp(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fail
     out
 }
 
-pub fn tool_locations(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
-    let short = c.text("countryCode").lower()
-    if short.len() != 2 { fail no("countryCode has two letters, such as us or nl.") }
-    let want = c.text("query").lower()
-    let j = c.ask(Question { path: "dataforseo/serp/google/locations/$short", price: .Some(0.0), keep: 90 * DAY_MS })?
-    let rows: Vec<Vec<str>> = []
+/// The cities and regions of a country with some letters in their name, the shortest name first: its name for Google, what
+/// it is, and its number.
+pub fn places_question(short: str) -> Question { Question { path: "dataforseo/serp/google/locations/${short.lower()}", price: .Some(0.0), keep: 90 * DAY_MS } }
+
+pub fn read_places(j: Json, want: str) -> Vec<(str, str, str)> {
+    let rows: Vec<(str, str, str)> = []
     for i in j.items(0, "tasks.0.result") {
         let name = j.text(i, "location_name")
-        if rows.len() < 50 && name.lower().contains(want) { rows.push([name, j.text(i, "location_type"), j.text(i, "location_code")]) }
+        if name.lower().contains(want.lower()) { rows.push((name, j.text(i, "location_type"), j.text(i, "location_code"))) }
     }
-    rows.sort_by({ a, b => a[0].len().cmp(b[0].len()) })
-    sheet("locationName | type | locationCode", rows)
+    rows.sort_by({ a, b => a.0.len().cmp(b.0.len()) })
+    if rows.len() > 50 { rows.truncate(50) }
+    rows
+}
+
+pub fn tool_locations(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    if c.text("countryCode").len() != 2 { fail no("countryCode has two letters, such as us or nl.") }
+    let j = c.ask(places_question(c.text("countryCode")))?
+    sheet("locationName | type | locationCode", [[r.0.clone(), r.1.clone(), r.2.clone()] for r in read_places(j, c.text("query"))])
 }
 
 // ---------------------------------------------------------------------------------------------------------
