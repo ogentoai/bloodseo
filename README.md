@@ -23,7 +23,7 @@ Blood SEO is [OpenSEO](https://github.com/every-app/open-seo), rebuilt. It has t
 
 - One program and one folder, on your own machine.
 - Only a red button costs money, and its price is on it. You say how much it may spend in a day.
-- Every question is paid once, also if the line breaks or the program stops halfway.
+- An answer that gets lost on the way isn't paid twice, also if the program stops halfway.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/ai-dark.png"><img src="docs/ai.png" alt="Six tubes of blood, one for each AI, that show how often it names the shop"></picture>
 
@@ -55,7 +55,7 @@ This opens a made-up shop for vampire hunters, where you can press every button 
 
 It runs on Macs with Apple silicon and macOS 15, and on Linux with glibc 2.34, such as Ubuntu 22.04 and Debian 12, or newer. For a team or for checks at night, put it [on a server](docs/server.md). There is a [Dockerfile](Dockerfile) too.
 
-> **Blood SEO is new.** Version 0.1.0 came out on 31 December 2026, and Blood itself is still in early development. Nobody from outside has checked its security yet.
+> **Blood SEO is new.** Version 0.1.0 came out on 31 December 2026, and Blood itself is still in early development. It was tested with a stand-in that follows the rules of treg and with the example answers of DataForSEO, and not yet with a paid account. Nobody from outside has checked its security yet.
 
 ## What it costs
 
@@ -67,7 +67,7 @@ Blood SEO is free. You pay treg for what you ask:
 | Your place for 100 keywords, among the first 30 results on phones | $0.24 |
 | What a competitor is found for: visits, keywords, pages | $0.04 |
 | Who links to a website, now and in the past year | $0.08 |
-| What ChatGPT answers to 100 questions of your customers | $0.12 |
+| What ChatGPT answers to 100 questions of your customers, on a schedule | $0.12 |
 | Your place on Google Maps from 25 points around you | $0.015 |
 | An audit of a whole website | nothing |
 | What Search Console and Google Analytics know about you | nothing |
@@ -76,7 +76,7 @@ Blood SEO is free. You pay treg for what you ask:
 
 ## Compatible with OpenSEO
 
-After every change, [a script](bench/parity.py) compares all 106 tools and their inputs with OpenSEO 0.1.38, calls each of them, and opens every page. [Another one](bench/live.py) works with a treg that loses answers, and kills the program in the middle of its work, to see that nothing is paid twice.
+After every change, [a script](bench/parity.py) compares all 106 tools and their inputs with OpenSEO 0.1.38, calls each of them, and opens every page. A few inputs have no effect here, such as a choice of provider, and their text says so. [Another one](bench/live.py) works with a treg that loses answers, and kills the program in the middle of its work, to see that nothing is paid twice.
 
 | OpenSEO feature | Blood SEO |
 | --- | --- |
@@ -87,7 +87,7 @@ After every change, [a script](bench/parity.py) compares all 106 tools and their
 | Rank tracking (phone and computer, cities, schedules, competitors, history) | 🩸&nbsp;Supported |
 | Competitor insights (visits, keywords, pages, gaps) | 🩸&nbsp;Supported |
 | Backlinks (websites, pages, words, new and lost, broken) | 🩸&nbsp;Supported |
-| Site audits (the same 32 checks, robots.txt, sitemaps, pages that need scripts) | 🩸&nbsp;Supported |
+| Site audits (the same 32 checks, robots.txt, sitemaps, pages that need scripts, every week or month) | 🩸&nbsp;Supported |
 | Lighthouse | 🩸&nbsp;Supported |
 | AI visibility (ChatGPT, Gemini, AI Overviews, AI Mode, Perplexity, Claude) | 🩸&nbsp;Supported |
 | Prompt research, and asking something once | 🩸&nbsp;Supported |
@@ -102,7 +102,7 @@ After every change, [a script](bench/parity.py) compares all 106 tools and their
 | [Agent skills](skills), all 12 | 🩸&nbsp;Supported |
 | treg.to | 🩸&nbsp;Supported |
 
-OpenSEO also has a hosted version, accounts for a team, a chat with an agent inside the app, and data from other places than treg. [All differences](docs/differences.md)
+OpenSEO also has a hosted version, accounts for a team, notices, a chat with an agent inside the app, and data from other places than treg. [All differences](docs/differences.md)
 
 ## Docs
 

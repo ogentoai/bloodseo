@@ -7,6 +7,7 @@ Blood SEO is free. The data isn't: it comes from [DataForSEO](https://dataforseo
 | Question | Price |
 | --- | --- |
 | Ideas around a keyword, 150 of them | $0.051 |
+| The same in a small country, such as Iceland | $0.09 |
 | Searches a month, difficulty and intent of 700 keywords | $0.096 |
 | The same for one city, up to 700 keywords | $0.09 more |
 | What Google shows for a keyword right now, 10 results | $0.006 |
@@ -29,15 +30,17 @@ These are the prices of 31 December 2026. treg decides about them, and its answe
 
 ## What Blood SEO does to keep it low
 
-- **Nothing costs money by surprise.** Only a red button does, and its price is on it. Opening a page never asks anything.
-- **There is a limit for every day**, $5 until you change it on the page **Costs**. Agents can't pass it. Questions that are still open count too.
+- **Nothing costs money by surprise.** Only a red button does, and its price is on it. While you fill in a form, that price follows. If it costs more after all when you press, nothing is asked, and you see the new price first. Opening a page never asks anything.
+- **There is a limit for every day**, $5 until you change it on the page **Costs**. It is for you, your agents and everything on a schedule. Questions that are still open count too.
 - **An answer is kept**, so the same question again is free: a day for results in Google, a week for websites and links, and a month for keywords.
 - **The queue does what can wait.** Rankings, maps and AI questions on a schedule cost less than a third there, and take a few minutes.
-- **treg gets a ceiling with every question.** If something would cost much more than expected, treg doesn't ask it.
-- **Nothing is paid twice.** Every question has a label. If the line breaks or the program stops halfway, it asks again with the same label, and treg gives the answer that you paid for. [A script](../bench/live.py) loses one answer in twenty and kills the program four times, and in the end every question was paid once.
+- **treg gets a ceiling with every question**: half more than we expect, and $0.002. If treg thinks that it will cost more than that, it doesn't ask.
+- **An answer that gets lost isn't paid twice.** Every question has a label. If the line breaks or the program stops halfway, it asks again with the same label, and treg gives the answer that you paid for. What was going on by itself does that by itself. Something that you asked yourself, you ask again within 20 hours: after that treg forgets the label. Until then it is on the page **Costs** as maybe paid. [A script](../bench/live.py) loses one answer in twenty and kills the program five times, and in the end every question was paid once.
 - **The audit is its own.** It reads websites from your computer, so nobody charges for it.
 
-## Two things to know
+## Good to know
 
+- **Claude has no fixed price.** It is mostly about $0.025, and now and then up to $0.30. Blood SEO puts $0.06 aside for it, so with Claude a day can end a little over your limit.
+- A keyword that you follow and that is gone all of a sudden is looked up a second time, to be sure. That costs the same again.
 - A keyword with something like `site:` in it costs five times as much. DataForSEO asks that, and the price on the button knows it.
 - Tools for agents that say "credits" mean thousandths of a dollar, because OpenSEO's tools have inputs with that name.

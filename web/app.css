@@ -81,6 +81,7 @@ section > header a:hover { color: var(--blood) }
 a.figure:hover span { color: var(--ink) }
 .up { color: var(--good) }
 .down { color: var(--bad) }
+td .up, td .down { white-space: nowrap }
 
 /* Rankings: the page with results is the edge at the top. The further a drip runs down, the lower you are. */
 .drips { position: relative; margin: 0 -32px; height: 330px; view-transition-name: drips; container-type: inline-size }

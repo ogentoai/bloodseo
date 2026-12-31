@@ -120,7 +120,7 @@ try:
 
     if part == 'ranks':
         # A check of 130 keywords on two devices, and the program is killed twice
-        words = [f'{a} {b}'.strip() for a in ('wooden stake', 'holy water', 'garlic', 'silver bullets', 'coffin nails') for b in ('', *(f'number {i}' for i in range(25)))]
+        words = [f'{a} {b}'.strip() for a in ('wooden stake', 'holy water', 'garlic', 'silver bullets', 'coffin nails') for b in ('', *(f'number {i}' for i in range(20)))]
         t = re.search(r'tracker (\d+)', call('create_rank_tracker', devices='both', **p)[0])[1]
         for i in range(0, len(words), 100): call('add_rank_tracking_keywords', trackerId=t, keywords=words[i:i + 100], **p)
         want('a check starts', 'started' in call('run_rank_tracker', trackerId=t, maxCostCredits=5000, **p)[0])

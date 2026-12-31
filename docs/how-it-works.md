@@ -14,11 +14,11 @@ browser, agent ──▶ bloodseo ──▶ treg.to ──▶ DataForSEO, Google
 Every question goes through one door, [`src/treg.blood`](../src/treg.blood):
 
 1. Is there an answer that is still good? Then that one is used, for free.
-2. What does it cost at most? That amount is set aside in `open.json`, with a label for the question. If it would pass the limit of today, nothing is asked.
-3. treg gets the question, the label, and a ceiling for the price.
+2. What does it cost? That amount is set aside in `open.json`, with a label for the question. If it would pass the limit of today, nothing is asked.
+3. treg gets the question, the label, and a ceiling: half more than that amount, and $0.002.
 4. What it really cost goes into `spent/2026-12.log`, the answer into `answers/`, and only then the question leaves `open.json`.
 
-If the program stops between 3 and 4, the question is still in `open.json`. The next time it goes out with the same label, and treg gives the answer that was paid for.
+If the program stops between 3 and 4, the question is still in `open.json`. The next time it goes out with the same label, and treg gives the answer that was paid for. treg forgets a label after a day. So what is open for 20 hours goes into `spent/` as maybe paid.
 
 What can wait goes [through the queue](../src/queue.blood), a hundred questions at a time. The numbers of the tasks are written down before anything else happens, so a check goes on where it was after a restart.
 
@@ -37,7 +37,7 @@ todo/             what is being done
 
 ## Reading websites
 
-The audit has [its own crawler](../src/crawl.blood). It reads `robots.txt` and the sitemaps, follows links six pages at a time, slows down when a website asks for that, and looks twice at a page that is slow. A [small reader of HTML](../src/page.blood) takes each page apart, and [32 rules](../src/issues.blood) look at the result, one page at a time and all together. On [badseo.dev](https://badseo.dev), the website full of mistakes that OpenSEO made to test crawlers, it finds every mistake that the pages say they make.
+The audit has [its own crawler](../src/crawl.blood). It reads `robots.txt` and the sitemaps, follows links six pages at a time, slows down when a website asks for that, and looks twice at a page that is slow or doesn't answer. It reads the character sets of old websites too. A [small reader of HTML](../src/page.blood) takes each page apart, and [32 rules](../src/issues.blood) look at the result, one page at a time and all together. On [badseo.dev](https://badseo.dev), the website full of mistakes that OpenSEO made to test crawlers, it finds every mistake that the pages say they make.
 
 For pages that are empty without scripts it can start the Chrome of your computer.
 
@@ -56,7 +56,8 @@ Nobody from outside has checked the security of Blood SEO yet.
 | `front.blood` | What every address does, and who may come in |
 | `treg.blood`, `queue.blood` | Asking, paying and waiting |
 | `words`, `sites`, `links`, `ranks`, `minds`, `places`, `google` | Questions for one subject, and how to read the answers |
-| `crawl`, `page`, `robots`, `issues`, `browser` | The audit |
+| `area`, `names` | Which part of a website a question is about, and who is named in an answer |
+| `crawl`, `page`, `robots`, `issues`, `signs`, `browser` | The audit |
 | `pages*.blood`, `charts.blood` | The pages |
 | `agents.blood`, `tools_*.blood`, `reports.blood` | The tools for agents |
 | `demo*.blood`, `world.blood`, `shop.blood` | The made-up shop |

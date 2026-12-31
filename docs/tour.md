@@ -34,7 +34,7 @@ Look at any website: its visits, its keywords, its best pages, and what it is fo
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="audit-dark.png"><img src="audit.png" alt="The result of an audit as a blood test, with what was found next to what is normal"></picture>
 
-The audit reads a website like a search engine does, and looks for 32 things. The result reads like a blood test: what was found, next to what is normal. Press a line to see the pages, why it matters, and how to repair it.
+The audit reads a website like a search engine does, and looks for 32 things. The result reads like a blood test: what was found, next to what is normal. Press a line to see the pages, why it matters, and how to repair it. It can come back by itself every week or month.
 
 ## AI answers
 

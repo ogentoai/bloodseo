@@ -210,7 +210,7 @@ pub fn costs_page(ask: Ask, demo: bool) -> http.Response needs { Vault, Source, 
     if now { out.push("<form method=\"post\" class=\"line\"><label for=\"limit\">Never spend more in a day than</label><input id=\"limit\" name=\"limit\" value=\"$$${digits(settings().limit, 2)}\" size=\"7\"><button>Save</button></form>") }
     let open = if now { unanswered(ask.now) } else { [] }
     if open.len() > 0 {
-        out.push("<section><header><h2>Maybe paid</h2></header><p class=\"say\">These answers never came, so Blood SEO doesn't know whether they were paid. Your account at treg does. If you ask the same again within 20 hours, you don't pay twice. They count for the limit of a day.</p><table class=\"table\"><tbody>")
+        out.push("<section><header><h2>Maybe paid</h2></header><p class=\"say\">These answers never came, so Blood SEO doesn't know whether they were paid. Your account at treg does. If you ask the same again within 20 hours, you don't pay twice. They count for the limit of a day.</p><table class=\"table\" style=\"margin-top:10px\"><tbody>")
         for x in open { out.push("<tr><td>${esc(if x.why.len() > 0 { x.why } else { kind_of_path(x.path) })}</td><td class=\"t\">${ago(ask.now - x.at)}</td><td class=\"n\">${dollars(x.price)}</td></tr>") }
         out.push("</tbody></table></section>")
     }

@@ -10,7 +10,7 @@ const pages = { overview: '', keywords: '/keywords?q=wooden+stake', rankings: '/
 const b = await chromium.launch({ channel: 'chrome' }), taken = [];
 for (const colorScheme of ['light', 'dark']) {
   const p = await (await b.newContext({ viewport: { width: 1360, height: 850 }, deviceScaleFactor: 1.5, colorScheme })).newPage(); await p.goto(home + '/login?key=k');
-  if (colorScheme === 'light') await p.request.post(home + '/1/keywords', { form: { q: 'wooden stake', country: '2826', lang: 'en' } });
+  if (colorScheme === 'light') await p.request.post(home + '/1/keywords', { form: { q: 'wooden stake', country: '2826', lang: 'en', ok: '1' } });
   for (const [name, to] of Object.entries(pages)) {
     if (only.length && !only.includes(name)) continue;
     await p.goto(home + '/1' + to); await p.evaluate(() => document.fonts.ready); await wait(400);

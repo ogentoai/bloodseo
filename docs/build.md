@@ -14,7 +14,7 @@ python3 bench/parity.py ./bloodseo   # all tools next to OpenSEO's, each of them
 python3 bench/live.py ./bloodseo     # with a treg that loses answers, while the program is killed
 ```
 
-Both take about a minute, need nothing but Python, and nothing leaves your computer. They run after every change, on Linux and on a Mac.
+Both take less than a minute, need nothing but Python, and nothing leaves your computer. They run after every change, on Linux and on a Mac.
 
 To compare with a newer OpenSEO, take its tools from a copy of its code:
 
