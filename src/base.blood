@@ -145,12 +145,92 @@ pub fn zone_ahead(file: [u8], ms: i64) -> Option<i64> {
     let secs = floor_div(ms, 1000)
     let kind: u64 = 0
     for i in 0..times { if big(file, at + i * 8, 8) <= secs { kind = file[at + times * 8 + i].to_u64() } }
-    // After the last change there is only a rule in words. If that has summer time in it, we don't guess.
-    if times > 0 && big(file, at + (times - 1) * 8, 8) <= secs {
+    // After the last change there is a rule, such as `EST5EDT,M3.2.0,M11.1.0`.
+    if times == 0 || big(file, at + (times - 1) * 8, 8) <= secs {
         let lines = std.text.from_utf8_lossy(file[at + times * 9 + kinds * 6..]).split("\n")
-        if lines.len() > 1 && lines[lines.len() - 2].contains(",") { return .None }
+        if lines.len() > 1 && lines[lines.len() - 2].len() > 0 { return .Some((rule_ahead(lines[lines.len() - 2], secs) ?? return .None) * 1000) }
     }
     .Some(big(file, at + times * 9 + kind * 6, 4) * 1000)
+}
+
+/// What such a rule says about a moment, in seconds ahead of UTC: a name and its hours to the west, the same for summer time,
+/// and when that starts and ends.
+priv fn rule_ahead(rule: str, secs: i64) -> Option<i64> {
+    let parts = rule.split(",")
+    let head = parts[0].clone()
+    let at: u64 = 0
+    skip_name(head, mut at)
+    let usual = 0 - (read_hours(head, mut at) ?? return .None)
+    if at >= head.len() { return .Some(usual) }
+    skip_name(head, mut at)
+    let summer = if at < head.len() { 0 - (read_hours(head, mut at) ?? return .None) } else { usual + 3600 }
+    if parts.len() != 3 { return .None }
+    let year = Civil.of((secs + usual) * 1000).year
+    let from = (rule_moment(parts[1], year) ?? return .None) - usual
+    let to = (rule_moment(parts[2], year) ?? return .None) - summer
+    // Below the equator summer goes on over New Year.
+    let on = if from < to { secs >= from && secs < to } else { secs >= from || secs < to }
+    .Some(if on { summer } else { usual })
+}
+
+/// A name is letters, or anything between `<` and `>`.
+priv fn skip_name(s: str, mut at: u64) {
+    if at < s.len() && std.text.byte(s, at) == '<' {
+        while at < s.len() && std.text.byte(s, at) != '>' { at += 1 }
+        at = std.num.min(at + 1, s.len())
+    } else { while at < s.len() && std.text.is_ascii_alpha(std.text.byte(s, at)) { at += 1 } }
+}
+
+/// Hours with a sign, and with minutes and seconds if they are there, in seconds.
+priv fn read_hours(s: str, mut at: u64) -> Option<i64> {
+    let less = at < s.len() && std.text.byte(s, at) == '-'
+    if at < s.len() && (less || std.text.byte(s, at) == '+') { at += 1 }
+    let (sum, worth, n): (i64, i64, u64) = (0, 3600, 0)
+    loop {
+        let x: i64 = 0
+        let from = at
+        while at < s.len() && std.text.is_ascii_digit(std.text.byte(s, at)) && at - from < 4 {
+            x = x * 10 + (std.text.byte(s, at) - 48).to_i64()
+            at += 1
+        }
+        if at == from { return .None }
+        sum += x * worth
+        n += 1
+        worth = worth / 60
+        if n == 3 || at >= s.len() || std.text.byte(s, at) != ':' { break }
+        at += 1
+    }
+    .Some(if less { 0 - sum } else { sum })
+}
+
+/// `M3.2.0/2` is the second Sunday of March at two, in seconds on the clock on the wall. The fifth is the last one.
+priv fn rule_moment(s: str, year: i64) -> Option<i64> {
+    let parts = s.split("/")
+    if !parts[0].starts_with("M") { return .None }
+    let day = parts[0].replace("M", "")
+    let n: Vec<i64> = [(std.num.parse_u64(x) ?? 99).to_i64() for x in day.split(".")]
+    if n.len() != 3 || n[0] < 1 || n[0] > 12 || n[1] < 1 || n[1] > 5 || n[2] > 6 { return .None }
+    let first = days_from_civil(year, n[0], 1)
+    let next = if n[0] == 12 { days_from_civil(year + 1, 1, 1) } else { days_from_civil(year, n[0] + 1, 1) }
+    // The first of January 1970 was a Thursday.
+    let off = n[2] - (first + 4)
+    let d = first + off - floor_div(off, 7) * 7 + (n[1] - 1) * 7
+    if d >= next { d -= 7 }
+    let at: u64 = 0
+    let time = if parts.len() > 1 { read_hours(parts[1], mut at) ?? return .None } else { 7200 }
+    .Some(d * 86_400 + time)
+}
+
+test "the rule of a time zone" {
+    let at: fn(str) -> i64 = { s => (read_time(s) ?? 0) / 1000 }
+    let ny = "EST5EDT,M3.2.0,M11.1.0"
+    assert rule_ahead(ny, at("2027-03-14T06:59:59Z")) == .Some(-18_000) && rule_ahead(ny, at("2027-03-14T07:00:00Z")) == .Some(-14_400)
+    assert rule_ahead(ny, at("2027-11-07T05:59:59Z")) == .Some(-14_400) && rule_ahead(ny, at("2027-11-07T06:00:00Z")) == .Some(-18_000)
+    let nl = "CET-1CEST,M3.5.0,M10.5.0/3"
+    assert rule_ahead(nl, at("2027-03-28T00:59:59Z")) == .Some(3600) && rule_ahead(nl, at("2027-03-28T01:00:00Z")) == .Some(7200) && rule_ahead(nl, at("2027-10-31T01:00:00Z")) == .Some(3600)
+    let au = "AEST-10AEDT,M10.1.0,M4.1.0/3"
+    assert rule_ahead(au, at("2027-01-01T00:00:00Z")) == .Some(39_600) && rule_ahead(au, at("2027-07-01T00:00:00Z")) == .Some(36_000) && rule_ahead(au, at("2027-12-31T23:00:00Z")) == .Some(39_600)
+    assert rule_ahead("<+0530>-5:30", 0) == .Some(19_800) && rule_ahead("UTC0", 0) == .Some(0) && rule_ahead("X5Y,J60,J300", 0) is .None && rule_ahead("", 0) is .None
 }
 
 pub fn count_of(n: u64, one: str, more: str) -> str { if n == 1 { "1 $one" } else { "${with_commas(n)} $more" } }
