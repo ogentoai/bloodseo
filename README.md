@@ -1,6 +1,6 @@
 # <img align="absmiddle" width="40" alt="" src="web/icon.svg"> Blood SEO
 
-> The open source alternative to Semrush and Ahrefs that is one 4 MB program. Written in [Blood](https://blood-lang.org).
+> The open source alternative to Semrush and Ahrefs that is one program and a 3 MB download. Written in [Blood](https://blood-lang.org).
 
 Blood SEO is [OpenSEO](https://github.com/every-app/open-seo), rebuilt. It has the same workflows, and the same 106 tools and 12 skills for AI agents. Its data comes from [treg.to](https://treg.to), where you pay cents for what you ask, and nothing by the month.
 

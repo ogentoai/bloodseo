@@ -40,9 +40,13 @@ pub const LAST_LOOKS: u64 = 10
 pub fn from_queue(base: str, bodies: Vec<str>, each: f64, why: str, salt: str, wait: i64, stop: std.sync.Atomic<bool>) -> FromQueue needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
     let file = "queue/${std.enc.hex_str(std.hash.blake3("$base\n$salt\n${std.text.join(bodies, "\n")}"))[0..32]}.json"
     let line: Line = read_json<Line>(Vault.read(file)) ?? Line {}
-    if line.at == 0 || (salt.len() == 0 && now_ms() - line.at > DAY_MS) { line = Line { at: now_ms() } }
     let out = FromQueue { all: [.None for _ in bodies] }
-    if line.tasks.len() == 0 { room_for(each * bodies.len().to_f64())? }
+    if line.at == 0 || (salt.len() == 0 && now_ms() - line.at > DAY_MS) {
+        // All of it, or nothing. When it goes on later, a part of the money is aside already.
+        room_for(each * bodies.len().to_f64())?
+        line = Line { at: now_ms() }
+        Vault.write(file, std.json.encode(line)) ?? ()
+    }
     while line.tasks.len() < bodies.len() {
         let from = line.tasks.len()
         let some: Vec<str> = [bodies[i].clone() for i in from..std.num.min(from + BATCH, bodies.len())]
@@ -200,6 +204,25 @@ priv layer Source.Half: Source needs { Vault } {
     }
     fn purse(_token: str) -> Purse fails { NoAnswer } { Purse {} }
     fn is_demo() -> bool { true }
+}
+
+test "a job that lost its answer goes on, also if its money fits only once in the day" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { Vault.Disk("/d") } {
+        change<Settings, ()>("settings.json", Settings {}, { mut s => s.limit = 0.001 })?
+        let stop = std.sync.Atomic.new<bool>(false)
+        let bodies: Vec<str> = ["{\"keyword\":\"garlic\",\"location_coordinate\":\"54.4858,-0.6206,14z\",\"language_code\":\"en\"}"]
+        provide { Source.Breaks(true) } {
+            let r: Result<FromQueue, NoAnswer> = try from_queue("serp/google/maps", bodies, 0.0006, "x", "9", 60_000, stop)
+            assert r is .Err(NoAnswer.Down { .. })
+        }
+        provide { Source.Demo(0) } {
+            let a = from_queue("serp/google/maps", bodies, 0.0006, "x", "9", 60_000, stop)?
+            assert a.whole && a.all[0] is .Some(_)
+            // Another one doesn't fit anymore.
+            let b: Result<FromQueue, NoAnswer> = try from_queue("serp/google/maps", bodies, 0.0006, "x", "10", 60_000, stop)
+            assert b is .Err(NoAnswer.Limit { .. })
+        }
+    } }
 }
 
 test "nothing is given up while treg is gone" {

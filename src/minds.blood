@@ -220,7 +220,7 @@ pub struct AiRun {
 /// What a round has in the queue, and what is going out right now, word for word. `plan` is what somebody agreed to pay
 /// for when it started: what changes after that is for the next round.
 @derive(std.Json, Eq)
-priv struct Going { queue: Vec<Waiting> = [], batch: Vec<Waiting> = [], path: str = "", body: str = "", price: f64 = 0.0, why: str = "", sent: i64 = 0, plan: AiPlan = AiPlan {} }
+priv struct Going { queue: Vec<Waiting> = [], batch: Vec<Waiting> = [], path: str = "", body: str = "", price: f64 = 0.0, why: str = "", sent: i64 = 0, plan: AiPlan = AiPlan {}, begun: bool = false }
 
 @derive(std.Json, Eq)
 priv struct Waiting { prompt: u64 = 0, mind: str = "", ask: str = "", task: str = "", done: bool = false }
@@ -293,8 +293,8 @@ pub fn run_round(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
     // Why treg doesn't answer right now.
     let down = ""
     let cost = run.cost
-    if said.len() == 0 && g.queue.len() == 0 && g.batch.len() == 0 {
-        // All of it, or nothing.
+    if !g.begun {
+        // All of it, or nothing. When it goes on later, a part of the money is aside already.
         let room: Result<(), NoAnswer> = try room_for(a.price(run.slow))
         if room is .Err(e) {
             Vault.remove(file)
@@ -305,6 +305,8 @@ pub fn run_round(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
             })
             return .Done
         }
+        g.begun = true
+        Vault.write(file, std.json.encode(g)) ?? ()
     }
     // First what was going out when it broke off. With the same words it isn't paid again.
     if g.batch.len() > 0 { down = send_off(p, id, file, mut g, mut said, mut cost) }

@@ -34,7 +34,10 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends clang-18 lld-18 llvm-18
-            echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"; echo BLOOD_CC=/usr/lib/llvm-18/bin/clang >> "$GITHUB_ENV"
+            # Blood asks the linker for a format that only glibc 2.36 and newer can start. Without it, older systems can too.
+            printf '%s\n' '#!/bin/bash' 'for a do shift; [ "$a" = "-Wl,-z,pack-relative-relocs" ] || set -- "$@" "$a"; done' 'exec /usr/lib/llvm-18/bin/clang "$@"' | sudo tee /usr/lib/llvm-18/bin/clang-older > /dev/null
+            sudo chmod +x /usr/lib/llvm-18/bin/clang-older
+            echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"; echo BLOOD_CC=/usr/lib/llvm-18/bin/clang-older >> "$GITHUB_ENV"
           else
             brew install -q llvm lld; echo "BLOOD_CC=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
           fi
@@ -49,6 +52,9 @@ jobs:
           cp bloodseo LICENSE THIRD-PARTY-NOTICES.md "dist/bloodseo-${{ matrix.name }}/"
           tar czf "dist/bloodseo-${{ matrix.name }}.tar.gz" -C dist "bloodseo-${{ matrix.name }}"
           ls -l bloodseo dist
+      - name: See that it starts on an older Linux
+        if: runner.os == 'Linux'
+        run: docker run --rm -v "$PWD:/b:ro" ubuntu:22.04 /b/bloodseo --version
       - name: Do everything that OpenSEO's tools do, and open every page
         run: python3 bench/parity.py ./bloodseo
       - name: Lose answers and kill the program, and see that nothing is paid twice

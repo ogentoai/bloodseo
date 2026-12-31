@@ -29,4 +29,4 @@ Blood SEO has the same tools with the same inputs, and the same workflows. This 
 - **There is a limit for every day** in dollars, for you and your agents.
 - **The price is on the button**, and nothing is asked if it isn't right anymore.
 - **The skills come with the server.** There is nothing to install or update next to it.
-- **It is small.** One program of 4 MB and 6 MB of memory, instead of four containers.
+- **It is small.** One program that you download in 3 MB, and that needs 6 MB of memory, instead of four containers.
