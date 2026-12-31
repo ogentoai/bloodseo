@@ -110,6 +110,9 @@ const HANDS: u64 = 32
 priv fn serve(o: Options) needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, http.WorkerLimitExceeded, Busy } {
     let guard = lock_folder(o.data)?
     defer std.sys.Fs.close(move guard) ?? ()
+    // Before anything runs side by side: a thread that is older than this would let a signal end the program on Linux.
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
     // Only on your own computer may an audit read a website on your own computer.
     let reach = http.ClientReactorConfig { allow_http: true, allow_private_ips: !o.public_ }
     provide { Vault.Disk(o.data.clone()), Claims.Here, Browser.Chrome(find_chrome(), "${o.data}/chrome"), http.DnsLookup, Lookup.Kept, tls.Unaudited, http.Client.Reactor(reach), http.Client.Decompress(64 * 1024 * 1024) } {
@@ -119,34 +122,32 @@ priv fn serve(o: Options) needs { std.sys.Host, std.tasks.Tasks } fails { std.sy
         if std.sys.Env.var("BLOODSEO_KEY") is .Some(key) && key.len() > 0 { change<Settings, ()>("settings.json", Settings {}, { mut s => s.key = key.clone() })? }
         let token = std.sys.Env.var("TREG_API_TOKEN") ?? std.sys.Env.var("TREG_TOKEN") ?? ""
         let curl = find_curl()
-        if curl is .Some(zips) { provide { Web.Curl(zips, "${o.data}/chrome") } { choose_source(o, token)? } } else {
+        if curl is .Some(zips) { provide { Web.Curl(zips, "${o.data}/chrome") } { choose_source(o, token, signals)? } } else {
             std.sys.Stdio.eprintln("There is no curl here, so Blood SEO talks to treg with Blood's own TLS, which is new and unchecked.")
-            provide { Web.Own("${o.data}/chrome") } { choose_source(o, token)? }
+            provide { Web.Own("${o.data}/chrome") } { choose_source(o, token, signals)? }
         }
     }
 }
 
-priv fn choose_source(o: Options, token: str) needs { Vault, Claims, Browser, Web, http.Client, std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, http.WorkerLimitExceeded } {
+priv fn choose_source(o: Options, token: str, signals: std.sys.SignalWatcher) needs { Vault, Claims, Browser, Web, http.Client, std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, http.WorkerLimitExceeded } {
     if o.verb == "demo" {
         provide { Source.Demo(350) } {
             if projects().len() == 0 {
                 std.sys.Stdio.eprintln("Making up a shop called Van Helsing Supplies …")
                 set_up_demo(o.port, now_ms())?
             }
-            listen(o)?
+            listen(o, signals)?
         }
     } else {
         // treg can run on your own server too. Its own tools read the same name.
         let door = (std.sys.Env.var("TREG_URL") ?? "").trim()
         if door.ends_with("/") { door = door[0..door.len() - 1].clone() }
         if door.len() == 0 { door = TREG }
-        provide { Source.Treg(token.trim(), door) } { listen(o)? }
+        provide { Source.Treg(token.trim(), door) } { listen(o, signals)? }
     }
 }
 
-priv fn listen(o: Options) needs { Vault, Claims, Browser, Source, Web, http.Client, std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, http.WorkerLimitExceeded } {
-    let signals = std.sys.Signals.open([.Int, .Term])?
-    defer signals.close() ?? ()
+priv fn listen(o: Options, signals: std.sys.SignalWatcher) needs { Vault, Claims, Browser, Source, Web, http.Client, std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, http.WorkerLimitExceeded } {
     let stop = std.sync.Atomic.new<bool>(false)
     let pool = http.WorkerPool.new(http.WorkerConfig { workers: HANDS, offload: http.OffloadOptions { max_in_flight: 512 }, max_response_bytes: 64 * 1024 * 1024 })?
     defer http.WorkerPool.release(move pool)
