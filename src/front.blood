@@ -52,17 +52,22 @@ pub layer Front: http.App {
     fn handle(mut req: http.Request) -> http.Response { http.Response.text(200, "alive\n") }
 }
 
-pub layer Hands: http.WorkerHandler needs { Vault, Source, Web, http.Client, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+pub layer Hands: http.WorkerHandler needs { Vault, Source, Web, http.Client, Browser, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { .Reply(open_door(req)) }
 }
 
-priv fn open_door(req: http.Request) -> http.Response needs { Vault, Source, Web, http.Client, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+priv fn open_door(req: http.Request) -> http.Response needs { Vault, Source, Web, http.Client, Browser, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let path = std.text.from_utf8_lossy(req.path())
     let post = req.method() == .Post
     let ask = Ask { post, path: path.clone(), query: std.text.from_utf8_lossy(req.query()), form: if post { std.text.from_utf8_lossy(req.body_bytes()) } else { "" }, now: now_ms(), home: own_address(req) }
     if path.starts_with("/_/") { return file(path[3..].clone(), true) }
     if path == "/favicon.ico" || path == "/icon.svg" { return file("icon.svg", false) }
-    if path.starts_with("/shop") && Source.is_demo() { return shop_page(path, ask) }
+    if Source.is_demo() {
+        if path.starts_with("/shop") { return shop_page(path, ask) }
+        if path == "/robots.txt" { return http.Response.text(200, "User-agent: *\nAllow: /shop\nSitemap: ${ask.home}/shop/sitemap.xml\n") }
+    }
+    // A report that somebody shared needs no key, only its secret address.
+    if path.starts_with("/r/") { return if open_report(path[3..].clone()) is .Some(page) { send_report(page) } else { http.Response.text(404, "There is no report here, or it isn't shared anymore.") } }
     let key = settings().key
     if path == "/login" { return login(req, ask, key) }
     let program = path == "/mcp" || path.starts_with("/api/")
@@ -73,7 +78,17 @@ priv fn open_door(req: http.Request) -> http.Response needs { Vault, Source, Web
     }
     // Another website can't press buttons here: browsers say where a request comes from.
     if post && !has_key && (req.header("sec-fetch-site") ?? "same-origin") != "same-origin" { return http.Response.status(403) }
+    if path == "/mcp" { return mcp_answer(ask) }
+    if path.starts_with("/download/") { return download(path[10..].clone()) }
     page_answer(ask)
+}
+
+/// A file that an agent made for somebody.
+priv fn download(name: str) -> http.Response needs { Vault } {
+    if name.contains("/") || name.contains("..") || !name.starts_with("answers-") { return http.Response.status(404) }
+    let text = Vault.read("downloads/$name")
+    if text.len() == 0 { return http.Response.text(404, "This file isn't here anymore.") }
+    http.Response.text(200, text).with_content_type(if name.ends_with(".csv") { "text/csv; charset=utf-8" } else { "application/json" }).with_added_header("Content-Disposition", "attachment; filename=\"$name\"").with_added_header("X-Content-Type-Options", "nosniff")
 }
 
 @derive(std.Json)

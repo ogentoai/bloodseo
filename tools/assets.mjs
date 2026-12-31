@@ -11,6 +11,8 @@ const small = async (file, extra = {}) => (await build({ entryPoints: [web(file)
 const files = [
   ['app.css', 'text/css; charset=utf-8', await small('app.css', { format: undefined, external: ['*.woff2'] })],
   ['app.js', 'text/javascript; charset=utf-8', await small('app.js')],
+  ['tools.json', 'application/json', Buffer.from(JSON.stringify(JSON.parse(fs.readFileSync(web('tools.json')))))],
+  ['report.md', 'text/markdown; charset=utf-8', fs.readFileSync(web('report.md'))],
   ['icon.svg', 'image/svg+xml', fs.readFileSync(web('icon.svg'))],
   ['gabarito.woff2', 'font/woff2', fs.readFileSync(web('gabarito.woff2')), false],
 ];

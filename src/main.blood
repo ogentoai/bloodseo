@@ -112,7 +112,9 @@ priv fn serve(o: Options) needs { std.sys.Host, std.tasks.Tasks } fails { std.sy
     defer std.sys.Fs.close(move guard) ?? ()
     // Only on your own computer may an audit read a website on your own computer.
     let reach = http.ClientReactorConfig { allow_http: true, allow_private_ips: !o.public_ }
-    provide { Vault.Disk(o.data.clone()), Claims.Here, http.DnsLookup, tls.Unaudited, http.Client.Reactor(reach), http.Client.Decompress(64 * 1024 * 1024) } {
+    provide { Vault.Disk(o.data.clone()), Claims.Here, Browser.Chrome(find_chrome(), "${o.data}/chrome"), http.DnsLookup, tls.Unaudited, http.Client.Reactor(reach), http.Client.Decompress(64 * 1024 * 1024) } {
+        // What Chrome left behind if this program ended in the middle.
+        Vault.remove("chrome")
         change<Settings, ()>("settings.json", Settings {}, { mut s => if s.key.len() == 0 { s.key = "key_${random_name(32)}" } })?
         if std.sys.Env.var("BLOODSEO_KEY") is .Some(key) && key.len() > 0 { change<Settings, ()>("settings.json", Settings {}, { mut s => s.key = key.clone() })? }
         let token = std.sys.Env.var("TREG_API_TOKEN") ?? std.sys.Env.var("TREG_TOKEN") ?? ""
@@ -124,7 +126,7 @@ priv fn serve(o: Options) needs { std.sys.Host, std.tasks.Tasks } fails { std.sy
     }
 }
 
-priv fn choose_source(o: Options, token: str) needs { Vault, Claims, Web, http.Client, std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, http.WorkerLimitExceeded } {
+priv fn choose_source(o: Options, token: str) needs { Vault, Claims, Browser, Web, http.Client, std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, http.WorkerLimitExceeded } {
     if o.verb == "demo" {
         provide { Source.Demo } {
             if projects().len() == 0 {
@@ -136,7 +138,7 @@ priv fn choose_source(o: Options, token: str) needs { Vault, Claims, Web, http.C
     } else { provide { Source.Treg(token.trim()) } { listen(o)? } }
 }
 
-priv fn listen(o: Options) needs { Vault, Claims, Source, Web, http.Client, std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, http.WorkerLimitExceeded } {
+priv fn listen(o: Options) needs { Vault, Claims, Browser, Source, Web, http.Client, std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, http.WorkerLimitExceeded } {
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()
     let stop = std.sync.Atomic.new<bool>(false)
@@ -169,7 +171,7 @@ priv fn listen(o: Options) needs { Vault, Claims, Source, Web, http.Client, std.
 /// How many audits and checks can go on at the same time.
 const WORKERS: u64 = 3
 
-priv fn do_jobs(stop: std.sync.Atomic<bool>) needs { Vault, Claims, Source, Web, http.Client, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+priv fn do_jobs(stop: std.sync.Atomic<bool>) needs { Vault, Claims, Browser, Source, Web, http.Client, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     while !stop.load(.Relaxed) {
         let found = false
         for name in Vault.list("todo") {
@@ -212,9 +214,16 @@ priv fn keep_time(stop: std.sync.Atomic<bool>) needs { Vault, Source, std.sys.Cl
     let n: u64 = 0
     while !stop.load(.Relaxed) {
         if n % 20 == 0 { start_what_is_due(now_ms()) }
+        if n % 3600 == 0 { throw_away(now_ms()) }
         n += 1
         std.tasks.sleep(std.time.millis(1000)) ?? return
     }
+}
+
+/// Files that were made for somebody stay for a day, and answers that nobody asked for again for half a year.
+priv fn throw_away(now: i64) needs { Vault } {
+    for name in Vault.list("downloads") { if now - Vault.written("downloads/$name") > DAY_MS { Vault.remove("downloads/$name") } }
+    for name in Vault.list("answers") { if now - Vault.written("answers/$name") > 180 * DAY_MS { Vault.remove("answers/$name") } }
 }
 
 pub fn start_what_is_due(now: i64) needs { Vault, std.sys.Clock } {
@@ -248,7 +257,7 @@ priv fn fetch_letters(id: u64, reviews: bool, stop: std.sync.Atomic<bool>) needs
     let key = place_key(map_plan(p))
     let r: Result<(), NoAnswer> = try {
         if reviews {
-            let rows = fetch_reviews(key, p.market.json(), REVIEWS_AT_ONCE, "newest", p.file("maps/reviews.now.json"), stop)?
+            let rows = fetch_reviews(key, p.market.json(), REVIEWS_AT_ONCE, "newest", false, p.file("maps/reviews.now.json"), stop)?
             Vault.write(p.file("maps/reviews.json"), std.json.encode(Fetch<Review> { at: now_ms(), rows })) ?? ()
         } else {
             let rows = fetch_posts(key, p.market.json(), 20, p.file("maps/posts.now.json"), stop)?

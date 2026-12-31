@@ -295,9 +295,12 @@ pub const POSTS_PRICE: f64 = 0.0015
 pub struct Fetch<T> { pub at: i64 = 0, pub rows: Vec<T> = [] }
 
 /// Asks for reviews and waits for them. That takes up to a minute.
-pub fn fetch_reviews(key: str, place: str, n: u64, order: str, file: str, stop: std.sync.Atomic<bool>) -> Vec<Review> needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
+pub fn fetch_reviews(key: str, place: str, n: u64, order: str, everywhere: bool, file: str, stop: std.sync.Atomic<bool>) -> Vec<Review> needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
     let depth = (std.num.clamp(n, 10, 200) + 9) / 10 * 10
-    let got = from_queue("business_data/google/reviews", ["{\"keyword\":${std.json.encode(key)},$place,\"depth\":$depth,\"sort_by\":\"$order\",\"priority\":2}"], reviews_price(depth) * 2.0, "Reviews of ${clip(key, 60)}", file, stop)?
+    // Google also shows reviews of other websites. Asking for those costs twice as much, and they come in one order.
+    let base = if everywhere { "business_data/google/extended_reviews" } else { "business_data/google/reviews" }
+    let sort = if everywhere { "" } else { ",\"sort_by\":\"$order\"" }
+    let got = from_queue(base, ["{\"keyword\":${std.json.encode(key)},$place,\"depth\":$depth$sort,\"priority\":2}"], reviews_price(depth) * (if everywhere { 4.0 } else { 2.0 }), "Reviews of ${clip(key, 60)}", file, stop)?
     let .Some(j) = got[0] else { fail NoAnswer.Down { why: "The reviews didn't come. Try again in a while." } }
     read_reviews(j)
 }

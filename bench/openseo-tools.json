@@ -1,0 +1,768 @@
+{
+"whoami": [],
+"list_projects": [
+"domain"
+],
+"create_project": [
+"name",
+"domain",
+"locationCode",
+"languageCode"
+],
+"archive_project": [
+"projectId"
+],
+"research_project_website": [
+"projectId",
+"website"
+],
+"save_project_website_setup": [
+"name",
+"domain",
+"overview",
+"competitors",
+"projectId",
+"suggestedTopics",
+"suggestedKeywords"
+],
+"get_project_context": [
+"projectId"
+],
+"update_project_context": [
+"projectId",
+"updates"
+],
+"list_saved_keywords": [
+"projectId",
+"search",
+"tags",
+"limit"
+],
+"remove_saved_keywords": [
+"projectId",
+"savedKeywordIds"
+],
+"get_suggested_keywords": [
+"projectId"
+],
+"research_keywords": [
+"projectId",
+"seeds",
+"resultLimit",
+"includeClickstreamData",
+"groupKeywords"
+],
+"save_keywords": [
+"projectId",
+"keywords",
+"metrics",
+"tags",
+"tagMode",
+"locationCode",
+"languageCode"
+],
+"get_domain_overview": [
+"projectId",
+"domain",
+"scope",
+"includeSubdomains",
+"locationCode",
+"languageCode"
+],
+"get_domain_keyword_suggestions": [
+"projectId",
+"domain",
+"scope",
+"locationCode",
+"languageCode"
+],
+"get_backlinks_overview": [
+"projectId",
+"target",
+"scope",
+"provider",
+"hideSpam"
+],
+"get_backlinks_profile": [
+"projectId",
+"target",
+"scope",
+"provider",
+"cursor",
+"status",
+"page",
+"pageSize",
+"sortField",
+"sortOrder",
+"filters",
+"mode",
+"hideSpam"
+],
+"get_serp_results": [
+"projectId",
+"queries",
+"depth",
+"finalUrls"
+],
+"search_serp_locations": [
+"query",
+"countryCode"
+],
+"search_google_jobs": [
+"projectId",
+"keyword",
+"locationCode",
+"languageCode",
+"locationName",
+"radiusKm",
+"depth"
+],
+"search_web": [
+"projectId",
+"query",
+"numResults",
+"includeDomains",
+"excludeDomains",
+"freshness",
+"country",
+"includeContent"
+],
+"scrape_page": [
+"projectId",
+"url",
+"query",
+"maxChars",
+"parser",
+"parserSort",
+"parserLimit",
+"screenshot",
+"viewport",
+"includeHtml",
+"jsonSchema",
+"jsonInstructions"
+],
+"map_website": [
+"projectId",
+"domain",
+"search",
+"urlRegex",
+"includeSubdomains",
+"maxLinks"
+],
+"crawl_website": [
+"projectId",
+"url",
+"maxPages",
+"maxDepth",
+"urlRegex",
+"excludeUrlRegex"
+],
+"research_web": [
+"projectId",
+"task",
+"mode",
+"jsonFormat",
+"sources",
+"excludeSources"
+],
+"search_news": [
+"projectId",
+"query",
+"companyName",
+"domain",
+"sortBy",
+"from",
+"to",
+"limit",
+"cursor"
+],
+"get_brand_profile": [
+"projectId",
+"domain",
+"name",
+"country"
+],
+"get_website_styleguide": [
+"projectId",
+"domain",
+"directUrl",
+"colorScheme"
+],
+"search_companies": [
+"projectId",
+"query",
+"mode",
+"countries",
+"employeesMin",
+"employeesMax",
+"cursor"
+],
+"search_people": [
+"projectId",
+"query",
+"mode",
+"countries",
+"yearsOfExperienceMin",
+"yearsOfExperienceMax",
+"titles",
+"seniorities",
+"companyDomains",
+"excludedCompanyDomains",
+"skills",
+"cursor"
+],
+"enrich_person": [
+"projectId",
+"socialUrls",
+"email",
+"firstName",
+"lastName",
+"companyName",
+"companyDomain",
+"city",
+"region",
+"country"
+],
+"get_ai_visibility_tracker": [
+"projectId"
+],
+"explore_prompt": [
+"projectId",
+"prompt",
+"models",
+"highlightBrand",
+"webSearch",
+"webSearchCountryCode"
+],
+"generate_ai_visibility_prompts": [
+"projectId",
+"topic",
+"excludePrompts",
+"locationCode",
+"languageCode"
+],
+"research_ai_visibility_prompts": [
+"projectId",
+"poll",
+"keyword"
+],
+"complete_ai_research_setup": [
+"projectId"
+],
+"update_ai_research_keywords": [
+"projectId",
+"remove",
+"add"
+],
+"save_ai_visibility_tracker": [
+"projectId",
+"engines",
+"locationCode",
+"languageCode",
+"prompts",
+"archivePromptIds"
+],
+"estimate_ai_visibility_cost": [
+"projectId",
+"scheduleInterval",
+"patch",
+"promptIds"
+],
+"set_ai_visibility_schedule": [
+"projectId",
+"enabled",
+"maxBaselineCostUsd",
+"scheduleInterval",
+"scheduleTime"
+],
+"run_ai_visibility_check": [
+"projectId",
+"maxCostUsd",
+"promptIds"
+],
+"get_ai_visibility_run": [
+"projectId",
+"runId"
+],
+"get_ai_visibility_results": [
+"projectId",
+"runId",
+"topic",
+"engines",
+"promptId",
+"includeHistory",
+"competitorGap",
+"branded",
+"cursor",
+"limit"
+],
+"get_ai_visibility_answer": [
+"projectId",
+"observationId"
+],
+"get_ai_visibility_sources": [
+"projectId",
+"runId",
+"topic",
+"engines",
+"promptId",
+"includeHistory",
+"competitorGap",
+"branded",
+"cursor",
+"limit",
+"groupBy",
+"ownership"
+],
+"get_ai_visibility_trend": [
+"projectId",
+"days"
+],
+"export_ai_visibility_data": [
+"projectId",
+"runId",
+"topic",
+"engines",
+"promptId",
+"includeHistory",
+"competitorGap",
+"branded",
+"cursor",
+"limit",
+"format"
+],
+"create_rank_tracker": [
+"projectId",
+"domain",
+"locationCode",
+"languageCode",
+"locationName",
+"devices",
+"serpDepth",
+"scheduleInterval",
+"scheduleTime"
+],
+"get_rank_tracker": [
+"projectId",
+"trackerId",
+"offset",
+"limit"
+],
+"get_rank_history": [
+"projectId",
+"trackerId",
+"device",
+"runs",
+"trackingKeywordId",
+"offset",
+"limit"
+],
+"add_rank_tracking_keywords": [
+"projectId",
+"trackerId",
+"keywords",
+"matchCase",
+"maxEstimatedScheduledCheckCredits"
+],
+"remove_rank_tracking_keywords": [
+"projectId",
+"trackerId",
+"keywordIds"
+],
+"pin_rank_tracking_keywords": [
+"projectId",
+"trackerId",
+"keywordIds",
+"pinned"
+],
+"estimate_rank_tracker_cost": [
+"projectId",
+"trackerId",
+"additionalKeywordCount",
+"additionalKeywords"
+],
+"run_rank_tracker": [
+"projectId",
+"trackerId",
+"maxCostCredits"
+],
+"set_rank_tracker_schedule": [
+"projectId",
+"trackerId",
+"scheduleInterval",
+"scheduleTime",
+"maxEstimatedScheduledCheckCredits"
+],
+"archive_rank_tracker": [
+"projectId",
+"trackerId"
+],
+"get_ranked_keywords": [
+"projectId",
+"target",
+"scope",
+"market",
+"locationCode",
+"languageCode",
+"resultTypes",
+"includeSubdomains",
+"minSearchVolume",
+"maxRank",
+"excludeBrandTerms",
+"sortBy",
+"limit",
+"offset"
+],
+"find_serp_competitors": [
+"projectId",
+"keywords",
+"market",
+"locationCode",
+"languageCode",
+"resultTypes",
+"excludeDomains",
+"includeSubdomains",
+"sortBy",
+"limit",
+"offset"
+],
+"search_local_businesses": [
+"projectId",
+"query",
+"near",
+"categories",
+"minRating",
+"minReviews",
+"isClaimed",
+"sortBy",
+"limit",
+"offset"
+],
+"get_local_serp_results": [
+"projectId",
+"keyword",
+"near",
+"searchType",
+"device",
+"depth",
+"languageCode"
+],
+"get_google_business_questions": [
+"projectId",
+"businessName",
+"cid",
+"placeId",
+"near",
+"depth",
+"languageCode"
+],
+"get_business_profile": [
+"projectId",
+"businessName",
+"cid",
+"placeId",
+"near",
+"locationCode",
+"languageCode"
+],
+"get_business_reviews": [
+"projectId",
+"businessName",
+"cid",
+"placeId",
+"near",
+"locationCode",
+"languageCode",
+"depth",
+"sortBy",
+"includeOtherSources",
+"taskId"
+],
+"get_business_updates": [
+"projectId",
+"businessName",
+"cid",
+"placeId",
+"near",
+"locationCode",
+"languageCode",
+"depth",
+"taskId"
+],
+"list_business_categories": [
+"projectId",
+"query",
+"limit"
+],
+"get_local_rank_grid": [
+"projectId",
+"keyword",
+"target",
+"center",
+"gridSize",
+"spacingKm",
+"device",
+"zoom",
+"languageCode"
+],
+"get_local_rank_tracker": [
+"projectId",
+"trackerId",
+"offset",
+"limit"
+],
+"get_keyword_metrics": [
+"projectId",
+"keywords",
+"locationCode",
+"languageCode",
+"locationName",
+"includeMonthlyTrends",
+"includeClickstreamData",
+"sortBy"
+],
+"list_search_console_sites": [
+"projectId"
+],
+"set_search_console_site": [
+"projectId",
+"siteUrl",
+"gscAccountId"
+],
+"get_search_console_performance": [
+"projectId",
+"dimensions",
+"dateRange",
+"startDate",
+"endDate",
+"filters",
+"rowLimit",
+"startRow",
+"minPosition",
+"maxPosition",
+"minImpressions",
+"type",
+"scope",
+"dataState"
+],
+"inspect_urls": [
+"projectId",
+"urls",
+"languageCode"
+],
+"submit_indexnow_urls": [
+"projectId",
+"urls"
+],
+"list_google_analytics_properties": [
+"projectId"
+],
+"set_google_analytics_property": [
+"projectId",
+"propertyId",
+"ga4AccountId"
+],
+"get_analytics_organic_landing_pages": [
+"projectId",
+"startDate",
+"endDate",
+"limit",
+"offset"
+],
+"get_google_analytics_page_performance": [
+"projectId",
+"startDate",
+"endDate",
+"limit",
+"offset",
+"includeDate",
+"channel"
+],
+"get_analytics_conversions": [
+"projectId",
+"startDate",
+"endDate",
+"limit",
+"offset",
+"breakdown",
+"channel",
+"comparePreviousPeriod"
+],
+"get_search_opportunities": [
+"projectId",
+"startDate",
+"endDate",
+"limit"
+],
+"get_analytics_organic_overview": [
+"projectId",
+"startDate",
+"endDate",
+"trend"
+],
+"get_analytics_traffic_acquisition": [
+"projectId",
+"startDate",
+"endDate",
+"limit",
+"offset",
+"breakdown",
+"comparePreviousPeriod"
+],
+"get_google_analytics_organic_overview": [
+"projectId",
+"startDate",
+"endDate",
+"trend"
+],
+"get_google_analytics_organic_landing_pages": [
+"projectId",
+"startDate",
+"endDate",
+"limit",
+"offset"
+],
+"get_google_analytics_traffic_acquisition": [
+"projectId",
+"startDate",
+"endDate",
+"limit",
+"offset",
+"breakdown",
+"comparePreviousPeriod"
+],
+"get_google_analytics_key_events": [
+"projectId",
+"startDate",
+"endDate",
+"limit",
+"offset",
+"breakdown",
+"channel",
+"comparePreviousPeriod"
+],
+"get_google_analytics_measurement_health": [
+"projectId"
+],
+"get_google_analytics_ecommerce_performance": [
+"projectId",
+"startDate",
+"endDate",
+"limit",
+"offset",
+"breakdown",
+"onlyWithTransactions",
+"channel"
+],
+"get_google_analytics_site_search": [
+"projectId",
+"startDate",
+"endDate",
+"limit",
+"offset"
+],
+"get_google_analytics_audience_breakdown": [
+"projectId",
+"startDate",
+"endDate",
+"limit",
+"offset",
+"breakdown",
+"channel",
+"comparePreviousPeriod"
+],
+"run_site_audit": [
+"projectId",
+"url",
+"scope",
+"maxPages",
+"renderJavaScript",
+"excludePaths",
+"runLighthouse"
+],
+"list_site_audits": [
+"projectId"
+],
+"delete_site_audit": [
+"projectId",
+"auditId"
+],
+"get_audit_status": [
+"projectId",
+"auditId"
+],
+"get_audit_issues": [
+"projectId",
+"auditId",
+"severity",
+"issueType",
+"page",
+"limit"
+],
+"get_audit_pages": [
+"projectId",
+"auditId",
+"fetchClass",
+"statusCode",
+"urlContains",
+"minWords",
+"maxWords",
+"minResponseMs",
+"maxResponseMs",
+"missingAlt",
+"sort",
+"order",
+"page",
+"limit"
+],
+"get_audit_lighthouse": [
+"projectId",
+"auditId",
+"url",
+"device"
+],
+"get_report_format": [],
+"save_report": [
+"projectId",
+"title",
+"summary",
+"html",
+"reportId",
+"skill",
+"templateId"
+],
+"list_reports": [
+"projectId",
+"limit",
+"offset"
+],
+"get_report": [
+"projectId",
+"reportId",
+"includeHtml"
+],
+"set_report_sharing": [
+"projectId",
+"reportId",
+"public"
+],
+"delete_report": [
+"projectId",
+"reportId"
+],
+"list_report_templates": [
+"projectId"
+],
+"save_report_template": [
+"projectId",
+"templateId",
+"name",
+"description",
+"skill",
+"instructions"
+],
+"delete_report_template": [
+"projectId",
+"templateId"
+]
+}

@@ -1,0 +1,622 @@
+/// The tools about what goes on by itself: rankings, audits and AI answers.
+namespace bloodseo
+
+priv fn Call.id(c: Call, key: str) -> u64 { std.num.parse_u64(c.a.text(0, key)) ?? 0 }
+
+/// The rhythm in a call: `scheduleInterval` and `scheduleTime`.
+priv fn Call.rhythm(c: Call, usual: str) -> Rhythm needs { std.sys.Clock } {
+    let r = Rhythm {}
+    let every = c.text("scheduleInterval")
+    if every.len() == 0 { every = usual.clone() }
+    let hour = if c.a.maybe(0, "scheduleTime.hour") is .Some(h) { h.to_i64() } else { 6 }
+    // Agents count from Sunday, which is 0. Here Monday is 1 and Sunday is 7.
+    let day = if c.a.maybe(0, "scheduleTime.weekday") is .Some(d) { if d == 0.0 { 7 } else { d.to_i64() } } else { 0 }
+    set_rhythm(mut r, every, hour, day, 0, c.now)
+    r
+}
+
+priv fn credits(usd: f64) -> str { show_num(std.f64.max((usd * 1000.0 * 10.0).ceil() / 10.0, 0.0)) }
+
+// ---------------------------------------------------------------------------------------------------------
+// Rankings
+
+priv fn Call.tracker(c: Call) -> Tracker needs { Vault } fails { NoAnswer } { tracker(c.p, c.id("trackerId")) ?? fail no("There is no rank tracker with that ID. get_rank_tracker without an ID lists them.") }
+
+pub fn tool_make_tracker(c: Call) -> str needs { Vault, std.sys.Clock } fails { NoAnswer } {
+    let site = bare_site(if c.text("domain").len() > 0 { c.text("domain") } else { c.p.site.clone() })
+    if site.len() == 0 { fail no("Give a domain, or set the one of the project first.") }
+    let t = Tracker { site, market: c.market(""), devices: if c.text("devices").len() > 0 { c.text("devices") } else { "mobile" }, depth: std.num.clamp(c.count("serpDepth", 30), 10, 100), rhythm: c.rhythm("manual") }
+    let id: Option<u64> = try make_tracker(c.p, t.clone(), c.now)
+    "Made rank tracker ${kept(id)?} for ${t.site} in ${t.market.name()} (${t.devices}, first ${t.depth}, ${t.rhythm.name()}). It has no keywords yet: add them with add_rank_tracking_keywords. Nothing was spent."
+}
+
+pub fn tool_trackers(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    if c.id("trackerId") == 0 {
+        let rows: Vec<Vec<str>> = []
+        for t in trackers(c.p) { if !t.archived {
+            let last = checks(c.p, t.id, t.devices != "desktop")
+            rows.push(["${t.id}", t.site.clone(), t.market.name(), t.devices.clone(), "${t.depth}", t.rhythm.every.clone(), if t.rhythm.next > 0 { iso_time(t.rhythm.next) } else { "none" }, "${t.words.len()}", if last.len() > 0 { iso_time(last[last.len() - 1].at) } else { "never" }])
+        } }
+        if rows.len() == 0 { return "This project has no rank trackers. create_rank_tracker makes one." }
+        return sheet("trackerId | domain | market | devices | serpDepth | schedule | nextCheckAt | keywords | lastCheckedAt", rows)
+    }
+    let t = c.tracker()?
+    let (phone, desk) = (checks(c.p, t.id, true), checks(c.p, t.id, false))
+    let words = t.words.clone()
+    words.sort_by({ a, b => if a.pinned != b.pinned { if a.pinned { .Less } else { .Greater } } else { a.w.word.cmp(b.w.word) } })
+    let (from, most) = (c.count("offset", 0), c.count("limit", 100))
+    let rows: Vec<Vec<str>> = []
+    for i in std.num.min(from, words.len())..std.num.min(from + most, words.len()) {
+        let w = words[i].clone()
+        let r: Vec<str> = ["${w.id}", w.w.word.clone(), "${w.pinned}"]
+        for side in t.phones() {
+            let all = if side { phone.clone() } else { desk.clone() }
+            r.push(place_text(all, 0, w.id))
+            r.push(place_text(all, 1, w.id))
+            r.push(url_text(all, w.id))
+        }
+        r.push(maybe_text(w.w.volume))
+        r.push(maybe_text(w.w.hard))
+        rows.push(r)
+    }
+    let last = if t.devices == "desktop" { desk } else { phone }
+    let head = "trackingKeywordId | keyword | pinned"
+    for side in t.phones() { head.push(if side { " | mobilePosition | mobilePrevious | mobileUrl" } else { " | desktopPosition | desktopPrevious | desktopUrl" }) }
+    let state = if has_job("ranks", c.p.id, t.id) { " A check is going on right now." } else { "" }
+    "Tracker ${t.id}: ${t.site} in ${t.market.name()}, ${t.devices}, first ${t.depth} results, ${t.rhythm.name()}. ${t.words.len()} keywords. lastCheckedAt: ${if last.len() > 0 { iso_time(last[last.len() - 1].at) } else { "never" }}.$state A position of none means that the site wasn't in the results that were read.${if t.why.len() > 0 { " The last check failed: ${t.why}" } else { "" }}\n\n${sheet("$head | searchVolume | keywordDifficulty", rows)}${if from + most < words.len() { "\n(${words.len() - from - most} more, use offset ${from + most})" } else { "" }}"
+}
+
+/// The place in the last check, or some checks back.
+priv fn place_text(all: Vec<Check>, back: u64, w: u64) -> str {
+    if all.len() <= back { return "not checked" }
+    let c = all[all.len() - 1 - back].clone()
+    if !c.rows.any({ r => r.w == w }) { return "not checked" }
+    let p = c.place(w)
+    if p > 0 { "$p" } else { "none" }
+}
+
+priv fn url_text(all: Vec<Check>, w: u64) -> str {
+    if all.len() == 0 { return "" }
+    for r in all[all.len() - 1].rows { if r.w == w { return r.url.clone() } }
+    ""
+}
+
+pub fn tool_history(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    let t = c.tracker()?
+    let phone = if c.text("device").len() > 0 { c.text("device") == "mobile" } else { t.devices == "mobile" }
+    let all = checks(c.p, t.id, phone)
+    if all.len() == 0 { return "There are no checks on ${if phone { "mobile" } else { "desktop" }} yet. run_rank_tracker starts one." }
+    let runs = std.num.min(std.num.clamp(c.count("runs", 12), 1, 26), all.len())
+    let one = c.id("trackingKeywordId")
+    let words = [w.clone() for w in t.words if one == 0 || w.id == one]
+    let (from, most) = (c.count("offset", 0), c.count("limit", 100))
+    let head = "keyword"
+    for i in 0..runs { head.push(" | ${iso_day(all[all.len() - 1 - i].at)}") }
+    let rows: Vec<Vec<str>> = []
+    for k in std.num.min(from, words.len())..std.num.min(from + most, words.len()) {
+        let r: Vec<str> = [words[k].w.word.clone()]
+        for i in 0..runs { r.push(place_text(all, i, words[k].id)) }
+        rows.push(r)
+    }
+    "Positions on ${if phone { "mobile" } else { "desktop" }}, the newest check first.\n${sheet(head, rows)}"
+}
+
+/// What a check costs with some more keywords. A keyword that is gone all of a sudden is asked twice.
+priv fn check_cost(t: Tracker, more: u64) -> (f64, f64) {
+    let each = search_price(t.depth, true) * t.phones().len().to_f64()
+    let n = (t.words.len() + more).to_f64()
+    (each * n, each * n * 2.0)
+}
+
+pub fn tool_rank_cost(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    let t = c.tracker()?
+    let extra = c.a.texts(0, "additionalKeywords")
+    let more = if extra.len() > 0 { extra.count({ x => !t.words.any({ w => w.w.word == plain_word(x) }) }) } else { c.count("additionalKeywordCount", 0) }
+    let (low, high) = check_cost(t, more)
+    "A check of ${t.words.len() + more} keywords costs about ${dollars(low)}, and at most ${dollars(high)} if every keyword has to be asked twice.\nestimatedCredits: ${credits(high)}\nestimatedCostUsd: ${digits(high, 4)}\nschedule: ${t.rhythm.every}, about ${dollars(a_month(low, t.rhythm.every))} a month\nPass estimatedCredits as maxCostCredits once the person agrees."
+}
+
+pub fn tool_follow(c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let t = c.tracker()?
+    let words = c.a.texts(0, "keywords")
+    if t.rhythm.every != "manual" {
+        let (low, high) = check_cost(t, words.len())
+        let most = c.count("maxEstimatedScheduledCheckCredits", 0)
+        if most == 0 || high * 1000.0 > most.to_f64() + 0.5 { fail no("This tracker checks ${t.rhythm.name().lower()}. With these keywords a check costs about ${dollars(low)}, at most ${credits(high)} credits, and about ${dollars(a_month(low, t.rhythm.every))} a month. Ask the person, and call again with maxEstimatedScheduledCheckCredits: ${credits(high)}. Nothing was added.") }
+    }
+    let n: Option<u64> = try follow(c.p, t.id, words, c.now)
+    let fresh = kept(n)?
+    let r: Result<(), NoAnswer> = try ask_tracked(c.p, t.id)
+    "Added ${count_of(fresh, "keyword", "keywords")}, and ${words.len() - std.num.min(fresh, words.len())} were there already.${if r is .Err(e) { " Their search volume isn't known: ${e.say()}" } else { "" }} No check was started: run_rank_tracker does that."
+}
+
+pub fn tool_unfollow(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    let t = c.tracker()?
+    let ids = c.a.texts(0, "keywordIds")
+    let r: Option<bool> = try change_tracker(c.p, t.id, { mut x => x.words.retain({ w => !ids.contains("${w.id}") }) })
+    let _ = kept(r)?
+    "Stopped following ${count_of(t.words.count({ w => ids.contains("${w.id}") }), "keyword", "keywords")}. Their history is kept."
+}
+
+pub fn tool_pin(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    let t = c.tracker()?
+    let ids = c.a.texts(0, "keywordIds")
+    let on = c.yes("pinned", true)
+    let r: Option<bool> = try change_tracker(c.p, t.id, { mut x => for i in 0..x.words.len() { if ids.contains("${x.words[i].id}") { x.words[i].pinned = on } } })
+    let _ = kept(r)?
+    "${if on { "Pinned" } else { "Unpinned" }} ${count_of(t.words.count({ w => ids.contains("${w.id}") }), "keyword", "keywords")}."
+}
+
+pub fn tool_run_ranks(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    let t = c.tracker()?
+    if t.words.len() == 0 { fail no("This tracker has no keywords yet.") }
+    let (_, high) = check_cost(t, 0)
+    if high * 1000.0 > c.count("maxCostCredits", 0).to_f64() + 0.5 { fail no("This check can cost ${credits(high)} credits, which is more than you allow. Ask the person, and pass maxCostCredits: ${credits(high)}.") }
+    let r: Option<bool> = try start_check(c.p, t.id)
+    if kept(r)? { "The check started. It goes through the queue of DataForSEO and takes a few minutes. get_rank_tracker shows the new positions when it is done." } else { "A check is going on already." }
+}
+
+pub fn tool_rank_schedule(c: Call) -> str needs { Vault, std.sys.Clock } fails { NoAnswer } {
+    let t = c.tracker()?
+    let r = c.rhythm("manual")
+    if r.every != "manual" && t.words.len() > 0 {
+        let (low, high) = check_cost(t, 0)
+        let most = c.count("maxEstimatedScheduledCheckCredits", 0)
+        if most == 0 || high * 1000.0 > most.to_f64() + 0.5 { fail no("A check costs about ${dollars(low)}, at most ${credits(high)} credits, and ${r.every} is about ${dollars(a_month(low, r.every))} a month. Ask the person, and call again with maxEstimatedScheduledCheckCredits: ${credits(high)}. Nothing was changed.") }
+    }
+    let done: Option<bool> = try change_tracker(c.p, t.id, { mut x => x.rhythm = r.clone() })
+    let _ = kept(done)?
+    "${r.name()}.${if r.next > 0 { " The next check is at ${iso_time(r.next)}." } else { "" }}"
+}
+
+pub fn tool_archive_tracker(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    let t = c.tracker()?
+    let done: Option<bool> = try change_tracker(c.p, t.id, { mut x => x.archived = true })
+    let _ = kept(done)?
+    "Archived. Its keywords and history are kept, and it isn't checked anymore."
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Audits
+
+priv fn Call.audit(c: Call) -> Audit needs { Vault } fails { NoAnswer } {
+    let all = audits(c.p)
+    let id = c.id("auditId")
+    if id == 0 && all.len() > 0 { return all[all.len() - 1].clone() }
+    for a in all { if a.id == id { return a.clone() } }
+    fail no(if all.len() == 0 { "This project has no audits yet. run_site_audit starts one." } else { "There is no audit with that ID. list_site_audits shows them." })
+}
+
+pub fn tool_run_audit(c: Call) -> str needs { Vault, Browser } fails { NoAnswer } {
+    let url = c.text("url")
+    let full = clean_url(if url.contains("://") { url } else { "https://$url" }, "")
+    if full.len() == 0 { fail no("That isn't the address of a website.") }
+    let path = path_of(full).split("?")[0].clone()
+    let scope = c.text("scope")
+    let folder = if (scope == "subfolder" || scope.len() == 0) && path.len() > 1 { path } else { "" }
+    let render = c.yes("renderJavaScript", false)
+    if render && !Browser.is_here() { fail no("Rendering JavaScript needs Chrome or Chromium on the computer that Blood SEO runs on, and there is none. Run the audit without renderJavaScript, or ask the person to install one.") }
+    let speed: u64 = if c.yes("runLighthouse", false) { 10 } else { 0 }
+    let price = speed.to_f64() * SPEED_PRICE
+    let id: Option<u64> = try start_audit_with(c.p, Audit { url: url.clone(), most: std.num.clamp(c.count("maxPages", 50), 1, 10_000), speed, folder: folder.clone(), skip: c.a.texts(0, "excludePaths"), render }, c.now)
+    "Audit ${kept(id)?} started${if folder.len() > 0 { ", for pages under $folder" } else { "" }}.${if speed > 0 { " Lighthouse for up to 10 pages costs up to ${dollars(price)}." } else { " Reading the pages is free." }} get_audit_status shows how far it is."
+}
+
+pub fn tool_list_audits(c: Call) -> str needs { Vault } {
+    let rows: Vec<Vec<str>> = []
+    let all = audits(c.p)
+    for i in 0..all.len() {
+        let a = all[all.len() - 1 - i].clone()
+        rows.push(["${a.id}", a.url.clone(), a.state.clone(), "${a.done}", show_num(a.health), "${a.counts[0]}", "${a.counts[1]}", "${a.counts[2]}", iso_time(a.made)])
+    }
+    if rows.len() == 0 { return "This project has no audits yet. run_site_audit starts one." }
+    sheet("auditId | url | status | pagesCrawled | health | critical | warning | info | startedAt", rows)
+}
+
+pub fn tool_delete_audit(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    if c.id("auditId") == 0 { fail no("Say which audit, with auditId.") }
+    let a = c.audit()?
+    let r: Option<()> = try drop_audit(c.p, a.id)
+    kept(r)?
+    "Deleted audit ${a.id} of ${a.url}."
+}
+
+pub fn tool_audit_status(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    let a = c.audit()?
+    let state = match a.state { "waiting" | "running" | "stopping" => "running", "done" => "completed", "stopped" => "stopped", _ => "failed" }
+    "auditId: ${a.id}\nurl: ${a.url}\nstatus: $state\npagesCrawled: ${a.done} of ${std.num.max(a.known, a.done)} known, at most ${a.most}${if a.state == "done" { "\nhealth: ${show_num(a.health)} of 100\nissues: ${a.counts[0]} critical, ${a.counts[1]} warning, ${a.counts[2]} info\nlink: ${c.home}/${c.p.id}/audit?id=${a.id}" } else { "" }}${if a.why.len() > 0 { "\nnote: ${if a.why.starts_with("crawl-") { rule_of(a.why).name } else { a.why }}" } else { "" }}"
+}
+
+priv fn weight_word(w: u64) -> str { match w { 0 => "critical", 1 => "warning", _ => "info" } }
+
+pub fn tool_audit_issues(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    let a = c.audit()?
+    if a.state != "done" && a.state != "stopped" { return "The audit isn't finished: ${a.state}." }
+    let f = findings(c.p, a.id)
+    let (want, kind) = (c.text("severity"), c.text("issueType"))
+    let size = std.num.clamp(c.count("limit", 100), 1, 1000)
+    let from = (std.num.max(c.count("page", 1), 1) - 1) * size
+    let hits = [i.clone() for i in f.issues if (want.len() == 0 || weight_word(rule_of(i.kind).weight) == want) && (kind.len() == 0 || i.kind == kind)]
+    hits.sort_by({ x, y => rule_of(x.kind).weight.cmp(rule_of(y.kind).weight).then(x.kind.cmp(y.kind)) })
+    let out = "Audit ${a.id} of ${a.url}: ${count_of(hits.len(), "issue", "issues")}${if want.len() > 0 { " of severity $want" } else { "" }}. link: ${c.home}/${c.p.id}/audit?id=${a.id}"
+    let last = ""
+    for i in std.num.min(from, hits.len())..std.num.min(from + size, hits.len()) {
+        let x = hits[i].clone()
+        if x.kind != last {
+            let r = rule_of(x.kind)
+            out.push("\n\n## ${r.name} (${x.kind}, ${weight_word(r.weight)}, ${count_of(hits.count({ y => y.kind == x.kind }), "time", "times")})\nwhy: ${r.why}\nhow_to_fix: ${r.fix}")
+            last = x.kind.clone()
+        }
+        out.push("\n- ${x.url}${if x.what.len() > 0 { ": ${x.what}" } else { "" }}${if x.others.len() > 0 { " → ${std.text.join(x.others, ", ")}" } else { "" }}")
+    }
+    if from + size < hits.len() { out.push("\n\n(${hits.len() - from - size} more, use page ${from / size + 2})") }
+    out
+}
+
+pub fn tool_audit_pages(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    let a = c.audit()?
+    let f = findings(c.p, a.id)
+    let class = match c.text("fetchClass") { "rate_limited" => "busy", "error" => "failed", x => x.clone() }
+    let has = c.text("urlContains").lower()
+    let alt = c.yes("missingAlt", false)
+    let rows = [p.clone() for p in f.pages if (class.len() == 0 || p.how == class) && (c.count("statusCode", 0) == 0 || p.status == c.count("statusCode", 0)) && (has.len() == 0 || p.url.lower().contains(has)) && p.words >= c.count("minWords", 0) && p.words <= c.count("maxWords", 1_000_000_000) && p.ms >= c.count("minResponseMs", 0) && p.ms <= c.count("maxResponseMs", 1_000_000_000) && (!alt || p.blind > 0)]
+    let by = c.text("sort")
+    let down = c.text("order") == "desc"
+    if by.len() > 0 {
+        rows.sort_by({ x, y =>
+            let o = match by { "statusCode" => x.status.cmp(y.status), "title" => (x.title.clone() ?? "").cmp(y.title.clone() ?? ""), "h1Count" => x.h1.len().cmp(y.h1.len()), "wordCount" => x.words.cmp(y.words), "images" => x.images.cmp(y.images), "responseTimeMs" => x.ms.cmp(y.ms), _ => x.url.cmp(y.url) }
+            if down { o.reverse() } else { o }
+        })
+    }
+    let size = std.num.clamp(c.count("limit", 100), 1, 1000)
+    let from = (std.num.max(c.count("page", 1), 1) - 1) * size
+    let list: Vec<Vec<str>> = []
+    for i in std.num.min(from, rows.len())..std.num.min(from + size, rows.len()) {
+        let p = rows[i].clone()
+        list.push([p.url.clone(), if p.how == "ok" { "${p.status}" } else { "${p.how} ${p.status}" }, clip(p.title.clone() ?? "", 90), clip(p.about.clone() ?? "", 120), "${p.words}", "${p.h1.len()}", "${p.is_open()}", if p.depth is .Some(d) { "$d" } else { "none" }, "${p.links.count({ l => l.inside })}", "${p.links.count({ l => !l.inside })}", "${p.blind}/${p.images}", "${p.ms}"])
+    }
+    "${count_of(rows.len(), "page", "pages")}\n${sheet("url | statusCode | title | metaDescription | wordCount | h1Count | indexable | crawlDepth | internalLinks | externalLinks | imagesMissingAlt | responseTimeMs", list)}${if from + size < rows.len() { "\n(${rows.len() - from - size} more, use page ${from / size + 2})" } else { "" }}"
+}
+
+pub fn tool_audit_speed(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    let a = c.audit()?
+    let f = findings(c.p, a.id)
+    if f.speeds.len() == 0 { return "This audit has no Lighthouse results. Run one with runLighthouse: true." }
+    let (url, device) = (c.text("url"), c.text("device"))
+    let rows: Vec<Vec<str>> = []
+    let help = ""
+    for s in f.speeds {
+        if (url.len() > 0 && s.url != url) || (device.len() > 0 && (device == "mobile") != s.phone) { continue }
+        if s.why.len() > 0 { rows.push([s.url.clone(), if s.phone { "mobile" } else { "desktop" }, "failed: ${s.why}"]) } else { rows.push([s.url.clone(), if s.phone { "mobile" } else { "desktop" }, show_num(s.speed.round()), show_num(s.access.round()), show_num(s.habits.round()), show_num(s.search.round()), show_num(s.lcp.round()), digits(s.cls, 3), show_num(s.tbt.round()), show_num(s.ttfb.round())]) }
+        for x in s.savings { help.push("\n- ${s.url} (${if s.phone { "mobile" } else { "desktop" }}): ${x.what}, saves about ${show_num(x.ms.round())} ms") }
+    }
+    "${sheet("url | device | performance | accessibility | bestPractices | seo | lcpMs | cls | tbtMs | ttfbMs", rows)}${if help.len() > 0 { "\n\nWhat would help most:$help" } else { "" }}"
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// AI answers
+
+pub fn tool_explore(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
+    let text = clip(tidy(c.text("prompt")), 500)
+    if text.len() == 0 { fail no("Give a prompt.") }
+    let want = c.a.texts(0, "models")
+    if want.len() == 0 { want = ["chatgpt"] }
+    let picks = [m.clone() for m in minds() if want.any({ w => w.replace("_", "") == m.id.replace("_", "") })]
+    if picks.len() == 0 { fail no("Choose from chat_gpt, claude, gemini and perplexity.") }
+    let p = c.p.clone()
+    if c.text("highlightBrand").len() > 0 { p.brand = c.text("highlightBrand") }
+    c.paid = true
+    let land = c.text("webSearchCountryCode")
+    let blind = !c.yes("webSearch", true)
+    let all = std.tasks.run_workers(picks.len(), { i => ask_mind_so(picks[i], text, p.market, p, false, land, blind) })
+    let out = ""
+    for s in all {
+        c.cost += s.cost
+        let named = [t.site.clone() for t in s.them if t.named]
+        out.push("${if out.len() > 0 { "\n\n" } else { "" }}## ${mind_name(s.mind)}${if s.model.len() > 0 { " (${s.model})" } else { "" }}\n")
+        if s.text.len() == 0 {
+            out.push(s.why)
+            continue
+        }
+        out.push("brandMentioned: ${s.named}, domainCited: ${s.cited}${if named.len() > 0 { ", competitors mentioned: ${std.text.join(named, ", ")}" } else { "" }}\n\n${clip(s.text, 6000)}\n\ncitations:${std.text.join(["\n- ${x.url}${if x.title.len() > 0 { " (${clip(x.title, 100)})" } else { "" }}" for x in s.cites], "")}${if s.searched.len() > 0 { "\nsearches: ${std.text.join(s.searched, " / ")}" } else { "" }}")
+    }
+    out
+}
+
+/// Whether a question names the brand itself.
+priv fn is_branded(text: str, p: Project) -> bool { name_places(text, names_of(p.called(), p.site)).len() > 0 }
+
+pub fn tool_ai_plan(c: Call) -> str needs { Vault } {
+    let a = ai_plan(c.p)
+    if a.prompts.len() == 0 { return "configured: false. There are no prompts yet. save_ai_visibility_tracker adds them." }
+    let runs = ai_runs(c.p)
+    let list: Vec<Vec<str>> = []
+    for i in 0..std.num.min(runs.len(), 5) {
+        let r = runs[runs.len() - 1 - i].clone()
+        list.push(["${r.id}", r.state.clone(), iso_time(r.at), "${r.done}/${r.all}", dollars(r.cost)])
+    }
+    "configured: true. Brand: ${c.p.called()} (${c.p.site}). Competitors: ${if c.p.rivals.len() > 0 { std.text.join([r.site.clone() for r in c.p.rivals], ", ") } else { "none" }}. Engines: ${std.text.join(a.minds, ", ")}. Market: ${a.market.name()}. Schedule: ${a.rhythm.name()}${if a.rhythm.next > 0 { ", next at ${iso_time(a.rhythm.next)}" } else { "" }}.\n\n${sheet("promptId | text | topic | paused | excludeFromMetrics | branded", [["${x.id}", x.text.clone(), x.topic.clone(), "${x.paused}", "${x.quiet}", "${is_branded(x.text, c.p)}"] for x in a.prompts])}\n\nRecent runs:\n${sheet("runId | status | startedAt | answers | cost", list)}"
+}
+
+pub fn tool_save_ai(c: Call) -> str needs { Vault, std.sys.Clock } fails { NoAnswer } {
+    let a = c.a.clone()
+    let first: Option<u64> = try next_id()
+    let base = kept(first)? * 1000
+    let gone = a.texts(0, "archivePromptIds")
+    let now = c.now
+    let m = c.market("")
+    let r = Rhythm {}
+    set_rhythm(mut r, "weekly", 6, 0, 0, now)
+    let done: Option<()> = try change_plan(c.p, { mut x =>
+        // A new tracker checks every week, and not at once.
+        if x.made == 0 {
+            x.made = now
+            x.rhythm = r.clone()
+        }
+        let engines = a.texts(0, "engines")
+        if engines.len() > 0 { x.minds = [e.clone() for e in engines if mind(e) is .Some(_)] }
+        if a.count(0, "locationCode") > 0 || a.text(0, "languageCode").len() > 0 { x.market = m.clone() }
+        x.prompts.retain({ y => !gone.contains("${y.id}") })
+        let n: u64 = 0
+        for i in a.items(0, "prompts") {
+            let text = clip(tidy(a.text(i, "text")), 500)
+            let id: u64 = std.num.parse_u64(a.text(i, "id")) ?? 0
+            let at: Option<u64> = .None
+            for k in 0..x.prompts.len() { if (id > 0 && x.prompts[k].id == id) || x.prompts[k].text.lower() == text.lower() { at = .Some(k) } }
+            if at is .Some(k) {
+                if text.len() > 0 && x.prompts[k].text != text {
+                    // Old answers belong to the old words, so other words are another question.
+                    x.prompts[k].id = base + n
+                    x.prompts[k].text = text
+                    n += 1
+                }
+                if a.kind(i, "topic") != .Nothing { x.prompts[k].topic = clip(tidy(a.text(i, "topic")), 60) }
+                if a.kind(i, "paused") != .Nothing { x.prompts[k].paused = a.yes(i, "paused") }
+                if a.kind(i, "excludeFromMetrics") != .Nothing { x.prompts[k].quiet = a.yes(i, "excludeFromMetrics") }
+            } else if text.len() > 2 && x.prompts.len() < 1000 {
+                x.prompts.push(Prompt { id: base + n, text, topic: clip(tidy(a.text(i, "topic")), 60), paused: a.yes(i, "paused"), quiet: a.yes(i, "excludeFromMetrics"), at: now })
+                n += 1
+            }
+        }
+    })
+    kept(done)?
+    "Saved. Nothing was spent.\n\n${tool_ai_plan(c)}"
+}
+
+pub fn tool_ai_cost(c: Call) -> str needs { Vault } {
+    let a = ai_plan(c.p)
+    if c.a.items(0, "patch.engines").len() > 0 { a.minds = c.a.texts(0, "patch.engines") }
+    for i in c.a.items(0, "patch.prompts") { if c.a.text(i, "id").len() == 0 { a.prompts.push(Prompt { text: c.a.text(i, "text") }) } }
+    let gone = c.a.texts(0, "patch.archivePromptIds")
+    a.prompts.retain({ x => !gone.contains("${x.id}") })
+    let ids = c.a.texts(0, "promptIds")
+    if ids.len() > 0 { a.prompts.retain({ x => ids.contains("${x.id}") }) }
+    let every = if c.text("scheduleInterval").len() > 0 { c.text("scheduleInterval") } else if a.rhythm.every != "manual" { a.rhythm.every.clone() } else { "weekly" }
+    let n = a.prompts.count({ x => !x.paused }) * a.minds.len()
+    let (slow, fast) = (a.price(true), a.price(n > 100))
+    "answers: $n\ncostUsd: ${digits(slow, 4)} for a scheduled check\nmonthlyCostUsd: ${digits(a_month(slow, every), 4)} for $every checks\nrunNowCostUsd: ${digits(fast, 4)}\nNothing was spent."
+}
+
+pub fn tool_ai_schedule(c: Call) -> str needs { Vault, std.sys.Clock } fails { NoAnswer } {
+    let on = c.yes("enabled", true)
+    let a = ai_plan(c.p)
+    let r = if on { c.rhythm(if a.rhythm.every != "manual" { a.rhythm.every.clone() } else { "weekly" }) } else { Rhythm {} }
+    let done: Option<()> = try change_plan(c.p, { mut x => x.rhythm = r.clone() })
+    kept(done)?
+    if on { "${r.name()}, for about ${dollars(a.price(true))} each time. The next check is at ${iso_time(r.next)}. No check was started now." } else { "Paused. No more checks start by themselves." }
+}
+
+pub fn tool_run_ai(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    let a = ai_plan(c.p)
+    let ids = c.a.texts(0, "promptIds")
+    if ids.len() > 0 { a.prompts.retain({ x => ids.contains("${x.id}") }) }
+    let n = a.prompts.count({ x => !x.paused }) * a.minds.len()
+    if n == 0 { fail no("There is nothing to ask. Add prompts with save_ai_visibility_tracker.") }
+    let slow = n > 100
+    let price = a.price(slow)
+    let most = c.a.num(0, "maxCostUsd")
+    if price > most + 0.0001 { fail no("This check costs about ${digits(price, 4)} dollars, which is more than maxCostUsd. Ask the person, and call again with maxCostUsd: ${digits(price, 4)}.") }
+    let r: Option<Option<u64>> = try start_some(c.p, slow, ids, c.now)
+    let id = kept(r)? ?? fail no("A check is going on already. get_ai_visibility_tracker shows it.")
+    "Run $id started: $n answers for about ${dollars(price)}.${if slow { " It goes through the queue, and takes a while." } else { "" }} get_ai_visibility_run shows how far it is."
+}
+
+priv fn Call.run(c: Call) -> AiRun needs { Vault } fails { NoAnswer } {
+    let all = ai_runs(c.p)
+    let id = c.id("runId")
+    if id > 0 { for r in all { if r.id == id { return r.clone() } } }
+    if id == 0 { for i in 0..all.len() { if all[all.len() - 1 - i].state == "done" { return all[all.len() - 1 - i].clone() } } }
+    fail no("There is no such run. get_ai_visibility_tracker lists the runs, and run_ai_visibility_check starts one.")
+}
+
+pub fn tool_ai_run(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    let r = c.run()?
+    "runId: ${r.id}\nstatus: ${match r.state { "running" => "running", "done" => "completed", _ => "failed" }}\nanswers: ${r.done} of ${r.all}, of which ${r.failed} failed\ncost: ${dollars(r.cost)}${if r.why.len() > 0 { "\nnote: ${r.why}" } else { "" }}${if r.state == "running" { "\nLook again in ${if r.slow { "60" } else { "10" }} seconds." } else { "" }}"
+}
+
+/// The answers of a run that a call asks for.
+priv fn Call.said(c: Call, r: AiRun) -> Vec<Said> needs { Vault } {
+    let plan = ai_plan(c.p)
+    let engines = c.a.texts(0, "engines")
+    let topic = c.text("topic")
+    let prompt = c.id("promptId")
+    let kind = if c.text("branded").len() > 0 { c.text("branded") } else { "neutral" }
+    let gap = c.yes("competitorGap", false)
+    let out: Vec<Said> = []
+    for s in answers_of(c.p, r.id) {
+        if engines.len() > 0 && !engines.contains(s.mind) { continue }
+        if prompt > 0 && s.prompt != prompt { continue }
+        let mine = Prompt {}
+        for x in plan.prompts { if x.id == s.prompt { mine = x.clone() } }
+        if topic.len() > 0 && mine.topic != topic { continue }
+        if prompt == 0 && mine.quiet { continue }
+        let branded = is_branded(s.ask, c.p)
+        if (kind == "neutral" && branded) || (kind == "branded" && !branded) { continue }
+        if gap && (s.named || !s.them.any({ t => t.named })) { continue }
+        out.push(s.clone())
+    }
+    out
+}
+
+/// The number of an answer for agents: the run and its place in it.
+priv fn said_id(r: AiRun, s: Said) -> str { "${r.id}-${s.id}" }
+
+pub fn tool_ai_results(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    let r = c.run()?
+    let said = c.said(r)
+    let from: u64 = std.num.parse_u64(c.text("cursor")) ?? 0
+    let most = std.num.clamp(c.count("limit", 25), 1, 50)
+    let good = said.count({ s => s.text.len() > 0 })
+    let brands: Vec<Vec<str>> = [[c.p.called(), c.p.site.clone(), "${said.count({ s => s.named })}", "${show_num(named_share(said, "").round())}%", "${said.count({ s => s.cited })}"]]
+    for x in c.p.rivals { brands.push([if x.name.len() > 0 { x.name.clone() } else { x.site.clone() }, x.site.clone(), "${said.count({ s => s.them.any({ t => t.site == x.site && t.named }) })}", "${show_num(named_share(said, x.site).round())}%", "${said.count({ s => s.them.any({ t => t.site == x.site && t.cited }) })}"]) }
+    let engines: Vec<Vec<str>> = []
+    for m in minds() {
+        let some = [s.clone() for s in said if s.mind == m.id]
+        if some.len() > 0 { engines.push([m.id.clone(), "${some.count({ s => s.text.len() > 0 })}", "${some.count({ s => s.named })}", "${some.count({ s => s.cited })}"]) }
+    }
+    let rows: Vec<Vec<str>> = []
+    for i in std.num.min(from, said.len())..std.num.min(from + most, said.len()) {
+        let s = said[i].clone()
+        rows.push([said_id(r, s), "${s.prompt}", s.ask.clone(), s.mind.clone(), if s.text.len() == 0 { "no answer" } else { "${s.named}" }, "${s.cited}", std.text.join([t.site.clone() for t in s.them if t.named], ", ")])
+    }
+    let history = ""
+    if c.yes("includeHistory", false) { for x in ai_runs(c.p) { if x.state == "done" {
+        let some = c.said(x)
+        history.push("\n${x.id} | ${iso_day(x.at)} | ${some.len()} | ${show_num(named_share(some, "").round())}%")
+    } } }
+    "runId: ${r.id}, from ${iso_time(r.at)}. $good answers.\n\nBrands:\n${sheet("brand | domain | answersMentioning | mentionRate | answersCiting", brands)}\n\nEngines:\n${sheet("engine | answers | mentionsYou | citesYou", engines)}\n\nAnswers:\n${sheet("observationId | promptId | prompt | engine | mentioned | cited | competitorsMentioned", rows)}${if from + most < said.len() { "\nnextCursor: ${from + most}" } else { "" }}${if history.len() > 0 { "\n\nEarlier runs:\nrunId | date | answers | mentionRate$history" } else { "" }}"
+}
+
+pub fn tool_ai_answer(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    let parts = c.text("observationId").split("-")
+    if parts.len() == 2 {
+        for s in answers_of(c.p, std.num.parse_u64(parts[0]) ?? 0) {
+            if "${s.id}" != parts[1] { continue }
+            return "prompt: ${s.ask}\nengine: ${s.mind}${if s.model.len() > 0 { " (${s.model})" } else { "" }}\naskedAt: ${iso_time(s.at)}\nmentioned: ${s.named}, cited: ${s.cited}\ncompetitors: ${std.text.join(["${t.site} (${if t.named { "mentioned" } else { "not mentioned" }}${if t.cited { ", cited" } else { "" }})" for t in s.them], ", ")}\n\n${if s.text.len() > 0 { s.text.clone() } else { s.why.clone() }}\n\ncitations:${std.text.join(["\n- ${x.url}${if x.title.len() > 0 { " (${x.title})" } else { "" }}" for x in s.cites], "")}${if s.searched.len() > 0 { "\nsearches: ${std.text.join(s.searched, " / ")}" } else { "" }}"
+        }
+    }
+    fail no("There is no answer with that ID. get_ai_visibility_results shows them.")
+}
+
+pub fn tool_ai_sources(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    let r = c.run()?
+    let said = c.said(r)
+    let by_site = c.text("groupBy") == "domain"
+    let want = c.text("ownership")
+    let from: u64 = std.num.parse_u64(c.text("cursor")) ?? 0
+    let most = std.num.clamp(c.count("limit", 25), 1, 50)
+    let rows: Vec<(u64, Vec<str>)> = []
+    let all: std.OrderedMap<str, (Vec<str>, Vec<str>, Vec<str>)> = std.OrderedMap.new()
+    for s in said { for x in s.cites {
+        let key = if by_site { bare_site(x.url) } else { x.url.clone() }
+        let (ids, prompts, engines) = all.get_cloned(key) ?? ([], [], [])
+        if !ids.contains(said_id(r, s)) { ids.push(said_id(r, s)) }
+        if !prompts.contains("${s.prompt}") { prompts.push("${s.prompt}") }
+        if !engines.contains(s.mind) { engines.push(s.mind.clone()) }
+        all.insert(key, (ids, prompts, engines))
+    } }
+    for (key, x) in all.entries() {
+        let site = bare_site(key)
+        let owner = if is_on(site, c.p.site) { "own" } else if c.p.rivals.any({ v => is_on(site, v.site) }) { "competitor" } else { "other" }
+        if want.len() > 0 && want != "all" && want != owner { continue }
+        let ids = x.0.clone()
+        if ids.len() > 5 { ids.truncate(5) }
+        rows.push((x.0.len(), [key.clone(), owner, "${x.0.len()}", "${x.1.len()}", std.text.join(x.2, ", "), std.text.join(ids, ", ")]))
+    }
+    rows.sort_by({ a, b => b.0.cmp(a.0) })
+    let list: Vec<Vec<str>> = [rows[i].1.clone() for i in std.num.min(from, rows.len())..std.num.min(from + most, rows.len())]
+    "runId: ${r.id}. ${rows.len()} ${if by_site { "domains" } else { "pages" }} are cited in ${said.len()} answers.\n${sheet("${if by_site { "domain" } else { "url" }} | ownership | answers | prompts | engines | observationIds", list)}${if from + most < rows.len() { "\nnextCursor: ${from + most}" } else { "" }}"
+}
+
+pub fn tool_ai_trend(c: Call) -> str needs { Vault } {
+    let days = c.count("days", 28).to_i64()
+    let (now_n, was_n) = (c.now - days * DAY_MS, c.now - 2 * days * DAY_MS)
+    let fresh: Vec<Said> = []
+    let old: Vec<Said> = []
+    for r in ai_runs(c.p) { if r.state == "done" {
+        if r.at >= now_n { for s in c.said(r) { fresh.push(s.clone()) } } else if r.at >= was_n { for s in c.said(r) { old.push(s.clone()) } }
+    } }
+    "The last $days days next to the $days days before, for questions that don't name you:\n${sheet("period | answers | mentionRate | citationRate", [["now", "${fresh.len()}", "${show_num(named_share(fresh, "").round())}%", "${show_num(cited_share(fresh).round())}%"], ["before", "${old.len()}", "${show_num(named_share(old, "").round())}%", "${show_num(cited_share(old).round())}%"]])}${if old.len() == 0 { "\nThere is nothing to compare with yet." } else { "" }}"
+}
+
+priv fn cited_share(l: Vec<Said>) -> f64 {
+    let n = l.count({ s => s.text.len() > 0 })
+    if n == 0 { 0.0 } else { l.count({ s => s.cited }).to_f64() / n.to_f64() * 100.0 }
+}
+
+pub fn tool_ai_export(c: Call) -> str needs { Vault, std.sys.Random } fails { NoAnswer } {
+    let r = c.run()?
+    let said = c.said(r)
+    let csv = c.text("format") == "csv"
+    let text = if csv {
+        let out = "observationId,prompt,engine,askedAt,mentioned,cited,competitors,answer,citations"
+        for s in said { out.push("\n${std.text.join([csv_cell(x) for x in [said_id(r, s), s.ask.clone(), s.mind.clone(), iso_time(s.at), "${s.named}", "${s.cited}", std.text.join([t.site.clone() for t in s.them if t.named], " "), s.text.clone(), std.text.join([x.url.clone() for x in s.cites], " ")]], ",")}") }
+        out
+    } else { std.json.format_pretty(std.json.encode(said)) ?? "" }
+    let name = "answers-${r.id}-${random_name(16)}.${if csv { "csv" } else { "json" }}"
+    let done: Option<()> = try Vault.write("downloads/$name", text)
+    kept(done)?
+    "${count_of(said.len(), "answer", "answers")}, ready for a day: ${c.home}/download/$name\nThe person has to be signed in to open it."
+}
+
+/// A value in a file for a spreadsheet. One that starts with a sign for a formula gets a quote, so that it stays text.
+pub fn csv_cell(s: str) -> str {
+    let t = if s.starts_with("=") || s.starts_with("+") || s.starts_with("-") || s.starts_with("@") { "'$s" } else { s.clone() }
+    "\"${t.replace("\"", "\"\"")}\""
+}
+
+pub fn tool_ai_ideas(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let topic = c.text("topic")
+    let p = c.p.clone()
+    p.market = c.market("")
+    let ask_for = suggest_prompt(p)
+    if topic.len() > 0 { ask_for = "$ask_for All of them are about: $topic." }
+    let not = c.a.texts(0, "excludePrompts")
+    if not.len() > 0 { ask_for = "$ask_for Leave these out: ${clip(std.text.join(not, " / "), 600)}" }
+    c.paid = true
+    let s = ask_mind(minds()[0], clip(ask_for, 1900), p.market, p, false)
+    c.cost += s.cost
+    if s.text.len() == 0 { fail NoAnswer.Down { why: s.why } }
+    let have: Vec<str> = [x.text.lower() for x in ai_plan(c.p).prompts]
+    let list = [q.clone() for q in questions_in(s.text) if !have.contains(q.lower())]
+    if list.len() == 0 { fail NoAnswer.Down { why: "ChatGPT didn't come up with questions this time. Try again, or write them yourself." } }
+    "topic: ${if topic.len() > 0 { topic } else { "what customers ask" }}\n${std.text.join(["- $q" for q in list], "\n")}\n\nNothing is saved. Show them to the person, and save the ones they pick with save_ai_visibility_tracker."
+}
+
+pub fn tool_ai_research(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
+    let topic = clip(tidy(c.text("keyword")), 100)
+    if topic.len() == 0 { fail no("Give a topic.") }
+    let p = c.p.clone()
+    p.market = Market {}
+    let first = "Write 10 questions in English that people in the United States ask an AI assistant about: $topic. ${if p.note("business_overview").len() > 0 { "They matter to this business: ${clip(p.note("business_overview"), 700)}" } else { "" }} Each on a line of its own, without numbers, headings or anything else. Never name a business."
+    c.paid = true
+    let s = ask_mind(minds()[0], first, p.market, p, false)
+    c.cost += s.cost
+    let list = questions_in(s.text)
+    if list.len() == 0 { fail NoAnswer.Down { why: "ChatGPT didn't come up with questions this time. Try again in a while." } }
+    let all = std.tasks.run_workers(list.len(), { i => ask_mind(minds()[0], list[i], p.market, p, false) })
+    let have: Vec<str> = [x.text.lower() for x in ai_plan(c.p).prompts]
+    let rows: Vec<Vec<str>> = []
+    for x in all {
+        c.cost += x.cost
+        rows.push([x.ask.clone(), "${x.named}", "${x.cited}", std.text.join([t.site.clone() for t in x.them if t.named], ", "), std.text.join([bare_site(y.url) for y in x.cites], ", "), "${have.contains(x.ask.lower())}"])
+    }
+    "running: false. These questions are made up, and nobody measured how often they are asked.\n${sheet("prompt | brandMentioned | domainCited | competitorsMentioned | sources | tracked", rows)}"
+}
+
+pub fn tool_ai_topics(c: Call) -> str needs { Vault } {
+    let words: Vec<str> = c.p.topics.clone()
+    for s in saved_words(c.p) { if words.len() < 12 && !words.contains(s.w.word) { words.push(s.w.word.clone()) } }
+    "status: ${if words.len() > 0 { "ready" } else { "empty" }}\nkeywords: ${if words.len() > 0 { std.text.join(words, ", ") } else { "none" }}\n${if words.len() > 0 { "Pass one of them to research_ai_visibility_prompts." } else { "Think of three to ten subjects that customers of ${c.p.called()} ask about, show them to the person, and save them with update_ai_research_keywords." }}"
+}
+
+pub fn tool_ai_edit_topics(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    let off: Vec<str> = [plain_word(x) for x in c.a.texts(0, "remove")]
+    let on: Vec<str> = [plain_word(x) for x in c.a.texts(0, "add")]
+    let r: Option<bool> = try change_project(c.p.id, { mut p =>
+        p.topics.retain({ t => !off.contains(t) })
+        for t in on { if t.len() > 0 && !p.topics.contains(t) && p.topics.len() < 100 { p.topics.push(t.clone()) } }
+    })
+    let _ = kept(r)?
+    "keywords: ${std.text.join((project(c.p.id) ?? Project {}).topics, ", ")}"
+}

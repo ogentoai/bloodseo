@@ -1,0 +1,57 @@
+/// Some pages are empty until a script has filled them. If Chrome is on this computer, it can open them without a window,
+/// and say what is on them then.
+namespace bloodseo
+
+pub shareable service Browser {
+    fn is_here() -> bool
+    /// The page after its scripts have run, or nothing if it didn't open.
+    fn render(url: str) -> Option<str>
+    /// A picture of a page as PNG in base64.
+    fn picture(url: str, wide: u64, high: u64) -> Option<str>
+}
+
+const CHROMES: [str; 9] = [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/opt/google/chrome/chrome", "/usr/local/bin/chromium",
+]
+
+pub fn find_chrome() -> str needs { std.sys.Fs } {
+    for c in CHROMES { if std.sys.Fs.exists(c) ?? false { return c.clone() } }
+    ""
+}
+
+/// `room` is a folder in which every Chrome gets one of its own, so that they don't touch yours.
+pub layer Browser.Chrome(move path: str, move room: str): Browser needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    fn is_here() -> bool { path.len() > 0 }
+    fn render(url: str) -> Option<str> {
+        if path.len() == 0 || !(url.starts_with("http://") || url.starts_with("https://")) { return .None }
+        let own = "$room/${random_name(10)}"
+        std.sys.Fs.make_dir_all(own) ?? ()
+        let cmd = std.sys.command(path)
+        cmd.args = ["--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--mute-audio", "--window-size=1366,900", "--user-data-dir=$own", "--user-agent=Mozilla/5.0 (compatible; $BOT/$VERSION; +https://github.com/ogentoai/bloodseo)", "--virtual-time-budget=8000", "--timeout=20000", "--dump-dom", url.clone()]
+        cmd.timeout_ns = 45_000_000_000
+        let r: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
+        std.sys.Fs.remove_tree(own) ?? ()
+        let .Some(o) = r else { return .None }
+        if o.stdout.trim().len() < 20 { .None } else { .Some(o.stdout.clone()) }
+    }
+    fn picture(url: str, wide: u64, high: u64) -> Option<str> {
+        if path.len() == 0 || !(url.starts_with("http://") || url.starts_with("https://")) { return .None }
+        let own = "$room/${random_name(10)}"
+        std.sys.Fs.make_dir_all(own) ?? ()
+        let cmd = std.sys.command(path)
+        cmd.args = ["--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--mute-audio", "--hide-scrollbars", "--window-size=$wide,$high", "--user-data-dir=$own", "--virtual-time-budget=8000", "--timeout=20000", "--screenshot=$own/page.png", url.clone()]
+        cmd.timeout_ns = 45_000_000_000
+        let _: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
+        let png: Option<Vec<u8>> = try std.sys.Fs.read("$own/page.png")
+        std.sys.Fs.remove_tree(own) ?? ()
+        if png is .Some(b) { if b.len() > 100 { .Some(std.enc.base64_str(b, .Standard)) } else { .None } } else { .None }
+    }
+}
+
+/// For tests, and for a computer without Chrome.
+pub layer Browser.None: Browser {
+    fn is_here() -> bool { false }
+    fn render(_url: str) -> Option<str> { .None }
+    fn picture(_url: str, _wide: u64, _high: u64) -> Option<str> { .None }
+}

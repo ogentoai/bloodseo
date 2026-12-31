@@ -22,6 +22,12 @@ pub struct Audit {
     pub counts: Vec<u64> = [0, 0, 0]
     /// How many pages to test for speed with Lighthouse, each on a phone and on a computer.
     pub speed: u64 = 0
+    /// Only pages under this, such as `/blog`.
+    pub folder: str = ""
+    /// Pages to leave alone, written as in robots.txt.
+    pub skip: Vec<str> = []
+    /// Chrome opens every page first, so that its scripts can fill it.
+    pub render: bool = false
 }
 
 /// Everything that an audit found. This is in a file of its own.
@@ -59,9 +65,12 @@ pub fn audits(p: Project) -> Vec<Audit> needs { Vault } { load<Vec<Audit>>(p.fil
 
 pub fn findings(p: Project, id: u64) -> Findings needs { Vault } { read_json<Findings>(Vault.read_packed(p.file("audits/$id.gz"))) ?? Findings {} }
 
-pub fn start_audit(p: Project, url: str, most: u64, speed: u64, now: i64) -> u64 needs { Vault } fails { std.sys.IoError } {
+pub fn start_audit(p: Project, url: str, most: u64, speed: u64, now: i64) -> u64 needs { Vault } fails { std.sys.IoError } { start_audit_with(p, Audit { url: url.clone(), most: std.num.clamp(most, 1, 10_000), speed: std.num.min(speed, 10) }, now)? }
+
+pub fn start_audit_with(p: Project, move a: Audit, now: i64) -> u64 needs { Vault } fails { std.sys.IoError } {
     let id = next_id()?
-    let a = Audit { id, url: url.clone(), most: std.num.clamp(most, 1, 5000), speed: std.num.min(speed, 10), made: now }
+    a.id = id
+    a.made = now
     change<Vec<Audit>, ()>(p.file("audits.json"), [], { mut all => all.push(a.clone()) })?
     add_job("audit", p.id, id, 0)?
     id
@@ -176,7 +185,7 @@ const AT_ONCE: u64 = 6
 priv struct Trip { url: str, depth: Option<u64>, listed: bool }
 
 /// Does an audit from the start to the end.
-pub fn run_audit(project_id: u64, id: u64) needs { Vault, Source, http.Client, Web, std.sys.Clock, std.tasks.Tasks } {
+pub fn run_audit(project_id: u64, id: u64) needs { Vault, Source, http.Client, Web, Browser, std.sys.Clock, std.tasks.Tasks } {
     let .Some(p) = project(project_id) else { return }
     let mine = [a.clone() for a in audits(p) if a.id == id]
     if mine.len() == 0 { return }
@@ -209,6 +218,7 @@ pub fn run_audit(project_id: u64, id: u64) needs { Vault, Source, http.Client, W
     let home = origin_of(start)
     let asked = get("$home/robots.txt", 15)
     let robots = if asked.status == 200 && !asked.body.trim_start().starts_with("<") { read_robots(asked.body) } else { Robots {} }
+    for s in a.skip { robots.rules.push(RobotRule { allow: false, path: s.clone() }) }
 
     let queue: Vec<Trip> = [Trip { url: start.clone(), depth: .Some(0), listed: false }]
     let known: Map<str, u64> = Map.new()
@@ -255,12 +265,13 @@ pub fn run_audit(project_id: u64, id: u64) needs { Vault, Source, http.Client, W
         let batch: Vec<Trip> = []
         while batch.len() < AT_ONCE && at < queue.len() && done.len() + batch.len() < a.most {
             let t = queue[at].url.clone()
-            if robots.allows(t) { batch.push(Trip { url: t, depth: queue[at].depth, listed: queue[at].listed }) }
+            if robots.allows(t) && (a.folder.len() == 0 || t == start || path_of(t).starts_with(a.folder)) { batch.push(Trip { url: t, depth: queue[at].depth, listed: queue[at].listed }) }
             at += 1
         }
         if batch.len() == 0 { continue }
         let pages = std.tasks.run_workers(batch.len(), { i =>
             let (page, _) = look_at(batch[i].url, start, 30)
+            if a.render && page.fine() && page.html { page = rendered(page, start) }
             if page.how == "busy" {
                 // It says how long to wait. Then we try once more.
                 let rest = std.num.clamp(std.num.parse_i64(page.why.trim()) ?? 3, 1, 30)
@@ -323,6 +334,16 @@ pub fn run_audit(project_id: u64, id: u64) needs { Vault, Source, http.Client, W
         x.health = score
         x.counts = counts.clone()
     })
+}
+
+/// A page as it is after its scripts have run. If Chrome can't open it, it stays as it was.
+priv fn rendered(p: Page, home: str) -> Page needs { Browser } {
+    let .Some(dom) = Browser.render(p.url) else { return p.clone() }
+    let q = Page { url: p.url.clone(), status: p.status, ms: p.ms, bytes: p.bytes, html: true, header_canonical: p.header_canonical.clone() }
+    // What the server says in its headers still counts. What the page said is read again.
+    let _ = read_page(mut q, std.bytes.of_str(dom), home)
+    if p.robots.contains("noindex") && !q.robots.contains("noindex") { q.robots = p.robots.clone() }
+    q
 }
 
 /// The first pages that people see, on a phone and on a computer.

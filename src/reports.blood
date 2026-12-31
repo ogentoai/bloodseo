@@ -1,0 +1,224 @@
+/// Reports that agents write: a page of HTML each, that is shown without letting anything in it run.
+namespace bloodseo
+
+@derive(std.Json, Eq)
+pub struct Report {
+    pub id: u64 = 0
+    pub title: str = ""
+    /// What an agent reads instead of the page.
+    pub summary: str = ""
+    /// The skill that made it.
+    pub skill: str = ""
+    pub template: u64 = 0
+    pub made: i64 = 0
+    pub changed: i64 = 0
+    pub bytes: u64 = 0
+    /// If it isn't empty, everybody with this secret in the address can read it.
+    pub open: str = ""
+}
+
+/// What a report should be like, for the next time.
+@derive(std.Json, Eq)
+pub struct Template { pub id: u64 = 0, pub name: str = "", pub about: str = "", pub skill: str = "", pub text: str = "" }
+
+pub fn reports(p: Project) -> Vec<Report> needs { Vault } { load<Vec<Report>>(p.file("reports.json"), []) }
+pub fn templates(p: Project) -> Vec<Template> needs { Vault } { load<Vec<Template>>(p.file("templates.json"), []) }
+pub fn report_page(p: Project, id: u64) -> str needs { Vault } { Vault.read(p.file("reports/$id.html")) }
+
+pub fn latest_reports(list: Vec<Report>, most: u64) -> Vec<Report> {
+    let all = list.clone()
+    all.sort_by({ a, b => b.changed.cmp(a.changed) })
+    if all.len() > most { all.truncate(most) }
+    all
+}
+
+pub const REPORT_MAX: u64 = 500_000
+
+/// Why a page can't be kept, or nothing.
+pub fn report_wrong(title: str, summary: str, page: str) -> Option<str> {
+    if title.len() == 0 || letters(title) > 120 { return .Some("A title has 1 to 120 characters.") }
+    if summary.len() == 0 || letters(summary) > 2500 { return .Some("The summary has 1 to 2,500 characters, and this one has ${letters(summary)}.") }
+    if page.len() > REPORT_MAX { return .Some("The page has ${with_commas(page.len())} bytes, and the limit is 500,000.") }
+    let low = page.lower()
+    if !low.contains("<html") || !low.trim_end().ends_with("</html>") { return .Some("The page has to be a whole document that ends with </html>. This one stopped early.") }
+    .None
+}
+
+/// Keeps a report, a new one or in the place of an old one, and gives its number.
+pub fn keep_report(p: Project, id: u64, title: str, summary: str, page: str, skill: str, template: u64, now: i64) -> u64 needs { Vault } fails { std.sys.IoError } {
+    let n = if id > 0 { id } else { next_id()? }
+    Vault.write(p.file("reports/$n.html"), page)?
+    change<Vec<Report>, ()>(p.file("reports.json"), [], { mut all =>
+        for i in 0..all.len() { if all[i].id == n {
+            all[i].title = title.clone()
+            all[i].summary = summary.clone()
+            if skill.len() > 0 { all[i].skill = skill.clone() }
+            if template > 0 { all[i].template = template }
+            all[i].changed = now
+            all[i].bytes = page.len()
+            return
+        } }
+        all.push(Report { id: n, title: title.clone(), summary: summary.clone(), skill: skill.clone(), template, made: now, changed: now, bytes: page.len() })
+    })?
+    n
+}
+
+pub fn drop_report(p: Project, id: u64) needs { Vault } fails { std.sys.IoError } {
+    change<Vec<Report>, ()>(p.file("reports.json"), [], { mut all => all.retain({ r => r.id != id }) })?
+    Vault.remove(p.file("reports/$id.html"))
+}
+
+/// The report that a secret address leads to.
+pub fn open_report(secret: str) -> Option<str> needs { Vault } {
+    if secret.len() < 20 { return .None }
+    for p in projects() { for r in reports(p) { if r.open.len() > 0 && std.crypto.ct_eq(r.open, secret) { return .Some(report_page(p, r.id)) } } }
+    .None
+}
+
+/// A report as it is sent to a browser. Nothing in it runs, and it can't fetch anything.
+pub fn send_report(page: str) -> http.Response {
+    http.Response.text(200, page.clone()).with_content_type("text/html; charset=utf-8")
+        .with_added_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox allow-popups allow-popups-to-escape-sandbox; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+        .with_added_header("X-Content-Type-Options", "nosniff").with_added_header("Referrer-Policy", "no-referrer").with_added_header("Cache-Control", "no-store").with_added_header("X-Robots-Tag", "noindex")
+}
+
+pub fn reports_page(v: View) -> http.Response needs { Vault, std.sys.Random } {
+    let id = v.ask.num("id", 0)
+    if v.ask.post {
+        let what = v.ask.get("do")
+        let secret = random_name(24)
+        let _: Option<()> = match what {
+            "drop" => try drop_report(v.p, id)
+            "share" | "hide" => try change<Vec<Report>, ()>(v.p.file("reports.json"), [], { mut all => for i in 0..all.len() { if all[i].id == id { all[i].open = if what == "share" { secret.clone() } else { "" } } } })
+            _ => .None
+        }
+        return see_other(if what == "drop" { v.to("/reports") } else { "${v.to("/reports")}?id=$id" })
+    }
+    let all = latest_reports(reports(v.p), 1000)
+    for r in all { if r.id == id {
+        let share = if r.open.len() > 0 { "<form method=\"post\" class=\"line\">${hidden("id", "$id")}<a class=\"more\" href=\"/r/${r.open}\" target=\"_blank\">${esc(v.ask.home)}/r/${r.open}</a><button class=\"quiet\" name=\"do\" value=\"hide\">Stop sharing</button></form>" } else { "<form method=\"post\">${hidden("id", "$id")}<button class=\"quiet\" name=\"do\" value=\"share\">Share with a link</button></form>" }
+        return v.page(r.title, "/reports", "<div class=\"top\"><h1>${esc(r.title)}</h1><span class=\"soft\">${day_name(r.changed, v.ask.now)}</span></div><div class=\"line\" style=\"margin-bottom:16px\"><a class=\"button quiet\" href=\"${v.to("/report")}?id=$id\" target=\"_blank\">Open alone, to print</a>$share<form method=\"post\" class=\"push\">${hidden("id", "$id")}<button class=\"quiet\" name=\"do\" value=\"drop\">Delete</button></form></div><iframe class=\"paper\" sandbox=\"allow-popups allow-popups-to-escape-sandbox\" src=\"${v.to("/report")}?id=$id\" title=\"${esc(r.title)}\"></iframe>")
+    } }
+    let out = "<div class=\"top\"><h1>Reports</h1></div><div class=\"stack\">"
+    if all.len() == 0 {
+        out.push("<p class=\"say\">Your agent writes these. Connect it on the page <a href=\"/setup\">Set up</a>, and ask it for something, such as:</p><ul class=\"todo\"><li><p>“Audit my website, and tell me what to repair first.”</p></li><li><p>“Which keywords should ${esc(v.p.called())} go for next?”</p></li><li><p>“What do ${esc(if v.p.rivals.len() > 0 { v.p.rivals[0].site } else { "my competitors" })} do better in Google?”</p></li></ul></div>")
+        return v.page("Reports", "/reports", out)
+    }
+    out.push("<table class=\"table\"><thead><tr><th>Report</th><th class=\"wide\">Made with</th><th class=\"n\"></th></tr></thead><tbody>")
+    for r in all { out.push("<tr data-to=\"${v.to("/reports")}?id=${r.id}\"><td><a href=\"${v.to("/reports")}?id=${r.id}\"><b>${esc(r.title)}</b></a><br><span class=\"small\">${esc(clip(tidy(r.summary.replace("*", "").replace("#", "")), 220))}</span></td><td class=\"wide small\">${esc(r.skill)}</td><td class=\"t\">${day_name(r.changed, v.ask.now)}${if r.open.len() > 0 { "<br>shared" } else { "" }}</td></tr>") }
+    out.push("</tbody></table></div>")
+    v.page("Reports", "/reports", out)
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The tools
+
+pub fn tool_report_format() -> str {
+    let a = asset("report.md") ?? return ""
+    let bytes: Option<Vec<u8>> = if a.zipped { try std.compress.gzip.decompress(a.bytes, 1024 * 1024) } else { .Some(a.bytes.clone()) }
+    std.text.from_utf8_lossy(bytes ?? [])
+}
+
+priv fn link_of(c: Call, id: u64) -> str { "${c.home}/${c.p.id}/reports?id=$id" }
+
+pub fn tool_save_report(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    let (title, summary, page) = (tidy(c.text("title")), c.text("summary"), c.a.text(0, "html"))
+    if report_wrong(title, summary, page) is .Some(why) { fail no(why) }
+    let id: u64 = std.num.parse_u64(c.a.text(0, "reportId")) ?? 0
+    let all = reports(c.p)
+    if id > 0 && !all.any({ r => r.id == id }) { fail no("There is no report with that ID. list_reports shows them.") }
+    for r in all { if r.id != id && r.title.lower() == title.lower() { fail no("Report ${r.id} has this title already. Pass its reportId to replace it, or add the month to the title.") } }
+    let t: u64 = std.num.parse_u64(c.a.text(0, "templateId")) ?? 0
+    let n: Option<u64> = try keep_report(c.p, id, title, summary, page, clip(c.text("skill"), 60), t, c.now)
+    let done = kept(n)?
+    "reportId: $done\nurl: ${link_of(c, done)}\nhtmlBytes: ${page.len()}"
+}
+
+pub fn tool_list_reports(c: Call) -> str needs { Vault } {
+    let all = latest_reports(reports(c.p), 10_000)
+    let (from, most) = (c.count("offset", 0), std.num.clamp(c.count("limit", 20), 1, 50))
+    if all.len() == 0 { return "This project has no reports yet." }
+    let rows: Vec<Vec<str>> = [["${all[i].id}", all[i].title.clone(), all[i].skill.clone(), iso_day(all[i].changed), clip(tidy(all[i].summary), 300)] for i in std.num.min(from, all.len())..std.num.min(from + most, all.len())]
+    sheet("reportId | title | skill | updated | summary", rows)
+}
+
+priv fn Call.report(c: Call) -> Report needs { Vault } fails { NoAnswer } {
+    let id: u64 = std.num.parse_u64(c.a.text(0, "reportId")) ?? 0
+    for r in reports(c.p) { if r.id == id { return r.clone() } }
+    fail no("There is no report with that ID. list_reports shows them.")
+}
+
+pub fn tool_get_report(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    let r = c.report()?
+    "reportId: ${r.id}\ntitle: ${r.title}\nskill: ${r.skill}\nupdated: ${iso_time(r.changed)}\nhtmlBytes: ${r.bytes}\nurl: ${link_of(c, r.id)}\nshareUrl: ${if r.open.len() > 0 { "${c.home}/r/${r.open}" } else { "null" }}\n\n${r.summary}${if c.yes("includeHtml", false) { "\n\n${report_page(c.p, r.id)}" } else { "" }}"
+}
+
+pub fn tool_share_report(c: Call) -> str needs { Vault, std.sys.Random } fails { NoAnswer } {
+    let r = c.report()?
+    let on = c.yes("public", false)
+    let secret = if !on { "" } else if r.open.len() > 0 { r.open.clone() } else { random_name(24) }
+    let done: Option<()> = try change<Vec<Report>, ()>(c.p.file("reports.json"), [], { mut all => for i in 0..all.len() { if all[i].id == r.id { all[i].open = secret.clone() } } })
+    kept(done)?
+    if on { "shareUrl: ${c.home}/r/$secret\nEverybody who has this link and can reach this server can read the report." } else { "The report isn't shared anymore, and its old link doesn't work." }
+}
+
+pub fn tool_delete_report(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    let r = c.report()?
+    let done: Option<()> = try drop_report(c.p, r.id)
+    kept(done)?
+    "Deleted “${r.title}”."
+}
+
+pub fn tool_templates(c: Call) -> str needs { Vault } {
+    let all = templates(c.p)
+    if all.len() == 0 { return "This project has no report templates." }
+    std.text.join(["templateId: ${t.id}\nname: ${t.name}\ndescription: ${t.about}\nskill: ${if t.skill.len() > 0 { t.skill } else { "any" }}\ninstructions:\n${t.text}" for t in all], "\n\n---\n\n")
+}
+
+pub fn tool_save_template(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    let id: u64 = std.num.parse_u64(c.a.text(0, "templateId")) ?? 0
+    let t = Template { id, name: clip(tidy(c.text("name")), 80), about: clip(tidy(c.text("description")), 200), skill: c.text("skill"), text: clip(c.text("instructions"), 3000) }
+    if t.name.len() == 0 || t.text.len() == 0 { fail no("A template needs a name and instructions.") }
+    let all = templates(c.p)
+    if id > 0 && !all.any({ x => x.id == id }) { fail no("There is no template with that ID.") }
+    if all.any({ x => x.id != id && x.name.lower() == t.name.lower() }) { fail no("There is a template with this name already. Pass its templateId to change it.") }
+    if id == 0 {
+        let n: Option<u64> = try next_id()
+        t.id = kept(n)?
+    }
+    let keep_kind = !c.has("skill")
+    let done: Option<()> = try change<Vec<Template>, ()>(c.p.file("templates.json"), [], { mut list =>
+        for i in 0..list.len() { if list[i].id == t.id {
+            let was = list[i].skill.clone()
+            list[i] = t.clone()
+            if keep_kind { list[i].skill = was }
+            return
+        } }
+        list.push(t.clone())
+    })
+    kept(done)?
+    "templateId: ${t.id}\nSaved “${t.name}”."
+}
+
+pub fn tool_delete_template(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    let id: u64 = std.num.parse_u64(c.a.text(0, "templateId")) ?? 0
+    if !templates(c.p).any({ x => x.id == id }) { fail no("There is no template with that ID. list_report_templates shows them.") }
+    let done: Option<()> = try change<Vec<Template>, ()>(c.p.file("templates.json"), [], { mut list => list.retain({ x => x.id != id }) })
+    kept(done)?
+    "Deleted. Reports that were made with it stay."
+}
+
+test "a report has to be whole" {
+    assert report_wrong("SEO audit", "All fine.", "<!doctype html><html><body>x</body></html>\n") is .None
+    assert report_wrong("SEO audit", "All fine.", "<!doctype html><html><body>x") is .Some(why) && why.contains("stopped early")
+    assert report_wrong("", "x", "<html></html>") is .Some(_)
+    provide { std.sys.MemFs } { provide { Vault.Disk("/d") } {
+        let p = project(make_project(Project { name: "x", site: "a.example" }, 1)?) ?? Project {}
+        let id = keep_report(p, 0, "SEO audit", "Fine", "<html>1</html>", "seo-audit", 0, 5)?
+        assert keep_report(p, id, "SEO audit", "Better", "<html>2</html>", "", 0, 9)? == id
+        let r = reports(p)[0].clone()
+        assert r.summary == "Better" && r.skill == "seo-audit" && r.made == 5 && r.changed == 9 && report_page(p, id) == "<html>2</html>" && open_report("") is .None
+        drop_report(p, id)?
+        assert reports(p).len() == 0 && report_page(p, id) == ""
+    } }
+}

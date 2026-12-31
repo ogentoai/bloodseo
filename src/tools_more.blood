@@ -1,0 +1,665 @@
+/// The tools about places, Google's own numbers, and the rest of the web.
+namespace bloodseo
+
+/// Which business a call is about, and where to look for it.
+priv fn Call.business(c: Call) -> (str, str) needs { Vault } fails { NoAnswer } {
+    let key = business_key(c.text("businessName"), c.text("cid"), c.text("placeId"))
+    let m = c.market("")
+    if key.len() == 0 {
+        // Without a name it is about the business of the project.
+        let plan = map_plan(c.p)
+        if plan.place.name.len() == 0 { fail no("Say which business, with businessName, cid or placeId.") }
+        return (place_key(plan), m.json())
+    }
+    let (lat, lng) = (c.a.num(0, "near.latitude"), c.a.num(0, "near.longitude"))
+    let km = if c.a.maybe(0, "near.radiusKm") is .Some(r) { r } else { 10.0 }
+    (key, around(lat, lng, m, (std.f64.clamp(km, 0.2, 199.0) * 1000.0).to_u64()))
+}
+
+const SHOP_HEAD: str = "rank | name | cid | placeId | rating | reviews | category | address | phone | website | claimed | latitude | longitude"
+
+priv fn shop_row(s: Shopfront, rank: u64) -> Vec<str> { ["$rank", s.name.clone(), s.cid.clone(), s.place_id.clone(), maybe_text(s.rating), show_num(s.votes), s.category.clone(), s.address.clone(), s.phone.clone(), s.url.clone(), "${s.claimed}", digits(s.lat, 6), digits(s.lng, 6)] }
+
+pub fn tool_businesses(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let more: Vec<str> = []
+    if c.a.maybe(0, "minRating") is .Some(r) { more.push("[\"rating.value\",\">=\",${show_num(r)}]") }
+    if c.a.maybe(0, "minReviews") is .Some(r) { more.push("[\"rating.votes_count\",\">=\",${show_num(r)}]") }
+    let extra = if more.len() == 0 { "" } else { ",\"filters\":[${std.text.join(more, ",\"and\",")}]" }
+    if c.has("isClaimed") { extra = "$extra,\"is_claimed\":${c.yes("isClaimed", true)}" }
+    if c.count("offset", 0) > 0 { extra = "$extra,\"offset\":${c.count("offset", 0)}" }
+    let kinds = c.a.texts(0, "categories")
+    let q = listings_question(c.text("query"), if kinds.len() > 0 { kinds[0] } else { "" }, c.a.num(0, "near.latitude"), c.a.num(0, "near.longitude"), std.f64.clamp(c.a.num(0, "near.radiusKm"), 1.0, 100_000.0).to_u64(), std.num.clamp(c.count("limit", 20), 1, 50), extra)
+    if c.text("sortBy") == "rating" { q.body = q.body.replace("rating.votes_count,desc", "rating.value,desc") }
+    if kinds.len() > 1 { q.body = q.body.replace("\"categories\":[${std.json.encode(kinds[0])}]", "\"categories\":${words_json(kinds)}") }
+    let r = read_listings(c.ask(q)?)
+    "${with_commas(r.total)} businesses fit.\n${sheet(SHOP_HEAD, [shop_row(r.rows[i], i + 1) for i in 0..r.rows.len()])}"
+}
+
+pub fn tool_local_serp(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let word = tidy(c.text("keyword"))
+    if word.len() == 0 { fail no("Give a keyword.") }
+    let q = map_question(word, c.a.num(0, "near.latitude"), c.a.num(0, "near.longitude"), std.num.clamp(if c.a.maybe(0, "near.zoom") is .Some(z) { z.to_u64() } else { 14 }, 4, 18), c.market(""), c.text("device") == "mobile", std.num.clamp(c.count("depth", 20), 1, 100))
+    if c.text("searchType") == "local_finder" { q.path = "dataforseo/serp/google/local_finder/live/advanced" }
+    let list = read_map(c.ask(q)?)
+    sheet(SHOP_HEAD, [shop_row(list[i], i + 1) for i in 0..list.len()])
+}
+
+pub fn tool_questions(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let (key, place) = c.business()?
+    let list = read_questions(c.ask(questions_question(key, place))?)
+    if list.len() == 0 { return "Nobody asked anything on this profile. Google takes no new questions since late 2025." }
+    std.text.join(["Q (${clip(q.at, 10)}): ${q.text}${if q.answers.len() > 0 { std.text.join(["\n  A: $a" for a in q.answers], "") } else { "\n  nobody answered" }}" for q in list], "\n\n")
+}
+
+pub fn tool_profile(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let (key, place) = c.business()?
+    let s = read_business(c.ask(business_question(key, place))?) ?? fail no("Google Maps doesn't know a business by that name there.")
+    "name: ${s.name}\ncid: ${s.cid}\nplaceId: ${s.place_id}\ncategory: ${s.category}\nadditionalCategories: ${std.text.join(s.more, ", ")}\nrating: ${maybe_text(s.rating)} from ${show_num(s.votes)} reviews\nratingDistribution: ${std.text.join(["${i + 1} star: ${show_num(s.stars[i])}" for i in 0..s.stars.len()], ", ")}\naddress: ${s.address}\nphone: ${s.phone}\nwebsite: ${s.url}\nclaimed: ${s.claimed}\nphotos: ${show_num(s.photos)}\ncoordinate: ${digits(s.lat, 6)}, ${digits(s.lng, 6)}\nhours: ${if s.hours.len() > 0 { std.text.join(s.hours, "; ") } else { "none" }}\ndescription: ${if s.about.len() > 0 { s.about.clone() } else { "none" }}"
+}
+
+/// Agents don't stop halfway, so this never says so.
+priv fn never() -> std.sync.Atomic<bool> { std.sync.Atomic.new<bool>(false) }
+
+pub fn tool_reviews(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { NoAnswer } {
+    let (key, place) = c.business()?
+    let order = match c.text("sortBy") { "highest_rating" => "highest_rating", "lowest_rating" => "lowest_rating", "relevant" => "relevant", _ => "newest" }
+    let n = std.num.clamp(c.count("depth", 20), 10, 200)
+    c.paid = true
+    let before = spent_today(c.now)
+    let list = fetch_reviews(key, place, n, order, c.yes("includeOtherSources", false), "todo.queue/${random_name(12)}.json", never())?
+    c.cost += std.f64.max(spent_today(c.now) - before, 0.0)
+    let open = list.count({ r => r.back.len() == 0 })
+    "status: completed. ${list.len()} reviews, $open without an answer of the owner.\n\n${std.text.join(["${show_num(r.stars)} of 5, ${r.who}, ${if r.at.len() > 0 { clip(r.at, 10) } else { r.ago.clone() }}\n${if r.text.len() > 0 { r.text.clone() } else { "(no text)" }}\nowner: ${if r.back.len() > 0 { r.back.clone() } else { "no answer" }}" for r in list], "\n\n")}"
+}
+
+pub fn tool_updates(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { NoAnswer } {
+    let (key, place) = c.business()?
+    c.paid = true
+    let before = spent_today(c.now)
+    let list = fetch_posts(key, place, std.num.clamp(c.count("depth", 10), 10, 100), "todo.queue/${random_name(12)}.json", never())?
+    c.cost += std.f64.max(spent_today(c.now) - before, 0.0)
+    if list.len() == 0 { return "status: completed. This profile has no posts." }
+    "status: completed.\n${sheet("date | text | url", [[clip(x.at, 10), x.text.clone(), x.url.clone()] for x in list])}"
+}
+
+pub fn tool_categories(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let j = c.ask(Question { path: "dataforseo/business_data/business_listings/categories", price: .Some(0.0), keep: 90 * DAY_MS })?
+    let want = c.text("query").lower()
+    let rows: Vec<Vec<str>> = []
+    for i in j.items(0, "tasks.0.result") {
+        let name = j.text(i, "category_name")
+        if (want.len() == 0 || name.replace("_", " ").contains(want.replace("_", " "))) && rows.len() < std.num.clamp(c.count("limit", 50), 1, 200) { rows.push([name, j.text(i, "business_count")]) }
+    }
+    sheet("category | businesses", rows)
+}
+
+pub fn tool_grid(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
+    let word = tidy(c.text("keyword"))
+    let me = Shopfront { name: c.a.text(0, "target.name"), cid: c.a.text(0, "target.cid"), place_id: c.a.text(0, "target.placeId") }
+    if word.len() == 0 || (me.name.len() == 0 && me.cid.len() == 0 && me.place_id.len() == 0) { fail no("Give a keyword, and a target with cid, placeId or name.") }
+    let size: u64 = if c.count("gridSize", 3) == 5 { 5 } else { 3 }
+    let km = if c.a.maybe(0, "spacingKm") is .Some(x) { std.f64.clamp(x, 0.25, 10.0) } else { 2.0 }
+    let points = grid_points(c.a.num(0, "center.latitude"), c.a.num(0, "center.longitude"), size, km)
+    let zoom = if c.a.maybe(0, "zoom") is .Some(z) { z.to_u64() } else { grid_zoom(size, km) }
+    let m = c.market("")
+    let phone = c.text("device") != "desktop"
+    c.paid = true
+    let all = std.tasks.run_workers(points.len(), { i =>
+        let r: Result<Answered, NoAnswer> = try ask(map_question(word, points[i].0, points[i].1, zoom, m, phone, 20))
+        r
+    })
+    let answers: Vec<Option<Json>> = []
+    for r in all { match r {
+        .Ok(a) => {
+            if !a.kept { c.cost += a.cost }
+            answers.push(.Some(a.json.clone()))
+        }
+        .Err(NoAnswer.Down { .. }) => answers.push(.None)
+        .Err(e) => fail e.clone()
+    } }
+    let g = read_grid(MapPlan { place: me, size, km }, 0, answers, c.now)
+    let rows: Vec<Vec<str>> = [["${i / size + 1}", "${i % size + 1}", digits(points[i].0, 5), digits(points[i].1, 5), if g.places[i] == 999 { "no answer" } else if g.places[i] == 0 { "not in the first 20" } else { "${g.places[i]}" }, g.first[i].clone()] for i in 0..points.len()]
+    let (three, mean) = g.sum()
+    let lines: Vec<str> = [std.text.join([if g.places[r * size + k] == 0 { "-" } else if g.places[r * size + k] == 999 { "?" } else { "${g.places[r * size + k]}" } for k in 0..size], "\t") for r in 0..size]
+    "$word, $size by $size points, ${digits(km, 2)} km apart. The first row is the north, the first column the west. A dash is not among the first 20.\n\n${std.text.join(lines, "\n")}\n\ninTop3: ${show_num(three.round())}% of the points\naverageRank where found: ${if mean > 0.0 { digits(mean, 1) } else { "none" }}\n\n${sheet("row | column | latitude | longitude | rank | first here", rows)}"
+}
+
+pub fn tool_local_tracker(c: Call) -> str needs { Vault } {
+    let plan = map_plan(c.p)
+    if plan.place.name.len() == 0 || plan.words.len() == 0 { return "This project follows no business on Google Maps yet. A person sets that up on ${c.home}/${c.p.id}/local. get_local_rank_grid looks once without following." }
+    let rows: Vec<Vec<str>> = []
+    for w in plan.words {
+        let all = map_checks(c.p, w.id)
+        if all.len() == 0 {
+            rows.push(["${w.id}", w.word.clone(), "never", "", "", ""])
+            continue
+        }
+        let now = all[all.len() - 1].sum()
+        let was: (f64, f64) = if all.len() > 1 { all[all.len() - 2].sum() } else { (0.0, 0.0) }
+        rows.push(["${w.id}", w.word.clone(), iso_time(all[all.len() - 1].at), "${show_num(now.0.round())}%", digits(now.1, 1), if all.len() > 1 { "${show_num(was.0.round())}%" } else { "none" }])
+    }
+    "Tracker ${c.p.id}: ${plan.place.name} (cid ${plan.place.cid}), ${plan.size} by ${plan.size} points, ${digits(plan.km, 2)} km apart. ${plan.rhythm.name()}.\n${sheet("keywordId | keyword | lastCheckedAt | inTop3 | averageRank | previousInTop3", rows)}"
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Google's own numbers
+
+priv fn Call.google(mut c: Call, q: Question) -> Json needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let r: Result<Json, NoAnswer> = try c.ask(q)
+    match r { .Ok(j) => j.clone(), .Err(e) => fail no(google_no(e)) }
+}
+
+priv fn Call.console(c: Call) -> str fails { NoAnswer } { if c.p.console.len() == 0 { fail no("Search Console isn't connected to this project. list_search_console_sites shows the properties, and set_search_console_site chooses one. A person connects the Google account at treg.to.") } else { c.p.console.clone() } }
+priv fn Call.analytics(c: Call) -> str fails { NoAnswer } { if c.p.analytics.len() == 0 { fail no("Google Analytics isn't connected to this project. list_google_analytics_properties shows the properties, and set_google_analytics_property chooses one. A person connects the Google account at treg.to.") } else { c.p.analytics.clone() } }
+
+pub fn tool_console_sites(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let list = read_console_sites(c.google(console_sites_question())?)
+    if list.len() == 0 { return "This Google account has no properties in Search Console." }
+    sheet("siteUrl | permission | gscAccountId | boundToProject", [[x.0.clone(), x.1.clone(), "treg", "${x.0 == c.p.console}"] for x in list])
+}
+
+pub fn tool_set_console(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    let site = c.text("siteUrl")
+    if !site.starts_with("sc-domain:") && !site.starts_with("http") { fail no("Pass the siteUrl exactly as list_search_console_sites shows it.") }
+    let r: Option<bool> = try change_project(c.p.id, { mut p => p.console = site.clone() })
+    let _ = kept(r)?
+    "This project reads $site now."
+}
+
+/// The first and the last day of a call. Google is about three days behind.
+priv fn Call.days(c: Call, usual: i64) -> (str, str) {
+    if c.text("startDate").len() == 10 && c.text("endDate").len() == 10 { return (c.text("startDate"), c.text("endDate")) }
+    let n: i64 = match c.text("dateRange") { "last_7_days" => 7, "last_28_days" => 28, "last_3_months" => 91, "last_6_months" => 182, "last_12_months" => 365, "last_16_months" => 486, _ => usual }
+    let (from, to, _, _) = stretch(n, c.now)
+    (from, to)
+}
+
+pub fn tool_console(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let site = c.console()?
+    let (from, to) = c.days(28)
+    let by = c.a.texts(0, "dimensions")
+    let ai = c.text("scope") == "generativeAi"
+    if by.len() == 0 { by = if ai { ["page"] } else { ["query"] } }
+    let filters: Vec<str> = []
+    for i in c.a.items(0, "filters") { filters.push("{\"dimension\":${std.json.encode(c.a.text(i, "dimension"))},\"operator\":${std.json.encode(if c.a.text(i, "operator").len() > 0 { c.a.text(i, "operator") } else { "equals" })},\"expression\":${std.json.encode(c.a.text(i, "expression"))}}") }
+    let (low, high, least) = (c.a.maybe(0, "minPosition"), c.a.maybe(0, "maxPosition"), c.a.maybe(0, "minImpressions"))
+    // Google can't choose by place, so then all rows are read and chosen here.
+    let choose_here = low is .Some(_) || high is .Some(_) || least is .Some(_)
+    let limit = std.num.clamp(c.count("rowLimit", 250), 1, 1000)
+    let start = c.count("startRow", 0)
+    let kind = c.text("type")
+    let q = ConsoleAsk { site: site.clone(), from: from.clone(), to: to.clone(), by: by.clone(), filters, rows: if choose_here { 25_000 } else { limit }, start: if choose_here { 0 } else { start }, kind: if kind.len() > 0 { kind } else { "web" }, fresh: c.text("dataState") != "final", ai }
+    let rows = read_console(c.google(console_question(q))?)
+    if choose_here { rows.retain({ r => r.place >= (low ?? 0.0) && r.place <= (high ?? 1000.0) && r.shown >= (least ?? 0.0) }) }
+    let total = rows.len()
+    if choose_here { rows = [rows[i].clone() for i in std.num.min(start, total)..std.num.min(start + limit, total)] }
+    let list: Vec<Vec<str>> = []
+    for r in rows {
+        let x = r.keys.clone()
+        for v in [show_num(r.clicks), show_num(r.shown), digits(r.rate(), 4), digits(r.place, 1)] { x.push(v.clone()) }
+        list.push(x)
+    }
+    let more = if choose_here { start + limit < total } else { rows.len() == limit }
+    "$site, $from to $to. hasMore: $more${if more { ", startRow: ${start + limit}" } else { "" }}\n${sheet("${std.text.join(by, " | ")} | clicks | impressions | ctr | position", list)}"
+}
+
+pub fn tool_inspect(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let site = c.console()?
+    let rows: Vec<Vec<str>> = []
+    let urls = c.a.texts(0, "urls")
+    for k in 0..std.num.min(urls.len(), 10) {
+        let r: Result<Json, NoAnswer> = try c.google(inspect_question(site, urls[k]))
+        match r {
+            .Ok(j) => {
+                let i = read_inspected(j)
+                rows.push([urls[k].clone(), "${i.good}", i.state.clone(), i.crawled.clone(), i.google.clone(), i.own.clone(), i.robots.clone(), i.fetch.clone()])
+            }
+            .Err(e) => rows.push([urls[k].clone(), "unknown", e.say()])
+        }
+    }
+    sheet("url | indexed | coverageState | lastCrawlTime | googleCanonical | userCanonical | robotsTxt | pageFetch", rows)
+}
+
+pub fn tool_indexnow(c: Call) -> str needs { Vault, Web, http.Client, std.sys.Clock, std.sys.Random } fails { NoAnswer } {
+    let urls: Vec<str> = [clean_url(u, "") for u in c.a.texts(0, "urls")]
+    if urls.len() == 0 || urls.len() > 10_000 { fail no("Give 1 to 10,000 addresses.") }
+    for u in urls { if !is_on(bare_site(u), c.p.site) { fail no("${if u.len() > 0 { u } else { "One of them" }} isn't on ${c.p.site}.") } }
+    let key = c.p.indexnow.clone()
+    if key.len() == 0 {
+        key = random_name(32)
+        let r: Option<bool> = try change_project(c.p.id, { mut p => p.indexnow = key.clone() })
+        let _ = kept(r)?
+    }
+    "key: $key\n${std.text.join(["- ${x.0}: ${x.1}" for x in indexnow(urls, key)], "\n")}"
+}
+
+pub fn tool_ga_list(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let list = read_analytics_list(c.google(analytics_list_question())?)
+    if list.len() == 0 { return "This Google account has no Analytics properties." }
+    sheet("propertyId | name | accountId | boundToProject", [[x.0.clone(), x.1.clone(), x.2.clone(), "${x.0 == c.p.analytics}"] for x in list])
+}
+
+pub fn tool_set_ga(c: Call) -> str needs { Vault } fails { NoAnswer } {
+    let id = c.text("propertyId").replace("properties/", "")
+    if !std.bytes.of_str(id).all({ b => std.text.is_ascii_digit(b) }) || id.len() == 0 { fail no("propertyId is a number, from list_google_analytics_properties.") }
+    let r: Option<bool> = try change_project(c.p.id, { mut p => p.analytics = id.clone() })
+    let _ = kept(r)?
+    "This project reads property $id now."
+}
+
+/// One table from Analytics: its rows by some names, with some numbers.
+priv fn Call.visits(mut c: Call, by: Vec<str>, count: Vec<str>, names: str, usual_search: bool) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let p = c.analytics()?
+    let (from, to) = c.days(28)
+    let search = if c.text("channel").len() > 0 { c.text("channel") == "organic_search" } else { usual_search }
+    let q = visits_question(p, VisitAsk { from: from.clone(), to: to.clone(), by: by.clone(), count: count.clone(), search, rows: std.num.clamp(c.count("limit", 100), 1, 1000), start: c.count("offset", 0) })
+    let list = read_visits(c.google(q)?)
+    if c.yes("onlyWithTransactions", false) { list.retain({ r => r.1.len() > 0 && r.1[if count.contains("transactions") { 0 } else { std.num.min(2, r.1.len() - 1) }] > 0.0 }) }
+    // The same days before, next to each row.
+    let compare = c.yes("comparePreviousPeriod", false)
+    let old: Map<str, f64> = Map.new()
+    if compare {
+        let a = floor_div(read_time(from) ?? c.now, DAY_MS)
+        let b = floor_div(read_time(to) ?? c.now, DAY_MS)
+        let before = visits_question(p, VisitAsk { from: iso_day((a - (b - a + 1)) * DAY_MS), to: iso_day((a - 1) * DAY_MS), by: by.clone(), count: count.clone(), search, rows: 1000 })
+        for (keys, x) in read_visits(c.google(before)?) { if x.len() > 0 { old.insert(std.text.join(keys, "|"), x[0]) } }
+    }
+    let rows: Vec<Vec<str>> = []
+    for (keys, x) in list {
+        let r = keys.clone()
+        for n in x { r.push(digits(n, 4)) }
+        if compare { r.push(if old.get_cloned(std.text.join(keys, "|")) is .Some(n) { digits(n, 4) } else { "0" }) }
+        rows.push(r)
+    }
+    "Google Analytics, property $p, $from to $to, ${if search { "visits from organic search" } else { "all visits" }}.\n${sheet("$names${if compare { " | ${count[0]} before" } else { "" }}", rows)}"
+}
+
+pub fn tool_ga_overview(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let p = c.analytics()?
+    let (from, to) = c.days(28)
+    let a = floor_div(read_time(from) ?? c.now, DAY_MS)
+    let b = floor_div(read_time(to) ?? c.now, DAY_MS)
+    let (was_from, was_to) = (iso_day((a - (b - a + 1)) * DAY_MS), iso_day((a - 1) * DAY_MS))
+    let sums: Vec<str> = ["sessions", "totalUsers", "engagedSessions", "engagementRate", "keyEvents"]
+    let rows: Vec<Vec<str>> = []
+    for (name, x, y) in [("now", from.clone(), to.clone()), ("before", was_from, was_to)] {
+        let list = read_visits(c.google(visits_question(p, VisitAsk { from: x.clone(), to: y.clone(), count: sums.clone() }))?)
+        let r: Vec<str> = [name.clone(), "$x to $y"]
+        if list.len() > 0 { for n in list[0].1 { r.push(digits(n, 4)) } }
+        rows.push(r)
+    }
+    let weekly = c.text("trend") == "weekly"
+    let days: Vec<Vec<str>> = []
+    let sum: f64 = 0.0
+    let list = read_visits(c.google(visits_question(p, VisitAsk { from: from.clone(), to: to.clone(), by: ["date"], count: ["sessions"], rows: 1000 }))?)
+    for i in 0..list.len() {
+        sum += list[i].1[0]
+        if weekly && i % 7 != 6 && i + 1 < list.len() { continue }
+        days.push([list[i].0[0].clone(), show_num(sum)])
+        sum = 0.0
+    }
+    "Google Analytics, property $p. Organic search is the default channel group of that name.\n${sheet("period | dates | sessions | totalUsers | engagedSessions | engagementRate | keyEvents", rows)}\n\n${if weekly { "Weeks, by their last day" } else { "Days" }}:\n${sheet("date | sessions", days)}"
+}
+
+pub fn tool_ga_landing(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } { c.visits(["landingPagePlusQueryString"], ["sessions", "totalUsers", "engagementRate", "keyEvents", "totalRevenue"], "landingPage | sessions | totalUsers | engagementRate | keyEvents | revenue", true)? }
+
+pub fn tool_ga_channels(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let by = match c.text("breakdown") { "source_medium" => "sessionSourceMedium", "campaign" => "sessionCampaignName", _ => "sessionDefaultChannelGroup" }
+    c.visits([by.clone()], ["sessions", "totalUsers", "engagementRate", "keyEvents"], "$by | sessions | totalUsers | engagementRate | keyEvents", false)?
+}
+
+pub fn tool_ga_events(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    if c.text("breakdown") == "event_and_landing_page" { return c.visits(["eventName", "landingPagePlusQueryString"], ["keyEvents", "totalUsers"], "event | landingPage | keyEvents | totalUsers", true)? }
+    c.visits(["eventName"], ["keyEvents", "eventCount", "totalUsers"], "event | keyEvents | eventCount | totalUsers", true)?
+}
+
+pub fn tool_ga_pages(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    if c.yes("includeDate", false) { return c.visits(["pagePath", "date"], ["screenPageViews", "activeUsers", "userEngagementDuration", "keyEvents"], "page | date | views | users | engagementSeconds | keyEvents", true)? }
+    c.visits(["pagePath"], ["screenPageViews", "activeUsers", "userEngagementDuration", "keyEvents"], "page | views | users | engagementSeconds | keyEvents", true)?
+}
+
+pub fn tool_ga_shop(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    if c.text("breakdown") == "landing_page" { return c.visits(["landingPagePlusQueryString"], ["transactions", "purchaseRevenue", "sessions"], "landingPage | transactions | revenue | sessions", true)? }
+    c.visits(["itemName"], ["itemsViewed", "itemsAddedToCart", "itemsPurchased", "itemRevenue"], "item | viewed | addedToCart | purchased | revenue", true)?
+}
+
+pub fn tool_ga_search(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } { c.visits(["searchTerm"], ["eventCount", "totalUsers", "sessions", "engagementRate"], "searchTerm | searches | totalUsers | sessions | engagementRate", false)? }
+
+pub fn tool_ga_audience(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let by = match c.text("breakdown") { "country" => "country", "new_vs_returning" => "newVsReturning", _ => "deviceCategory" }
+    c.visits([by.clone()], ["totalUsers", "sessions", "engagementRate", "keyEvents"], "$by | totalUsers | sessions | engagementRate | keyEvents", true)?
+}
+
+pub fn tool_ga_health(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let p = c.analytics()?
+    let out = "Google Analytics, property $p."
+    for (name, path, list, fields) in [("Data streams", "dataStreams", "dataStreams", "displayName type webStreamData.measurementId webStreamData.defaultUri"), ("Key events", "keyEvents", "keyEvents", "eventName countingMethod"), ("Custom dimensions", "customDimensions", "customDimensions", "displayName parameterName scope"), ("Custom metrics", "customMetrics", "customMetrics", "displayName parameterName scope")] {
+        let r: Result<Json, NoAnswer> = try c.google(Question { path: "google-analytics/v1beta/properties/$p/$path", price: .Some(0.0), keep: HOUR_MS })
+        match r {
+            .Ok(j) => {
+                let rows: Vec<Vec<str>> = [[j.text(i, f) for f in fields.split(" ")] for i in j.items(0, list)]
+                out.push("\n\n$name:\n${if rows.len() > 0 { sheet(fields.replace(" ", " | "), rows) } else { "none" }}")
+            }
+            .Err(e) => out.push("\n\n$name: ${e.say()}")
+        }
+    }
+    out
+}
+
+pub fn tool_opportunities(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let site = c.console()?
+    let (from, to) = c.days(28)
+    let pages = read_console(c.google(console_question(ConsoleAsk { site, from: from.clone(), to: to.clone(), by: ["page"], rows: 25_000 }))?)
+    pages.retain({ r => r.place >= 4.0 && r.place <= 20.0 && r.keys.len() > 0 })
+    let did: Map<str, (f64, f64, f64)> = Map.new()
+    let known_value = false
+    if c.p.analytics.len() > 0 {
+        let r: Result<Json, NoAnswer> = try c.google(visits_question(c.p.analytics, VisitAsk { from: from.clone(), to: to.clone(), by: ["landingPagePlusQueryString"], count: ["sessions", "engagementRate", "keyEvents"], rows: 1000 }))
+        if r is .Ok(j) {
+            known_value = true
+            for (keys, x) in read_visits(j) { if keys.len() > 0 && x.len() == 3 { did.insert(keys[0].split("?")[0].clone(), (x[0], x[1], x[2])) } }
+        }
+    }
+    let rows: Vec<(f64, Vec<str>)> = []
+    for r in pages {
+        let path = path_of(r.keys[0]).split("?")[0].clone()
+        let d = did.get_cloned(path)
+        // Demand times what a visit is worth, times how near the top is.
+        let near = 1.0 / (1.0 + (r.place - 3.0) / 6.0)
+        let (value, name): (f64, str) = if d is .Some(x) { if x.2 > 0.0 && x.0 > 0.0 { (x.2 / x.0, "key event rate") } else { (x.1 * 0.05, "engagement rate") } } else { (0.0, "") }
+        let score = r.shown * near * (if value > 0.0 { value } else { 0.02 })
+        rows.push((score, [r.keys[0].clone(), show_num(r.clicks), show_num(r.shown), digits(r.place, 1), if d is .Some(x) { show_num(x.0) } else { "unmatched" }, if name.len() > 0 { "${digits((if d is .Some(x) { if x.2 > 0.0 { x.2 / x.0 } else { x.1 } } else { 0.0 }) * 100.0, 1)}% $name" } else { "unknown" }, digits(score, 1)]))
+    }
+    rows.sort_by({ a, b => if a.0 > b.0 { .Less } else { .Greater } })
+    let most = std.num.clamp(c.count("limit", 50), 1, 100)
+    if rows.len() > most { rows.truncate(most) }
+    "Pages that are 4th to 20th, $from to $to. The score is times shown, times how near the top is, times what a visit does${if known_value { "" } else { ". Analytics isn't connected, so all visits count the same" }}.\n${sheet("page | clicks | impressions | position | sessions | value | score", [r.1.clone() for r in rows])}"
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The rest of the web
+
+pub fn tool_search_web(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let q = c.text("query")
+    for d in c.a.texts(0, "includeDomains") { q = "$q site:$d" }
+    for d in c.a.texts(0, "excludeDomains") { q = "$q -site:$d" }
+    let n = std.num.clamp(c.count("numResults", 10), 1, 10)
+    let j = c.ask(Question { path: "treg.web.search", price: .Some(0.004), keep: 6 * HOUR_MS, why: "Web search: ${clip(q, 60)}", body: "{\"q\":${std.json.encode(q)},\"limit\":$n${if c.yes("includeContent", false) { ",\"contents\":true" } else { "" }}}" })?
+    let list = rows_in(j)
+    let rows: Vec<Vec<str>> = []
+    for i in list { if rows.len() < n { rows.push([first_text(j, i, ["title", "name"]), first_text(j, i, ["url", "link", "href"]), clip(first_text(j, i, ["snippet", "description", "text", "content", "passages.0", "highlights.0", "markdown"]), if c.yes("includeContent", false) { 3000 } else { 300 })]) } }
+    if rows.len() == 0 { return "Nothing was found." }
+    sheet("title | url | text", rows)
+}
+
+/// The rows in an answer of one of treg's own routes, whichever provider they came from.
+pub fn rows_in(j: Json) -> Vec<u64> {
+    for at in ["output.results", "output.rows", "output.companies", "output.people", "output.pages", "results", "rows", "companies", "people", "output.items", "items", "data"] { if j.kind(0, at) == .List { return j.items(0, at) } }
+    []
+}
+
+priv fn first_text(j: Json, at: u64, names: Vec<str>) -> str {
+    for n in names { if j.text(at, n).len() > 0 { return j.text(at, n) } }
+    ""
+}
+
+/// A page as text for an agent: headings, words and links.
+priv fn page_words(p: Page, text: str, most: u64) -> str {
+    let links: Vec<str> = []
+    for l in p.links { if links.len() < 40 && l.words.len() > 0 { links.push("- ${l.words}: ${l.to}") } }
+    "url: ${p.url}\nstatusCode: ${p.status}\ntitle: ${p.title.clone() ?? "none"}\nmetaDescription: ${p.about.clone() ?? "none"}\ncanonical: ${if p.main().len() > 0 { p.main() } else { "none" }}\nindexable: ${p.is_open()}\nh1: ${std.text.join(p.h1, " / ")}\nwordCount: ${p.words}\nschemaTypes: ${if p.schema.len() > 0 { std.text.join(p.schema, ", ") } else { "none" }}\nlanguage: ${if p.lang.len() > 0 { p.lang.clone() } else { "none" }}\n\n${clip(text, most)}\n\nlinks:\n${std.text.join(links, "\n")}"
+}
+
+pub fn tool_scrape(mut c: Call) -> str needs { Vault, Source, Web, http.Client, Browser, std.sys.Clock } fails { NoAnswer } {
+    let url = clean_url(c.text("url"), "")
+    if url.len() == 0 { fail no("Give a whole address, with https.") }
+    if c.has("parser") || c.has("jsonSchema") || c.has("jsonInstructions") {
+        // Taking exactly these things out of a page is work for a model, so it goes to treg.
+        let want = "${if c.has("jsonSchema") { ",\"schema\":${c.a.raw(0, "jsonSchema")}" } else { "" }}${if c.text("jsonInstructions").len() > 0 { ",\"instruction\":${std.json.encode(c.text("jsonInstructions"))}" } else if c.has("parser") { ",\"instruction\":${std.json.encode("Extract the ${c.text("parser")} data of this page as JSON${if c.text("parserSort").len() > 0 { ", the ${c.text("parserSort")} first" } else { "" }}${if c.count("parserLimit", 0) > 0 { ", at most ${c.count("parserLimit", 0)} items" } else { "" }}.")}" } else { "" }}"
+        let j = c.ask(Question { path: "treg.web.extract.structured", price: .Some(0.02), keep: 6 * HOUR_MS, why: "Data from ${bare_site(url)}", body: "{\"url\":${std.json.encode(url)}$want}" })?
+        return clip(if j.kind(0, "output") != .Nothing { j.raw(0, "output") } else { j.raw(0, "") }, 60_000)
+    }
+    let (p, text) = look_at(url, url, 30)
+    for _ in 0..5u64 {
+        if p.to.len() == 0 { break }
+        let (next, more) = look_at(p.to, p.to, 30)
+        p = next
+        text = more
+    }
+    if !p.fine() { fail no("The page doesn't answer${if p.status > 0 { " (${p.status})" } else { ": ${p.why}" }}.") }
+    if p.shell && Browser.is_here() {
+        let q = Page { url: p.url.clone(), status: p.status, html: true }
+        if Browser.render(p.url) is .Some(dom) {
+            text = read_page(mut q, std.bytes.of_str(dom), p.url)
+            p = q
+        }
+    }
+    if c.text("screenshot").len() > 0 {
+        if !Browser.is_here() { fail no("A picture needs Chrome or Chromium on the computer that Blood SEO runs on, and there is none.") }
+        let wide = if c.a.maybe(0, "viewport.width") is .Some(w) { w.to_u64() } else { 1366 }
+        let high = if c.text("screenshot") == "fullPage" { 4320 } else if c.a.maybe(0, "viewport.height") is .Some(h) { h.to_u64() } else { 900 }
+        if Browser.picture(p.url, std.num.clamp(wide, 240, 7680), std.num.clamp(high, 240, 4320)) is .Some(png) { c.pictures.push(png) }
+    }
+    if c.yes("includeHtml", false) {
+        let g = get(p.url, 30)
+        return "${page_words(p, "", 10)}\n\nhtml:\n${clip(g.body, 2_000_000)}"
+    }
+    let most = std.num.clamp(c.count("maxChars", 8000), 500, 40_000)
+    let want = plain_word(c.text("query"))
+    if want.len() > 0 {
+        // The parts that have the most of the words that were asked for.
+        let words = [w.clone() for w in want.split(" ") if w.len() > 2]
+        let parts: Vec<(u64, str)> = []
+        for s in text.split(". ") {
+            let low = s.lower()
+            let n = words.count({ w => low.contains(w) })
+            if n > 0 { parts.push((n, s.clone())) }
+        }
+        parts.sort_by({ a, b => b.0.cmp(a.0) })
+        if parts.len() > 12 { parts.truncate(12) }
+        text = "highlights for “$want”:\n${std.text.join(["- ${x.1}" for x in parts], "\n")}\n\n$text"
+    }
+    page_words(p, text, most)
+}
+
+/// The addresses in the sitemaps of a website, and on its first page.
+priv fn site_urls(start: str) -> Vec<str> needs { http.Client, Web, std.sys.Clock } {
+    let home = origin_of(start)
+    let out: Vec<str> = []
+    let have: Set<str> = Set.new()
+    let g = get("$home/robots.txt", 15)
+    let maps: Vec<str> = if g.status == 200 { read_robots(g.body).sitemaps } else { [] }
+    if maps.len() == 0 { maps.push("$home/sitemap.xml") }
+    let m: u64 = 0
+    while m < maps.len() && m < 20 && out.len() < 5000 {
+        let x = get(clean_url(maps[m], "$home/"), 20)
+        m += 1
+        if x.status != 200 { continue }
+        let (pages, more) = read_sitemap(x.body)
+        for y in more { if !maps.contains(y) { maps.push(y.clone()) } }
+        for y in pages {
+            let u = clean_url(y, "$home/")
+            if u.len() > 0 && have.insert(u.clone()) { out.push(u) }
+        }
+    }
+    let (p, _) = look_at(start, start, 30)
+    for l in p.links { if l.inside && have.insert(l.to.clone()) { out.push(l.to.clone()) } }
+    out
+}
+
+pub fn tool_map_site(c: Call) -> str needs { Web, http.Client, std.sys.Clock } fails { NoAnswer } {
+    let start = clean_url(if c.text("domain").contains("://") { c.text("domain") } else { "https://${c.text("domain")}" }, "")
+    if start.len() == 0 { fail no("Give the address of a website.") }
+    let (p, _) = look_at(start, start, 30)
+    if p.to.len() > 0 { start = p.to.clone() }
+    let all = site_urls(start)
+    let has = c.text("search").lower()
+    let like = c.text("urlRegex")
+    if !c.yes("includeSubdomains", true) { all.retain({ u => same_site(u, start) }) }
+    let list = [u.clone() for u in all if (has.len() == 0 || has.split(" ").any({ w => w.len() > 2 && u.lower().contains(w) })) && (like.len() == 0 || like_url(like, u))]
+    let most = std.num.clamp(c.count("maxLinks", 500), 1, 500)
+    let shown = list.clone()
+    if shown.len() > most { shown.truncate(most) }
+    "${all.len()} addresses known from the sitemaps and the first page of ${bare_site(start)}${if list.len() < all.len() { ", ${list.len()} fit" } else { "" }}.\n${std.text.join(shown, "\n")}"
+}
+
+/// A simple reading of a pattern for addresses: the text has to be in there, `.*` is anything, `^` is the start and `$` the end.
+pub fn like_url(pattern: str, url: str) -> bool {
+    for one in pattern.split("|") {
+        let p = one.replace("\\/", "/").replace("\\.", ".").replace("(", "").replace(")", "")
+        let (start, end) = (p.starts_with("^"), p.ends_with("$$"))
+        if start { p = p[1..].clone() }
+        if end { p = p[0..p.len() - 1].clone() }
+        let at: u64 = 0
+        let good = true
+        let parts = p.split(".*")
+        for i in 0..parts.len() {
+            if parts[i].len() == 0 { continue }
+            let k: Option<u64> = try url.find_from(parts[i], at)
+            match k {
+                .None => good = false
+                .Some(x) => {
+                    if i == 0 && start && x != 0 { good = false }
+                    at = x + parts[i].len()
+                }
+            }
+        }
+        if good && end && !url.ends_with(parts[parts.len() - 1]) { good = false }
+        if good { return true }
+    }
+    false
+}
+
+pub fn tool_crawl(c: Call) -> str needs { Web, http.Client, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
+    let start = clean_url(c.text("url"), "")
+    if start.len() == 0 { fail no("Give a whole address, with https.") }
+    let most = std.num.clamp(c.count("maxPages", 10), 1, 25)
+    let deep = c.count("maxDepth", 3)
+    let queue: Vec<(str, u64)> = [(start.clone(), 0)]
+    let have: Set<str> = Set.new()
+    let _ = have.insert(start.clone())
+    let robots = {
+        let g = get("${origin_of(start)}/robots.txt", 15)
+        if g.status == 200 { read_robots(g.body) } else { Robots {} }
+    }
+    let out = ""
+    let at: u64 = 0
+    let done: u64 = 0
+    while at < queue.len() && done < most {
+        let some: Vec<(str, u64)> = []
+        while at < queue.len() && some.len() < 5 && done + some.len() < most {
+            if robots.allows(queue[at].0) { some.push(queue[at].clone()) }
+            at += 1
+        }
+        if some.len() == 0 { continue }
+        let pages = std.tasks.run_workers(some.len(), { i => look_at(some[i].0, start, 30) })
+        for i in 0..pages.len() {
+            let (p, text) = pages[i].clone()
+            done += 1
+            if p.fine() && p.html { out.push("${if out.len() > 0 { "\n\n---\n\n" } else { "" }}url: ${p.url}\ntitle: ${p.title.clone() ?? "none"}\ndepth: ${some[i].1}\n\n${clip(text, 1500)}") }
+            if some[i].1 >= deep { continue }
+            let next: Vec<str> = [l.to.clone() for l in p.links if l.inside]
+            if p.to.len() > 0 && same_site(p.to, start) { next.push(p.to.clone()) }
+            for u in next {
+                if (c.text("urlRegex").len() > 0 && !like_url(c.text("urlRegex"), u)) || (c.text("excludeUrlRegex").len() > 0 && like_url(c.text("excludeUrlRegex"), u)) { continue }
+                if have.insert(u.clone()) { queue.push((u.clone(), some[i].1 + 1)) }
+            }
+        }
+    }
+    if out.len() == 0 { fail no("No page could be read there.") }
+    "$done pages read.\n\n$out"
+}
+
+pub fn tool_research_web(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let task = c.text("task")
+    if task.len() == 0 { fail no("Give a task.") }
+    let deep = c.text("mode") == "ultra"
+    let shape = if c.has("jsonFormat") { " Answer with JSON only, in exactly this shape: ${c.a.raw(0, "jsonFormat")}" } else { "" }
+    let only = if c.a.texts(0, "sources").len() > 0 { " Use only these websites: ${std.text.join(c.a.texts(0, "sources"), ", ")}." } else { "" }
+    let not = if c.a.texts(0, "excludeSources").len() > 0 { " Don't use these websites: ${std.text.join(c.a.texts(0, "excludeSources"), ", ")}." } else { "" }
+    let j = c.ask(Question { path: "dataforseo/ai_optimization/perplexity/llm_responses/live", price: .Some(if deep { 0.09 } else { 0.012 }), keep: 6 * HOUR_MS, secs: 170, why: "Research: ${clip(task, 60)}", body: "[{\"user_prompt\":${std.json.encode("$task$only$not$shape")},\"model_name\":\"${if deep { "sonar-reasoning-pro" } else { "sonar" }}\",\"web_search\":true,\"max_output_tokens\":${if deep { "4096" } else { "2048" }}}]" })?
+    let s = read_said(mind("perplexity") ?? minds()[0].clone(), j)
+    if s.text.len() == 0 { fail NoAnswer.Down { why: "There was no answer. Try again in a while." } }
+    "${s.text}\n\nsources:${std.text.join(["\n- ${x.url}${if x.title.len() > 0 { " (${x.title})" } else { "" }}" for x in s.cites], "")}"
+}
+
+pub fn tool_news(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let q = if c.text("query").len() > 0 { c.text("query") } else if c.text("companyName").len() > 0 { "\"${c.text("companyName")}\"" } else { c.text("domain") }
+    if q.len() == 0 { fail no("Give a query, a companyName or a domain.") }
+    if c.text("from").len() > 0 { q = "$q after:${c.text("from")}" }
+    if c.text("to").len() > 0 { q = "$q before:${c.text("to")}" }
+    let n = std.num.clamp(c.count("limit", 20), 1, 100)
+    let j = c.ask(Question { path: "dataforseo/serp/google/news/live/advanced", price: .Some(0.002 * ((n + 9) / 10).to_f64()), keep: HOUR_MS, why: "News: ${clip(q, 60)}", body: "[{\"keyword\":${std.json.encode(q)},${c.p.market.country_json()},\"depth\":${(n + 9) / 10 * 10}}]" })?
+    let rows: Vec<(str, Vec<str>)> = []
+    for i in j.items(0, "$RESULT.items") {
+        if j.text(i, "type") == "news_search" { rows.push((j.text(i, "timestamp"), [clip(j.text(i, "timestamp"), 10), j.text(i, "title"), if j.text(i, "source").len() > 0 { j.text(i, "source") } else { j.text(i, "domain") }, j.text(i, "url"), clip(j.text(i, "snippet"), 240)])) }
+        for k in j.items(i, "items") { if j.text(k, "url").len() > 0 { rows.push((j.text(k, "timestamp"), [clip(j.text(k, "timestamp"), 10), j.text(k, "title"), j.text(k, "source"), j.text(k, "url"), ""])) } }
+    }
+    if c.text("sortBy") == "newest" || (c.text("sortBy").len() == 0 && c.text("query").len() == 0) { rows.sort_by({ a, b => b.0.cmp(a.0) }) }
+    if rows.len() > n { rows.truncate(n) }
+    if rows.len() == 0 { return "There is no news about this." }
+    sheet("date | title | source | url | text", [r.1.clone() for r in rows])
+}
+
+pub fn tool_jobs(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { NoAnswer } {
+    let n = std.num.clamp((c.count("depth", 10) + 9) / 10 * 10, 10, 200)
+    let near = if c.a.maybe(0, "radiusKm") is .Some(r) { ",\"location_radius\":${show_num(r)}" } else { "" }
+    c.paid = true
+    let price = 0.0012 * (n / 10).to_f64()
+    let got = from_queue("serp/google/jobs", ["{\"keyword\":${std.json.encode(c.text("keyword"))},${c.market("").json()},\"depth\":$n,\"priority\":2$near}"], price, "Google Jobs: ${clip(c.text("keyword"), 60)}", "todo.queue/${random_name(12)}.json", never())?
+    c.cost += price
+    let .Some(j) = got[0] else { fail NoAnswer.Down { why: "The jobs didn't come. Try again in a while." } }
+    let rows: Vec<Vec<str>> = [["${j.count(i, "rank_group")}", j.text(i, "title"), j.text(i, "employer_name"), j.text(i, "location"), j.text(i, "salary"), j.text(i, "contract_type"), clip(j.text(i, "timestamp"), 10), j.text(i, "source_name"), j.text(i, "source_url")] for i in j.items(0, "$RESULT.items") if j.text(i, "type") == "google_jobs_item"]
+    if rows.len() == 0 { return "Google shows no jobs for this." }
+    sheet("position | title | employer | location | salary | type | posted | source | url", rows)
+}
+
+/// An answer of a tool that treg passes on: it is given as it is.
+priv fn as_it_is(j: Json) -> str { clip(if j.kind(0, "output") != .Nothing { j.raw(0, "output") } else { j.raw(0, "") }, 60_000) }
+
+pub fn tool_brand(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let site = bare_site(c.text("domain"))
+    if site.len() == 0 && c.text("name").len() < 3 { fail no("Give a domain, or a name of three letters or more.") }
+    let path = if site.len() > 0 { "contextdev/brand/retrieve?domain=${encode(site)}" } else { "contextdev/brand/retrieve-by-name?name=${encode(c.text("name"))}${if c.text("country").len() == 2 { "&country_gl=${c.text("country").lower()}" } else { "" }}" }
+    as_it_is(c.ask(Question { path, price: .Some(0.02), keep: 30 * DAY_MS, why: "Brand of ${if site.len() > 0 { site } else { c.text("name") }}" })?)
+}
+
+pub fn tool_style(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let site = bare_site(if c.text("domain").len() > 0 { c.text("domain") } else { c.text("directUrl") })
+    if site.len() == 0 { fail no("Give a domain or a directUrl.") }
+    as_it_is(c.ask(Question { path: "contextdev/brand/styleguide?domain=${encode(site)}", price: .Some(0.02), keep: 30 * DAY_MS, why: "Style of $site" })?)
+}
+
+/// The fields of a body for one of treg's own routes. Empty ones are left out.
+priv fn body_of(parts: Vec<(str, str)>) -> str { "{${std.text.join(["\"${p.0}\":${p.1}" for p in parts if p.1.len() > 0 && p.1 != "\"\"" && p.1 != "[]"], ",")}}" }
+
+pub fn tool_companies(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let (low, high) = (c.a.maybe(0, "employeesMin"), c.a.maybe(0, "employeesMax"))
+    let body = body_of([("q", std.json.encode(c.text("query"))), ("country", if c.a.texts(0, "countries").len() > 0 { words_json(c.a.texts(0, "countries")) } else { "" }), ("employees_min", if low is .Some(n) { show_num(n) } else { "" }), ("employees_max", if high is .Some(n) { show_num(n) } else { "" }), ("cursor", std.json.encode(c.text("cursor"))), ("limit", "10")])
+    as_it_is(c.ask(Question { path: "treg.companies.search", price: .Some(if c.text("mode") == "ultra" { 0.05 } else { 0.03 }), keep: 7 * DAY_MS, secs: 170, why: "Companies: ${clip(c.text("query"), 60)}", body })?)
+}
+
+pub fn tool_people(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let sites = c.a.texts(0, "companyDomains")
+    let lands = c.a.texts(0, "countries")
+    let titles = c.a.texts(0, "titles")
+    if c.text("query").len() == 0 && sites.len() == 0 && titles.len() == 0 { fail no("Give a query, titles or companyDomains.") }
+    let levels = c.a.texts(0, "seniorities")
+    let words = c.text("query")
+    if levels.len() > 0 { words = tidy("$words ${std.text.join([l.replace("_", " ") for l in levels], " or ")}") }
+    let body = body_of([("q", std.json.encode(words)), ("company_domain", if sites.len() > 0 { std.json.encode(sites[0]) } else { "" }), ("title", if titles.len() > 0 { words_json(titles) } else { "" }), ("country", if lands.len() > 0 { std.json.encode(lands[0]) } else { "" }), ("keywords", if c.a.texts(0, "skills").len() > 0 { words_json(c.a.texts(0, "skills")) } else { "" }), ("cursor", std.json.encode(c.text("cursor"))), ("limit", "10")])
+    as_it_is(c.ask(Question { path: "treg.people.search", price: .Some(if c.text("mode") == "ultra" { 0.08 } else { 0.05 }), keep: 7 * DAY_MS, secs: 170, why: "People search", body })?)
+}
+
+pub fn tool_person(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let links = c.a.texts(0, "socialUrls")
+    let name = tidy("${c.text("firstName")} ${c.text("lastName")}")
+    if links.len() == 0 && c.text("email").len() == 0 && (name.len() == 0 || (c.text("companyDomain").len() == 0 && c.text("companyName").len() == 0)) { fail no("Give a profile address, a work email, or a name with a company.") }
+    let body = body_of([("linkedin_url", if links.len() > 0 { std.json.encode(links[0]) } else { "" }), ("email", std.json.encode(c.text("email"))), ("full_name", std.json.encode(name)), ("domain", std.json.encode(bare_site(if c.text("companyDomain").len() > 0 { c.text("companyDomain") } else { "" })))])
+    as_it_is(c.ask(Question { path: "treg.people.enrich", price: .Some(0.02), keep: 7 * DAY_MS, secs: 170, why: "One person's work", body })?)
+}
+
+test "addresses that fit a pattern" {
+    assert like_url("/blog/", "https://a.example/blog/x") && !like_url("/blog/", "https://a.example/shop") && like_url("^https://a\\.example/(blog|shop)/.*x$$", "https://a.example/shop/x")
+    assert like_url("/a|/b", "https://a.example/b") && !like_url("/x$$", "https://a.example/x/y") && csv_cell("=1+1") == "\"'=1+1\"" && csv_cell("a \"b\"") == "\"a \"\"b\"\"\""
+}

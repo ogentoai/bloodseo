@@ -46,7 +46,7 @@ priv fn whole(title: str, body: str) -> http.Response {
 
 /// Pages show text from other websites. Even if some of it got through as code, it couldn't run.
 pub fn secured(move r: http.Response) -> http.Response {
-    r.with_added_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+    r.with_added_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
         .with_added_header("X-Content-Type-Options", "nosniff").with_added_header("Referrer-Policy", "no-referrer").with_added_header("Cache-Control", "no-store")
 }
 
@@ -89,6 +89,8 @@ pub fn page_answer(ask: Ask) -> http.Response needs { Vault, Source, Web, http.C
         "local" => maps_page(v)
         "console" => console_page(v)
         "project" => project_page(v)
+        "reports" => reports_page(v)
+        "report" => if reports(v.p).any({ r => r.id == v.ask.num("id", 0) }) { send_report(report_page(v.p, v.ask.num("id", 0))) } else { missing(demo, v.ask.now) }
         _ => missing(demo, v.ask.now)
     }
 }

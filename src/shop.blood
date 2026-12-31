@@ -14,7 +14,7 @@ pub fn set_up_demo(port: u64, now: i64) needs { Vault, Source, std.sys.Clock, st
     list.push(link_list_question(SHOP, ROWS, 0, true, false))
     for r in q.rivals { list.push(standing_question(r.site, q.market)) }
     let _ = ask_together(list, false)
-    let r: Option<(Vec<Idea>, f64)> = try ask_ideas("wooden stake", q.market, IDEAS, false)
+    let r: Option<(Vec<Idea>, f64)> = try ask_ideas("wooden stake", q.market, IDEAS, false, IdeaWish {})
     if r is .Some(x) {
         let words: Vec<Word> = [x.0[i].w.clone() for i in 0..std.num.min(x.0.len(), 8)]
         let _ = save_words(q, words, ["stakes"], q.market, now)?

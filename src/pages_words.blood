@@ -3,7 +3,7 @@ namespace bloodseo
 
 /// What was asked before for some words, if it was.
 priv fn known_ideas(q: str, m: Market) -> Option<(Vec<Idea>, i64)> needs { Vault } {
-    let (a, b) = idea_questions(q, m, IDEAS)
+    let (a, b) = idea_questions(q, m, IDEAS, IdeaWish {})
     let .Some(x) = known(a) else { return .None }
     let y = known(b) ?? Answered {}
     .Some((read_ideas(x.json, y.json), x.at))
@@ -12,8 +12,8 @@ priv fn known_ideas(q: str, m: Market) -> Option<(Vec<Idea>, i64)> needs { Vault
 const IDEAS: u64 = 150
 
 /// Asks both questions at the same time.
-pub fn ask_ideas(q: str, m: Market, rows: u64, again: bool) -> (Vec<Idea>, f64) needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
-    let (a, b) = idea_questions(q, m, rows)
+pub fn ask_ideas(q: str, m: Market, rows: u64, again: bool, o: IdeaWish) -> (Vec<Idea>, f64) needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
+    let (a, b) = idea_questions(q, m, rows, o)
     a.again = again
     b.again = again
     let both = std.tasks.run_workers(2, { i =>
@@ -28,7 +28,7 @@ pub fn ask_ideas(q: str, m: Market, rows: u64, again: bool) -> (Vec<Idea>, f64) 
 }
 
 pub fn ideas_price(rows: u64) -> f64 {
-    let (a, b) = idea_questions("x", Market {}, rows)
+    let (a, b) = idea_questions("x", Market {}, rows, IdeaWish {})
     a.cost() + b.cost()
 }
 
@@ -62,7 +62,7 @@ pub fn keywords_page(v: View) -> http.Response needs { Vault, Source, std.sys.Cl
     let m = v.market()
     let bad: Option<str> = .None
     if v.ask.post && q.len() > 0 {
-        let r: Result<(Vec<Idea>, f64), NoAnswer> = try ask_ideas(q, m, IDEAS, v.ask.get("again") == "1")
+        let r: Result<(Vec<Idea>, f64), NoAnswer> = try ask_ideas(q, m, IDEAS, v.ask.get("again") == "1", IdeaWish {})
         match r {
             .Ok(_) => return see_other("${v.to("/keywords")}?q=${encode(q)}${market_query(m)}")
             .Err(e) => bad = .Some(e.say())

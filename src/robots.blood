@@ -4,10 +4,10 @@ namespace bloodseo
 pub const BOT: str = "BloodSEO-Audit"
 
 /// One line for us: the start of an address, and whether we may go there.
-priv struct RobotRule { allow: bool, path: str }
+pub struct RobotRule { pub allow: bool, pub path: str }
 
 pub struct Robots {
-    priv rules: Vec<RobotRule> = []
+    pub rules: Vec<RobotRule> = []
     pub sitemaps: Vec<str> = []
 }
 

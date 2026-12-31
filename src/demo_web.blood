@@ -1,0 +1,39 @@
+/// What the rest of the web says in the demo: places, news, jobs, companies and people.
+namespace bloodseo
+
+/// Places in the United Kingdom of the demo.
+const PLACES: [(str, str); 8] = [("Whitby,England,United Kingdom", "City"), ("York,England,United Kingdom", "City"), ("North Yorkshire,England,United Kingdom", "County"), ("London,England,United Kingdom", "City"), ("Edinburgh,Scotland,United Kingdom", "City"), ("Robin Hood's Bay,England,United Kingdom", "City"), ("Scarborough,England,United Kingdom", "City"), ("England,United Kingdom", "Region")]
+const KINDS_OF_SHOPS: [(str, u64); 9] = [("hunting_shop", 41_000), ("hardware_store", 612_000), ("religious_goods_store", 88_000), ("gift_shop", 703_000), ("greengrocer", 154_000), ("jeweler", 498_000), ("candle_store", 39_000), ("knife_store", 21_000), ("woodworker", 120_000)]
+const NEWS: [(str, str, i64); 5] = [("More bats than ever over the abbey", "whitby-times.example", 1), ("Garlic harvest: a good year after all", "the-garlic-farmer.example", 3), ("Council wants street lights on all night", "sunrise-times.example", 6), ("“I only wanted to borrow some sugar”: an evening at the castle", "the-daily-coffin.example", 9), ("Old shop on Church Street sells its ten thousandth stake", "whitby-times.example", 14)]
+const JOBS: [(str, str, str); 4] = [("Night watch, full moon only", "Whitby Abbey Gifts", "£14 an hour"), ("Stake maker with steady hands", "Van Helsing Supplies", "£31,000 a year"), ("Coffin inspector (days)", "Castle Inspectors", ""), ("Garlic picker, no perfume please", "The Garlic Barrow", "£12 an hour")]
+
+/// An answer that isn't in the shape of DataForSEO, as JSON, or nothing.
+pub fn web_answer(path: str, body: str, now: i64) -> Option<str> {
+    let j = Json.read(body) ?? Json {}
+    let base = path.split("?")[0].clone()
+    match base {
+        "treg.web.search" => {
+            let w = wish_for(j.text(0, "q"))
+            let rows: Vec<str> = []
+            for s in standees(w, floor_div(now, DAY_MS), 0, false) { if rows.len() < 10 { rows.push("{\"title\":${std.json.encode(s.title)},\"url\":${std.json.encode("https://${s.site}${s.path}")},\"snippet\":${std.json.encode(snippet(w, s))}}") } }
+            .Some("{\"output\":{\"results\":[${std.text.join(rows, ",")}]}}")
+        }
+        "treg.web.extract.structured" => .Some("{\"output\":{\"data\":{\"name\":\"$SHOP_NAME\",\"since\":1897,\"products\":[${std.text.join([std.json.encode(g.0) for g in GOODS], ",")}]}}}")
+        "contextdev/brand/retrieve" | "contextdev/brand/retrieve-by-name" => .Some("{\"status\":\"ok\",\"brand\":{\"domain\":\"$SHOP\",\"title\":\"$SHOP_NAME\",\"description\":\"Everything for vampire hunters since 1897.\",\"slogan\":\"All you need after dark.\",\"colors\":[{\"hex\":\"#c8102e\",\"name\":\"Blood\"},{\"hex\":\"#2b0b2e\",\"name\":\"Midnight\"}],\"address\":{\"city\":\"Whitby\",\"country\":\"United Kingdom\"},\"industries\":[\"Retail\"]}}")
+        "contextdev/brand/styleguide" => .Some("{\"status\":\"ok\",\"domain\":\"$SHOP\",\"styleguide\":{\"mode\":\"light\",\"colors\":{\"accent\":\"#c8102e\",\"background\":\"#f8f6fc\",\"text\":\"#2b0b2e\"},\"typography\":{\"headings\":{\"h1\":{\"fontFamily\":\"Georgia\",\"fontSize\":\"34px\"}}}}}")
+        "treg.companies.search" => .Some("{\"output\":{\"companies\":[${std.text.join(["{\"name\":${std.json.encode(["Van Helsing Supplies", "Stakes & More Whitby", "Coffin Works"][i])},\"city\":\"Whitby\",\"country\":\"United Kingdom\",\"employees\":${[9u64, 14, 6][i]}}" for i in 0..3u64], ",")}]}}")
+        "treg.people.search" => .Some("{\"output\":{\"people\":[{\"name\":\"Mina H.\",\"title\":\"Schoolteacher and vampire hunter\",\"location\":\"Whitby\"},{\"name\":\"Quincey M.\",\"title\":\"Hunter\",\"location\":\"Texas\"}]}}")
+        "treg.people.enrich" => .Some("{\"output\":{\"person\":{\"name\":\"Mina H.\",\"title\":\"Schoolteacher and vampire hunter\",\"company\":\"Whitby School\"}}}")
+        _ => .None
+    }
+}
+
+/// The same for lists that DataForSEO keeps.
+pub fn list_answer(path: str, now: i64) -> Option<(str, u64)> {
+    if path.starts_with("serp/google/locations/") { return .Some(("[${std.text.join(["{\"location_name\":${std.json.encode(PLACES[i].0)},\"location_code\":${1_006_000 + i},\"location_type\":\"${PLACES[i].1}\"}" for i in 0..PLACES.len()], ",")}]", 0)) }
+    if path == "business_data/business_listings/categories" { return .Some(("[${std.text.join(["{\"category_name\":\"${k.0}\",\"business_count\":${k.1}}" for k in KINDS_OF_SHOPS], ",")}]", 0)) }
+    if path == "serp/google/news/live/advanced" { return .Some(("[{\"items\":[${std.text.join(["{\"type\":\"news_search\",\"title\":${std.json.encode(n.0)},\"url\":\"https://${n.1}/news\",\"source\":\"${n.1}\",\"timestamp\":\"${iso_time(now - n.2 * DAY_MS)}\",\"snippet\":\"\"}" for n in NEWS], ",")}]}]", 1)) }
+    .None
+}
+
+pub fn jobs_answer(now: i64) -> str { "[{\"items\":[${std.text.join(["{\"type\":\"google_jobs_item\",\"rank_group\":${i + 1},\"title\":${std.json.encode(JOBS[i].0)},\"employer_name\":${std.json.encode(JOBS[i].1)},\"location\":\"Whitby\",\"salary\":${std.json.encode(JOBS[i].2)},\"contract_type\":\"Part-time\",\"timestamp\":\"${iso_time(now - DAY_MS * (i.to_i64() + 1))}\",\"source_name\":\"via Night Jobs\",\"source_url\":\"https://night-jobs.example/${i + 1}\"}" for i in 0..JOBS.len()], ",")}]}]" }

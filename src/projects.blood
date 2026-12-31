@@ -3,11 +3,11 @@ namespace bloodseo
 
 /// Somebody who wants to be found for the same.
 @derive(std.Json, Eq)
-pub struct Known { pub site: str = "", pub note: str = "", pub name: str = "" }
+pub struct Known { pub site: str = "", pub note: str = "", pub name: str = "", pub role: str = "" }
 
 /// A piece of text about the project, by its name.
 @derive(std.Json, Eq)
-pub struct Note { pub name: str = "", pub text: str = "" }
+pub struct Note { pub name: str = "", pub text: str = "", pub title: str = "" }
 
 /// Something that was found out, and when.
 @derive(std.Json, Eq)
@@ -29,6 +29,8 @@ pub struct Project {
     pub rivals: Vec<Known> = []
     pub pages: Vec<Known> = []
     pub log: Vec<Noted> = []
+    /// Words to look into: the subjects that matter here.
+    pub topics: Vec<str> = []
     /// The property in Search Console and the one in Google Analytics.
     pub console: str = ""
     pub analytics: str = ""

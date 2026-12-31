@@ -225,9 +225,15 @@ pub fn judge(mut s: Said, p: Project) {
 }
 
 /// Asks one of them right now.
-pub fn ask_mind(m: Mind, prompt: str, k: Market, p: Project, again: bool) -> Said needs { Vault, Source, std.sys.Clock } {
+pub fn ask_mind(m: Mind, prompt: str, k: Market, p: Project, again: bool) -> Said needs { Vault, Source, std.sys.Clock } { ask_mind_so(m, prompt, k, p, again, "", false) }
+
+/// The same, as if from a country, and without looking on the web if it is `blind`. Only Perplexity and Claude can do that.
+pub fn ask_mind_so(m: Mind, prompt: str, k: Market, p: Project, again: bool, land: str, blind: bool) -> Said needs { Vault, Source, std.sys.Clock } {
     let q = mind_question(m, prompt, k, true)
     q.again = again
+    if m.queued == 0.0 {
+        if blind { q.body = q.body.replace("\"web_search\":true", "\"web_search\":false").replace(",\"force_web_search\":true", "") } else if land.len() == 2 { q.body = q.body.replace("\"web_search\":true", "\"web_search\":true,\"web_search_country_iso_code\":${std.json.encode(land.upper())}") }
+    }
     let r: Result<Answered, NoAnswer> = try ask(q)
     let s = match r {
         .Ok(a) => {
@@ -252,6 +258,8 @@ pub struct Prompt {
     pub text: str = ""
     pub topic: str = ""
     pub paused: bool = false
+    /// Its answers are kept, and don't count in the result.
+    pub quiet: bool = false
     pub at: i64 = 0
 }
 
@@ -280,6 +288,8 @@ pub struct AiRun {
     pub why: str = ""
     /// Through the queue, which is cheaper and slower.
     pub slow: bool = false
+    /// Only these questions, or all of them if it is empty.
+    pub only: Vec<str> = []
 }
 
 @derive(std.Json, Eq)
@@ -318,12 +328,14 @@ pub fn AiPlan.price(a: AiPlan, slow: bool) -> f64 {
     sum
 }
 
-pub fn start_round(p: Project, slow: bool, now: i64) -> Option<u64> needs { Vault } fails { std.sys.IoError } {
+pub fn start_round(p: Project, slow: bool, now: i64) -> Option<u64> needs { Vault } fails { std.sys.IoError } { start_some(p, slow, [], now)? }
+
+pub fn start_some(p: Project, slow: bool, only: Vec<str>, now: i64) -> Option<u64> needs { Vault } fails { std.sys.IoError } {
     let a = ai_plan(p)
-    let n = a.prompts.count({ x => !x.paused }) * a.minds.len()
+    let n = a.prompts.count({ x => !x.paused && (only.len() == 0 || only.contains("${x.id}")) }) * a.minds.len()
     if n == 0 || ai_runs(p).any({ r => r.state == "running" }) { return .None }
     let id = next_id()?
-    change<Vec<AiRun>, ()>(p.file("airuns.json"), [], { mut all => all.push(AiRun { id, at: now, all: n, slow }) })?
+    change<Vec<AiRun>, ()>(p.file("airuns.json"), [], { mut all => all.push(AiRun { id, at: now, all: n, slow, only: only.clone() }) })?
     add_job("ai", p.id, id, 0)?
     .Some(id)
 }
@@ -337,7 +349,7 @@ pub fn run_round(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> bool 
     let run = mine[0].clone()
     let said = answers_of(p, id)
     let all: Vec<(Prompt, Mind)> = []
-    for x in a.prompts { if !x.paused { for m in minds() { if a.minds.contains(m.id) && !said.any({ s => s.prompt == x.id && s.mind == m.id }) { all.push((x.clone(), m.clone())) } } } }
+    for x in a.prompts { if !x.paused && (run.only.len() == 0 || run.only.contains("${x.id}")) { for m in minds() { if a.minds.contains(m.id) && !said.any({ s => s.prompt == x.id && s.mind == m.id }) { all.push((x.clone(), m.clone())) } } } }
     let now_list = [x.clone() for x in all if !run.slow || x.1.queued == 0.0]
     let later = [x.clone() for x in all if run.slow && x.1.queued > 0.0]
     let cost = run.cost

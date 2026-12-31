@@ -32,12 +32,14 @@ pub struct ConsoleAsk {
     pub filters: Vec<str> = []
     pub kind: str = "web"
     pub fresh: bool = false
+    /// Only what Google's AI answers brought.
+    pub ai: bool = false
 }
 
 pub fn console_question(a: ConsoleAsk) -> Question {
     let filters = if a.filters.len() > 0 { ",\"dimensionFilterGroups\":[{\"groupType\":\"and\",\"filters\":[${std.text.join(a.filters, ",")}]}]" } else { "" }
     let by = if a.by.len() > 0 { ",\"dimensions\":${words_json(a.by)}" } else { "" }
-    free_question("$CONSOLE/${encode(a.site)}/searchAnalytics/query", "{\"startDate\":\"${a.from}\",\"endDate\":\"${a.to}\"$by,\"rowLimit\":${a.rows},\"startRow\":${a.start},\"type\":\"${a.kind}\"${if a.fresh { ",\"dataState\":\"all\"" } else { "" }}$filters}", 6 * HOUR_MS)
+    free_question("$CONSOLE/${encode(a.site)}/searchAnalytics/query", "{\"startDate\":\"${a.from}\",\"endDate\":\"${a.to}\"$by,\"rowLimit\":${a.rows},\"startRow\":${a.start},\"type\":\"${a.kind}\"${if a.fresh { ",\"dataState\":\"all\"" } else { "" }}${if a.ai { ",\"scope\":\"generativeAi\"" } else { "" }}$filters}", 6 * HOUR_MS)
 }
 
 /// Clicks, how often it was shown, and the average place, for one query, page or day.
