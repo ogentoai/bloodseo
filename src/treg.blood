@@ -50,8 +50,8 @@ pub enum NoAnswer {
     Refused { why: str },
     /// Something doesn't work right now.
     Down { why: str },
-    /// The line broke, so nobody knows whether this was paid.
-    Broken { why: str },
+    /// The line broke, so nobody knows whether this was paid. It surely wasn't if it was never `sent`.
+    Broken { why: str, sent: bool },
 }
 
 pub fn NoAnswer.say(e: NoAnswer) -> str {
@@ -61,7 +61,7 @@ pub fn NoAnswer.say(e: NoAnswer) -> str {
         .Limit { spent, limit, price } => "This costs about ${dollars(price)}, and today you already spent ${dollars(spent)} of the ${dollars(limit)} that you allow a day. You can change that on the page Costs."
         .Refused { why } => why.clone()
         .Down { why } => why.clone()
-        .Broken { why } => why.clone()
+        .Broken { why, .. } => why.clone()
     }
 }
 
@@ -161,6 +161,8 @@ pub struct Spent {
     pub why: str = ""
     pub cost: f64 = 0.0
     pub id: str = ""
+    /// There was never an answer, so nobody here knows whether this was paid. treg does.
+    pub maybe: bool = false
 }
 
 priv fn month_file(at: i64) -> str { "spent/${iso_day(at)[0..7]}.log" }
@@ -169,6 +171,17 @@ priv fn month_file(at: i64) -> str { "spent/${iso_day(at)[0..7]}.log" }
 pub fn spent_in(at: i64) -> Vec<Spent> needs { Vault } {
     let out: Vec<Spent> = []
     for line in Vault.read(month_file(at)).split("\n") { if line.len() > 0 { if read_json<Spent>(line) is .Some(s) { out.push(s) } } }
+    out
+}
+
+/// The months in which something was spent, such as `2026-12`, the latest first. The one of now is always there.
+pub fn spent_months(now: i64) -> Vec<str> needs { Vault } {
+    let out: Vec<str> = [iso_day(now)[0..7].clone()]
+    let files = Vault.list("spent")
+    for i in 0..files.len() {
+        let name = files[files.len() - 1 - i].replace(".log", "")
+        if name.len() == 7 && !out.contains(name) { out.push(name) }
+    }
     out
 }
 
@@ -185,6 +198,13 @@ priv struct Kept { at: i64, cost: f64 = 0.0, text: str }
 priv fn name_of(q: Question) -> str { std.enc.hex_str(std.hash.blake3("${q.path}\n${q.body}"))[0..32].clone() }
 priv fn kept_name(q: Question) -> str { "answers/${name_of(q)}.gz" }
 
+/// The answer that is here already and still good, so that asking costs nothing.
+pub fn fresh(q: Question, now: i64) -> Option<Answered> needs { Vault } {
+    if q.again { return .None }
+    if known(q) is .Some(a) { if now - a.at < q.keep && a.at >= q.since { return .Some(a) } }
+    .None
+}
+
 /// The answer that is here already, however old.
 pub fn known(q: Question) -> Option<Answered> needs { Vault } {
     let text = Vault.read_packed(kept_name(q))
@@ -199,27 +219,37 @@ pub fn known(q: Question) -> Option<Answered> needs { Vault } {
 /// A question that was sent and has no answer yet. If this program stops in the middle or the line breaks, it stays
 /// here. With the same label treg gives its answer for free the next time.
 @derive(std.Json, Eq)
-priv struct Open { name: str, label: str, price: f64 = 0.0, at: i64 = 0 }
+pub struct Open { pub name: str, pub label: str, pub price: f64 = 0.0, pub at: i64 = 0, pub path: str = "", pub why: str = "" }
 
 const OPEN: str = "open.json"
 /// treg forgets a label after a day.
 const LABEL_MS: i64 = 72_000_000
 
-/// Puts money aside for a question and gives its label. Nothing means that it would be too much for one day.
-priv fn set_aside(name: str, price: f64, limit: f64, now: i64) -> Option<str> needs { Vault } fails { std.sys.IoError } {
+/// Questions without an answer that aren't being asked right now. They may have been paid.
+pub fn unanswered(now: i64) -> Vec<Open> needs { Vault } { [x.clone() for x in load<Vec<Open>>(OPEN, []) if x.price > 0.0 && now - x.at > 600_000] }
+
+/// Puts money aside for a question. Gives its label, and whether it was asked before without an answer. Nothing means that
+/// it would be too much for one day.
+priv fn set_aside(q: Question, price: f64, limit: f64, now: i64) -> Option<(str, bool)> needs { Vault } fails { std.sys.IoError } {
     let spent = spent_today(now)
-    change<Vec<Open>, Option<str>>(OPEN, [], { mut all =>
+    let name = name_of(q)
+    let late: Vec<Open> = []
+    let out = change<Vec<Open>, Option<(str, bool)>>(OPEN, [], { mut all =>
+        late = [x.clone() for x in all if now - x.at >= LABEL_MS]
         all.retain({ x => now - x.at < LABEL_MS })
         let sum = spent + price
         for x in all {
-            if x.name == name { return .Some(x.label.clone()) }
+            if x.name == name { return .Some((x.label.clone(), true)) }
             sum += x.price
         }
         if price > 0.0 && sum > limit + 0.000001 { return .None }
         let label = "bloodseo-${std.enc.hex_str(std.hash.blake3("$now $name"))[0..32]}"
-        all.push(Open { name: name.clone(), label: label.clone(), price, at: now })
-        .Some(label)
+        all.push(Open { name: name.clone(), label: label.clone(), price, at: now, path: q.path.clone(), why: q.why.clone() })
+        .Some((label, false))
     })?
+    // What never got an answer stays in the books, on the day that it was asked.
+    for x in late { Vault.append(month_file(x.at), std.json.encode(Spent { at: x.at, path: x.path.clone(), why: x.why.clone(), cost: x.price, maybe: true }))? }
+    out
 }
 
 /// The answer is safe, so the next time it is a new question.
@@ -231,14 +261,18 @@ pub fn let_go(q: Question) needs { Vault } {
 /// Asks, unless there is a good answer already.
 pub fn ask(q: Question) -> Answered needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
     let now = now_ms()
-    if !q.again { if known(q) is .Some(a) { if now - a.at < q.keep && a.at >= q.since { return a } } }
+    if fresh(q, now) is .Some(a) { return a }
     let price = q.cost()
     let label = ""
+    let before = false
     if price > 0.0 {
         let limit = settings().limit
-        let set: Result<Option<str>, std.sys.IoError> = try set_aside(name_of(q), price, limit, now)
+        let set: Result<Option<(str, bool)>, std.sys.IoError> = try set_aside(q, price, limit, now)
         match set {
-            .Ok(.Some(l)) => label = l.clone()
+            .Ok(.Some(l)) => {
+                label = l.0.clone()
+                before = l.1
+            }
             .Ok(.None) => fail NoAnswer.Limit { spent: spent_today(now), limit, price }
             .Err(_) => fail NoAnswer.Down { why: "The disk of this computer doesn't take anything anymore, so nothing was asked." }
         }
@@ -247,7 +281,10 @@ pub fn ask(q: Question) -> Answered needs { Vault, Source, std.sys.Clock } fails
     let got: Result<Fetched, NoAnswer> = try Source.fetch(q.path, q.body, price * 1.5 + 0.002, q.secs, label)
     let f = match got {
         .Ok(x) => x
-        .Err(NoAnswer.Broken { why }) => fail NoAnswer.Down { why }
+        .Err(NoAnswer.Broken { why, sent }) => {
+            if !sent && !before { let_go(q) }
+            fail NoAnswer.Down { why }
+        }
         .Err(e) => {
             let_go(q)
             fail e
@@ -284,7 +321,7 @@ priv fn again(e: NoAnswer) -> NoAnswer {
         .Limit { spent, limit, price } => .Limit { spent, limit, price }
         .Refused { why } => .Refused { why: why.clone() }
         .Down { why } => .Down { why: why.clone() }
-        .Broken { why } => .Broken { why: why.clone() }
+        .Broken { why, sent } => .Broken { why: why.clone(), sent }
     }
 }
 
@@ -325,18 +362,21 @@ pub layer Source.Treg(move other: str, move door: str): Source needs { Vault, We
         if body.len() > 0 { l.headers.push(("Content-Type", "application/json")) }
         if label.len() > 0 { l.headers.push(("Idempotency-Key", label.clone())) }
         let tries: u64 = 0
+        let sent = false
         loop {
             tries += 1
             let r: Result<Back, Unreachable> = try Web.send(l)
             match r {
                 .Ok(b) => {
+                    sent = true
                     let secs = wait_for(b, tries)
                     if secs == 0 || tries >= 5 { return read_treg(b, path)? }
                     std.sys.Clock.sleep(std.time.millis(secs.to_i64() * 1000))
                 }
                 .Err(e) => {
+                    if !e.never { sent = true }
                     // Without a label we can't know whether it is paid twice.
-                    if tries >= 3 || e.late || label.len() == 0 { fail NoAnswer.Broken { why: if e.late { "treg took longer than $secs seconds. Ask again: if the answer came after all, you don't pay for it again." } else { "treg can't be reached: ${e.why}" } } }
+                    if tries >= 3 || e.late || label.len() == 0 { fail NoAnswer.Broken { sent, why: if e.late { "treg took longer than $secs seconds. Ask again: if the answer came after all, you don't pay for it again." } else { "treg can't be reached: ${e.why}" } } }
                     std.sys.Clock.sleep(std.time.millis(1000))
                 }
             }
@@ -425,7 +465,7 @@ priv fn read_treg(b: Back, path: str) -> Fetched fails { NoAnswer } {
         if b.status == 429 || b.status >= 500 || (!google && b.status >= 401 && b.status <= 403) { .Down { why: "$who can't answer right now (${b.status})${if said.len() > 0 { ": $said" } else { "" }}" } } else { .Refused { why: "$who says no (${b.status})${if said.len() > 0 { ": $said" } else { "" }}" } }
     }
     // With the same label it may still come.
-    if b.status == 409 || code.starts_with("idempotency_") || (b.status >= 500 && b.header("x-treg-call-id").len() == 0) { fail NoAnswer.Broken { why: no.say() } }
+    if b.status == 409 || code.starts_with("idempotency_") || (b.status >= 500 && b.header("x-treg-call-id").len() == 0) { fail NoAnswer.Broken { why: no.say(), sent: true } }
     if f.micro == 0 { fail no }
     f.wrong = .Some(no)
     f
@@ -463,11 +503,11 @@ pub layer Source.Says(move text: str, micro: u64): Source {
     fn is_demo() -> bool { true }
 }
 
-/// A source whose line breaks after every question.
-pub layer Source.Breaks: Source needs { Vault } {
+/// A source whose line breaks after every question, or before it.
+pub layer Source.Breaks(sent: bool): Source needs { Vault } {
     fn fetch(_path: str, _body: str, _most: f64, _secs: u64, label: str) -> Fetched fails { NoAnswer } {
         Vault.append("labels", label) ?? ()
-        fail NoAnswer.Broken { why: "Nobody knows." }
+        fail NoAnswer.Broken { why: "Nobody knows.", sent }
     }
     fn purse(_token: str) -> Purse fails { NoAnswer } { Purse {} }
     fn is_demo() -> bool { true }
@@ -500,7 +540,13 @@ test "a question that broke off keeps its label and its money" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed } { provide { Vault.Disk("/d") } {
         change<Settings, ()>("settings.json", Settings {}, { mut s => s.limit = 0.03 })?
         let q = Question { path: "dataforseo/backlinks/summary/live", body: "[]" }
-        provide { Source.Breaks } {
+        // A question that never left doesn't take money from the day.
+        provide { Source.Breaks(false) } {
+            let _: Option<Answered> = try ask(q)
+            assert !Vault.read(OPEN).contains("bloodseo-")
+            Vault.remove("labels")
+        }
+        provide { Source.Breaks(true) } {
             let r: Result<Answered, NoAnswer> = try ask(q)
             assert r is .Err(NoAnswer.Down { why }) && why == "Nobody knows."
             let _: Option<Answered> = try ask(q)
@@ -510,6 +556,11 @@ test "a question that broke off keeps its label and its money" {
             let other: Result<Answered, NoAnswer> = try ask(Question { path: q.path.clone(), body: "[1]" })
             assert other is .Err(NoAnswer.Limit { .. })
         }
+        // It keeps its label when the line is gone altogether, because the first time it may have arrived.
+        provide { Source.Breaks(false) } {
+            let _: Option<Answered> = try ask(q)
+            assert Vault.read(OPEN).contains("bloodseo-")
+        }
         provide { Source.Says(good, 24_000) } {
             let held = Question { path: q.path.clone(), body: "[]", hold: true }
             let _ = ask(held)?
@@ -517,6 +568,21 @@ test "a question that broke off keeps its label and its money" {
             let_go(held)
             assert !Vault.read(OPEN).contains("bloodseo-") && spent_today(now_ms()) == 0.024
         }
+    } }
+}
+
+test "what never got an answer stays in the books" {
+    provide { std.sys.MemFs } { provide { Vault.Disk("/d") } {
+        let t = 1_800_000_000_000
+        let q = Question { path: "dataforseo/backlinks/summary/live", body: "[]", why: "Links to x" }
+        assert set_aside(q, 0.024, 5.0, t)? is .Some((_, false))
+        assert set_aside(q, 0.024, 5.0, t + HOUR_MS)? is .Some((_, true))
+        assert unanswered(t + 60_000).len() == 0 && unanswered(t + HOUR_MS)[0].why == "Links to x"
+        let other = Question { path: q.path.clone(), body: "[1]" }
+        assert set_aside(other, 0.024, 5.0, t + DAY_MS)? is .Some((_, false))
+        let was = spent_in(t)
+        assert was.len() == 1 && was[0].maybe && was[0].cost == 0.024 && was[0].at == t && spent_today(t) == 0.024
+        assert set_aside(q, 0.024, 5.0, t + DAY_MS)? is .Some((_, false)) && spent_in(t).len() == 1
     } }
 }
 

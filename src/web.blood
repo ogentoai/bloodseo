@@ -17,8 +17,9 @@ pub struct Back {
     pub body: str = ""
 }
 
-/// `late` is when it took too long, so that it may be done after all.
-pub struct Unreachable { pub why: str, pub late: bool = false }
+/// `late` is when it took too long, so that it may be done after all. `never` is when nothing was sent for sure, because
+/// there was no line.
+pub struct Unreachable { pub why: str, pub late: bool = false, pub never: bool = false }
 
 pub fn Back.header(b: Back, name: str) -> str {
     for (k, v) in b.headers { if k == name { return v.clone() } }
@@ -112,10 +113,12 @@ pub layer Web.Curl(zips: bool): Web needs { std.sys.Process } {
             c.write_all(std.bytes.of_str(curl_settings(l, zips))) ?? ()
             c.close_stdin()
             c.close()?
-        } catch { std.sys.IoError { .. } => fail Unreachable { why: "curl didn't start" } }
+        } catch { std.sys.IoError { .. } => fail Unreachable { why: "curl didn't start", never: true } }
         let b: Option<Back> = read_back(out.stdout)
-        // 28 is when the time is up.
-        b ?? fail Unreachable { why: if out.stderr.trim().len() > 0 { out.stderr.trim().replace("curl: ", "") } else { "There was no answer" }, late: out.status == .Code { code: 28 } }
+        // 28 is when the time is up. 5, 6, 7, 35 and 60 are for an address that isn't found, a computer that isn't there, and
+        // a line that isn't safe.
+        let code: i64 = if out.status is .Code { code } { code.to_i64() } else { -1 }
+        b ?? fail Unreachable { why: if out.stderr.trim().len() > 0 { out.stderr.trim().replace("curl: ", "") } else { "There was no answer" }, late: code == 28, never: code == 5 || code == 6 || code == 7 || code == 35 || code == 60 }
     }
 }
 
@@ -126,7 +129,7 @@ pub layer Web.Own: Web needs { http.Client } {
         let r = http.ClientRequest.new(method, l.url)
         for (k, v) in l.headers {
             let more: Option<http.ClientRequest> = try r.with_added_header(k, v)
-            r = more ?? fail Unreachable { why: "The question couldn't be written down" }
+            r = more ?? fail Unreachable { why: "The question couldn't be written down", never: true }
         }
         if l.body.len() > 0 { r = r.with_bytes_body(std.bytes.of_str(l.body)) }
         r = r.with_timeout(http.ClientTimeout { connect_ms: 15_000, headers_ms: l.secs * 1000, total_ms: l.secs * 1000, idle_ms: l.secs * 1000 })
@@ -139,7 +142,10 @@ pub layer Web.Own: Web needs { http.Client } {
                 }
                 b
             }
-            .Err(e) => fail Unreachable { why: e.describe(), late: e.describe().lower().contains("timed out") || e.describe().lower().contains("timeout") }
+            .Err(e) => {
+                let never = if e is .Request { kind, .. } { match kind { .Connect { .. } | .Dns { .. } | .Tls { .. } | .InvalidUrl { .. } | .InvalidHeader { .. } | .Insecure | .PrivateAddress { .. } => true, _ => false } } else { false }
+                fail Unreachable { why: e.describe(), late: e.describe().lower().contains("timed out") || e.describe().lower().contains("timeout"), never }
+            }
         }
     }
 }

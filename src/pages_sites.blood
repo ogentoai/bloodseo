@@ -23,8 +23,14 @@ priv fn wanted(v: View) -> Wanted {
     Wanted { rows: ROWS, by: if by.len() > 0 { by } else { "visits" }, has: v.ask.get("has"), best: v.ask.num("best", 0), worst: v.ask.num("worst", 0), least: v.ask.num("least", 0) }
 }
 
-/// Asks some questions at the same time. The first that goes wrong is the answer.
-pub fn ask_together(list: Vec<Question>, again: bool) -> Option<str> needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
+/// Asks some questions at the same time, if they cost what stood on the button. The first that goes wrong is the answer.
+pub fn ask_together(v: View, list: Vec<Question>) -> Option<str> needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
+    let again = v.ask.get("again") == "1"
+    if v.fine("", cost_of(list, again, v.ask.now), "$$") is .Some(no) { return .Some(no) }
+    ask_all(list, again)
+}
+
+pub fn ask_all(list: Vec<Question>, again: bool) -> Option<str> needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
     let all = std.tasks.run_workers(list.len(), { i =>
         let q = list[i].clone()
         q.again = again
@@ -51,7 +57,7 @@ pub fn sites_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock
             let _: Option<bool> = try change_project(v.p.id, { mut p => if !p.rivals.any({ r => r.site == site }) { p.rivals.push(Known { site: site.clone() }) } })
             return see_other("${v.to("/sites")}?$query")
         }
-        bad = ask_together(if v.ask.get("do") == "past" { site_questions("past", q, m, v) } else { list }, v.ask.get("again") == "1")
+        bad = ask_together(v, if v.ask.get("do") == "past" { site_questions("past", q, m, v) } else { list })
         if bad is .None { return see_other("${v.to("/sites")}?$query") }
     }
     let here = "${v.to("/sites")}?q=${encode(q)}${market_query(m)}"
@@ -61,10 +67,7 @@ pub fn sites_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock
     let kept = mine || v.p.rivals.any({ r => r.site == site })
     let out = "<div class=\"top\"><h1>${esc(clip(if is_page(q) { q } else { site }, 80))}</h1>${if kept { "" } else { "<form method=\"post\" action=\"${esc("${v.to("/sites")}?$query")}\">${hidden("do", "keep")}<button class=\"quiet\">Keep as a competitor</button></form>" }}<form class=\"line\"><input name=\"q\" placeholder=\"Another website\" aria-label=\"Another website\" required><button class=\"quiet\">Look</button></form></div><div style=\"margin-bottom:22px\">${tabs(links, name)}</div>${no_answer(bad)}"
     let answers: Vec<Answered> = []
-    let price: f64 = 0.0
-    for x in list {
-        if known(x) is .Some(a) { answers.push(a) } else { price += x.cost() }
-    }
+    for x in list { if known(x) is .Some(a) { answers.push(a) } }
     let ready = answers.len() == list.len()
     if ready {
         out.push(match tab {
@@ -74,10 +77,10 @@ pub fn sites_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock
             "compare" => compare_part(v, site, m, read_gap(answers[0].json), here)
             _ => standing_part(v, q, m, read_standing(answers[0].json), read_ranked(answers[1].json), here)
         })
-    } else if price == 0.0 { for x in list { price += x.cost() } }
+    }
     let old = if ready { v.ask.now - answers[0].at } else { 0 }
     let label = if ready { "Ask again" } else { match tab { "words" => "Ask for its keywords", "pages" => "Ask for its pages", "rivals" => "Ask who its competitors are", "compare" => "Compare", _ => "Look it up" } }
-    if ready { for x in list { price += x.cost() } }
+    let price = cost_of(list, ready, v.ask.now)
     if !ready || old > DAY_MS { out.push("<form method=\"post\" action=\"${esc("${v.to("/sites")}?$query")}\" class=\"line\" style=\"margin-top:22px\">${hidden("again", if ready { "1" } else { "0" })}${pay(label, price)}${if ready { asked_at(answers[0].at, v.ask.now) } else { "<span class=\"soft\">In ${esc(m.name())}</span>" }}</form>") }
     v.page(site, "/sites", out)
 }

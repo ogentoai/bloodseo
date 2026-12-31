@@ -61,7 +61,8 @@ pub fn keywords_page(v: View) -> http.Response needs { Vault, Source, std.sys.Cl
     let q = tidy(v.ask.get("q"))
     let m = v.market()
     let bad: Option<str> = .None
-    if v.ask.post && q.len() > 0 {
+    if v.ask.post && q.len() > 0 { bad = v.fine("", ideas_price(IDEAS), "$$") }
+    if v.ask.post && q.len() > 0 && bad is .None {
         let r: Result<(Vec<Idea>, f64), NoAnswer> = try ask_ideas(q, m, IDEAS, v.ask.get("again") == "1", IdeaWish {})
         match r {
             .Ok(_) => return see_other("${v.to("/keywords")}?q=${encode(q)}${market_query(m)}")
@@ -132,28 +133,26 @@ pub fn keyword_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clo
     let m = v.market()
     let device = if v.ask.get("device") == "mobile" { "mobile" } else { "desktop" }
     if q.len() == 0 { return see_other(v.to("/keywords")) }
-    let numbers = overview_question([q.clone()], m)
     let results = search_question(q, m, device, 20)
+    let numbers = numbers_questions([q.clone()], m)
+    let list = numbers.clone()
+    list.push(results.clone())
     let here = "${v.to("/keyword")}?q=${encode(q)}${market_query(m)}"
     let bad: Option<str> = .None
     if v.ask.post {
-        numbers.again = v.ask.get("again") == "1"
-        results.again = numbers.again
-        let both = std.tasks.run_workers(2, { i =>
-            let r: Result<Answered, NoAnswer> = try ask(if i == 0 { numbers } else { results })
-            r
-        })
-        for r in both { if r is .Err(e) { bad = .Some(e.say()) } }
+        bad = ask_together(v, list)
         if bad is .None { return see_other("$here&device=$device") }
     }
-    let a = known(numbers)
     let b = known(results)
-    let price = numbers.cost() + results.cost()
+    let told: Vec<Json> = []
+    for x in numbers { if known(x) is .Some(a) { told.push(a.json) } }
+    let old = if b is .Some(x) { v.ask.now - x.at > DAY_MS } else { false }
+    let price = cost_of(list, old, v.ask.now)
     let out = "<div class=\"top\"><h1>${esc(q)}</h1>${tabs([("$here&device=desktop", "Computer"), ("$here&device=mobile", "Phone")], if device == "mobile" { "Phone" } else { "Computer" })}</div>"
     out.push(no_answer(bad))
     // What a list of ideas said about it is there without asking.
     let w = Word { word: q.clone() }
-    if a is .Some(x) { for y in read_overview(x.json) { w = y.clone() } } else { for s in saved_words(v.p) { if s.w.word == q && s.market == m { w = s.w.clone() } } }
+    if told.len() == numbers.len() { w = read_numbers(told, [q.clone()], m)[0].clone() } else { for s in saved_words(v.p) { if s.w.word == q && s.market == m { w = s.w.clone() } } }
     out.push("<div class=\"stack\">")
     if w.volume is .Some(_) || w.hard is .Some(_) {
         out.push("<div class=\"figures\">${figure(show_volume(w.volume), "searches a month in ${esc(m.name())}")}${if w.hard is .Some(h) { figure(show_num(h), "of 100 for difficulty${how_hard(h)}") } else { "" }}${if w.cpc is .Some(c) { figure(dollars(c), "for a click on an ad") } else { "" }}${if w.intent.len() > 0 { figure(intent_says(w.intent), "is what most people want") } else { "" }}</div>")
@@ -162,8 +161,8 @@ pub fn keyword_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clo
     if b is .Some(x) {
         out.push("<section><header><h2>Who is found</h2>${asked_at(x.at, v.ask.now)}</header>${hit_list(v, read_hits(x.json), m)}</section>")
     }
-    if a is .None || b is .None || v.ask.now - (if b is .Some(x) { x.at } else { 0 }) > DAY_MS {
-        out.push("<form method=\"post\" action=\"${esc("$here&device=$device")}\" class=\"line\">${hidden("q", q)}${hidden("again", if b is .Some(_) { "1" } else { "0" })}${hidden("device", device)}${hidden("country", "${m.country}")}${hidden("lang", m.lang)}${pay(if b is .Some(_) { "Ask again" } else { "Look it up" }, price)}<span class=\"soft\">The numbers of this keyword, and the first 20 results in Google.</span></form>")
+    if price > 0.0 {
+        out.push("<form method=\"post\" action=\"${esc("$here&device=$device")}\" class=\"line\">${hidden("q", q)}${hidden("again", if old { "1" } else { "0" })}${hidden("device", device)}${hidden("country", "${m.country}")}${hidden("lang", m.lang)}${hidden("place", m.place)}${pay(if old { "Ask again" } else { "Look it up" }, price)}<span class=\"soft\">The numbers of this keyword, and the first 20 results in Google.</span></form>")
     }
     out.push("</div>")
     v.page(q, "/keywords", out)
@@ -217,7 +216,7 @@ pub fn saved_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock
     let bad: Option<str> = .None
     if v.ask.post {
         let r: Result<(), str> = change_saved(v)
-        match r { .Ok(_) => return see_other(v.to("/saved")), .Err(why) => bad = .Some(why.clone()) }
+        match r { .Ok(_) => return see_other("${v.to("/saved")}?tag=${encode(v.ask.get("tag"))}&by=${encode(v.ask.get("by"))}"), .Err(why) => bad = .Some(why.clone()) }
     }
     let tag = v.ask.get("tag")
     let by = v.ask.get("by")
@@ -240,20 +239,21 @@ pub fn saved_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock
     out.push("<form method=\"post\"><div class=\"scroll\"><table class=\"table\"><thead><tr><th><input type=\"checkbox\" data-all aria-label=\"Tick all\"></th><th>Keyword</th>")
     for (id, name) in [("volume", "Searches a month"), ("hard", "Difficulty"), ("cpc", "Price of a click")] { out.push("<th class=\"n${if id == "cpc" { " wide" } else { "" }}\"><a href=\"${esc("${v.to("/saved")}?tag=${encode(tag)}&by=$id")}\"${if id == by { " aria-current=\"true\"" } else { "" }}>$name</a></th>") }
     out.push("<th class=\"wide\">People want to</th><th class=\"wide\">Where</th><th class=\"wide\">Tags</th></tr></thead><tbody>")
-    let unknown: u64 = 0
     for s in rows {
-        if s.w.volume is .None { unknown += 1 }
         let to = esc("${v.to("/keyword")}?q=${encode(s.w.word)}${market_query(s.market)}")
         out.push("<tr data-to=\"$to\"><td><input type=\"checkbox\" name=\"id\" value=\"${s.id}\" aria-label=\"Tick ${esc(s.w.word)}\"></td><td><a href=\"$to\">${esc(s.w.word)}</a></td><td class=\"n\">${show_volume(s.w.volume)}</td><td class=\"n\">${vial(s.w.hard)}</td><td class=\"n wide\">${show_cpc(s.w.cpc)}</td><td class=\"wide\">${intent_says(s.w.intent)}</td><td class=\"wide small\">${esc(s.market.name())}</td><td class=\"wide\"><span class=\"tags\">${std.text.join(["<span class=\"tag\">${esc(t)}</span>" for t in s.tags], "")}</span></td></tr>")
     }
-    out.push("</tbody></table></div><div class=\"line\" style=\"margin:14px 0 34px\"><button class=\"quiet\" name=\"do\" value=\"remove\">Remove the ticked ones</button><input name=\"tags\" placeholder=\"Tags, with commas\" aria-label=\"Tags\"><button class=\"quiet\" name=\"do\" value=\"tag\">Tag the ticked ones</button>")
-    if unknown > 0 { out.push("<button class=\"pay\" name=\"do\" value=\"numbers\">Ask the numbers of $unknown<span>${about(numbers_price(unknown))}</span></button>") }
+    out.push("</tbody></table></div><div class=\"line\" style=\"margin:14px 0 34px\"><input name=\"tags\" placeholder=\"Tags, with commas\" aria-label=\"Tags\"><button class=\"quiet\" name=\"do\" value=\"tag\">Tag the ticked ones</button><button class=\"quiet\" name=\"do\" value=\"remove\">Remove the ticked ones</button>")
+    let unknown = unknown_words(v.p, tag)
+    let (n, price): (u64, f64) = (0, 0.0)
+    for (m, words) in unknown {
+        n += words.len()
+        price += numbers_price(words, m)
+    }
+    if n > 0 { out.push(pay_for("numbers", "Ask the numbers of $n", price, [], "$$")) }
     out.push("</div></form><details class=\"aside\"><summary>Add more</summary>$add</details>")
     v.page("Saved keywords", "/saved", out)
 }
-
-/// DataForSEO takes 700 keywords at a time.
-pub fn numbers_price(n: u64) -> f64 { ((n + 699) / 700).to_f64() * 0.012 + n.to_f64() * 0.00012 }
 
 priv fn change_saved(v: View) -> Result<(), str> needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
     let m = v.market()
@@ -276,8 +276,14 @@ priv fn change_saved(v: View) -> Result<(), str> needs { Vault, Source, std.sys.
         "remove" => try change<Vec<Saved>, ()>(file, [], { mut all => all.retain({ s => !ids.contains(s.id) }) })
         "tag" => try change<Vec<Saved>, ()>(file, [], { mut all => for i in 0..all.len() { if ids.contains(all[i].id) { for t in tags { if !all[i].tags.contains(t) { all[i].tags.push(t.clone()) } } } } })
         "numbers" => {
-            let r: Result<u64, NoAnswer> = try ask_numbers(v.p)
-            if r is .Err(e) { return .Err(e.say()) }
+            let list = unknown_words(v.p, v.ask.get("tag"))
+            let price: f64 = 0.0
+            for (m, words) in list { price += numbers_price(words, m) }
+            if v.fine("numbers", price, "$$") is .Some(no) { return .Err(no) }
+            for (m, words) in list {
+                let r: Result<Vec<Word>, NoAnswer> = try ask_words(v.p, words, m)
+                if r is .Err(e) { return .Err(e.say()) }
+            }
             .Some(())
         }
         _ => .Some(())
@@ -290,39 +296,29 @@ priv fn find_word(have: Vec<Idea>, word: str) -> Word {
     Word { word: word.clone() }
 }
 
-/// Asks the numbers of saved keywords that have none.
-pub fn ask_numbers(p: Project) -> u64 needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
-    let markets: Vec<Market> = []
-    for s in saved_words(p) { if s.w.volume is .None && !markets.contains(s.market) { markets.push(s.market.clone()) } }
-    let n: u64 = 0
-    for m in markets {
-        let words: Vec<str> = [s.w.word.clone() for s in saved_words(p) if s.w.volume is .None && s.market == m]
-        n += ask_words(p, words, m)?.len()
+/// The saved keywords without numbers, by where people search. With a tag it is only the ones with that tag.
+priv fn unknown_words(p: Project, tag: str) -> Vec<(Market, Vec<str>)> needs { Vault } {
+    let out: Vec<(Market, Vec<str>)> = []
+    for s in saved_words(p) {
+        if s.w.volume is .Some(_) || (tag.len() > 0 && !s.tags.contains(tag)) { continue }
+        let at = out.len()
+        for i in 0..out.len() { if out[i].0 == s.market { at = i } }
+        if at == out.len() { out.push((s.market.clone(), [])) }
+        out[at].1.push(s.w.word.clone())
     }
-    n
+    out
 }
 
 /// Asks what is known about some keywords, and keeps it with the ones that are saved.
 pub fn ask_words(p: Project, words: Vec<str>, m: Market) -> Vec<Word> needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
     let out: Vec<Word> = []
-    let at: u64 = 0
-    while at < words.len() {
-        let some: Vec<str> = [words[i].clone() for i in at..std.num.min(at + 700, words.len())]
-        at += some.len()
-        let national = read_overview(ask(overview_question(some, m))?.json)
-        // In one city the number of searches is another one. Difficulty and intent are the same everywhere in a country.
-        let local = if m.place.len() > 0 { read_volumes(ask(volume_question(some, m))?.json) } else { [] }
-        for x in some {
-            let w = Word { word: x.clone(), volume: .Some(0.0) }
-            for y in national { if y.word == x { w = y.clone() } }
-            for y in local { if y.word == x {
-                w.volume = y.volume
-                w.cpc = y.cpc
-                w.months = y.months.clone()
-                w.month = y.month
-            } }
-            out.push(move w)
+    for some in in_parts(words) {
+        let answers: Vec<Json> = []
+        for q in numbers_questions(some, m) {
+            let a = ask(q)?
+            answers.push(a.json.clone())
         }
+        for w in read_numbers(answers, some, m) { out.push(w.clone()) }
     }
     let saved: Option<()> = try change<Vec<Saved>, ()>(p.file("words.json"), [], { mut all =>
         for i in 0..all.len() { for w in out { if all[i].w.word == w.word && all[i].market == m { all[i].w = w.clone() } } }

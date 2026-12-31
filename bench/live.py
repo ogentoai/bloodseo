@@ -2,13 +2,13 @@
 """Works with a stand-in for treg that loses answers, says no and is slow, and kills the program in the middle of its work.
 In the end the books have to agree: every question was paid once, and every cent is on the page Costs.
 
-    python3 bench/live.py ./bloodseo [first|ranks|rounds]
+    python3 bench/live.py ./bloodseo [first|ranks|lost|rounds]
 
-Nothing leaves this computer. The three parts run next to each other, each with its own stand-in, in about a minute."""
+Nothing leaves this computer. The four parts run next to each other, each with its own stand-in, in about a minute."""
 import collections, concurrent.futures, http.cookiejar, json, os, re, signal, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 program, here = os.path.abspath(sys.argv[1]), os.path.dirname(os.path.abspath(__file__))
-PARTS = ('first', 'ranks', 'rounds')
+PARTS = ('first', 'ranks', 'lost', 'rounds')
 if len(sys.argv) < 3:
     all_ = [subprocess.Popen([sys.executable, '-I', __file__, program, x]) for x in PARTS]
     sys.exit(max(x.wait() for x in all_))
@@ -58,6 +58,8 @@ def call(tool, **args):
 
 
 def page(path, **form):
+    # What the person read on the button: more than it costs
+    if form: form = {**{'ok' + x: 99 for x in ('', 'month', form.get('do', ''))}, **form}
     try:
         r = jar.open(home + path, urllib.parse.urlencode(form, doseq=True).encode() if form else None, timeout=45)
         return r.status, r.read().decode()
@@ -129,18 +131,30 @@ try:
         want('every keyword was looked up on both devices', [len(r['rows']) for r in rows] == [len(words)] * 2 and not any(r['missed'] for r in rows), [(len(r['rows']), r['missed']) for r in rows])
         want('three batches were paid', len(paid('organic/task_post')) == 3, len(paid('organic/task_post')))
 
+    if part == 'lost':
+        # The button is pressed three times at once, the answer gets lost, keywords come along, the program is killed, and the computer sleeps for hours
+        words = ['wooden stake', 'holy water', 'garlic', 'silver bullets', 'coffin nails']
+        t = re.search(r'tracker (\d+)', call('create_rank_tracker', devices='both', **p)[0])[1]; call('add_rank_tracking_keywords', trackerId=t, keywords=words, **p)
+        treg('/mode/lossy'); press = lambda _: page(f'/{P}/rankings?id={t}', do='check', id=t); list(concurrent.futures.ThreadPoolExecutor(3).map(press, range(3)))
+        until('a batch without an answer', lambda: paid('organic/task_post')); call('add_rank_tracking_keywords', trackerId=t, keywords=['hawthorn', 'mirror'], **p); kill()
+        now = f'{folder}/p{P}/ranks/{t}.now.json'; x = json.load(open(now)); x['at'] -= 4 * 3600_000; json.dump(x, open(now, 'w')); treg('/mode/fine'); start()
+        log = f'{folder}/p{P}/ranks/{t}.log'; until('the check', lambda: os.path.exists(log) and open(log).read().count('\n') == 2); rows = [json.loads(l) for l in open(log)]
+        want('the check is whole', all(len(x['rows']) >= len(words) and not x['missed'] for x in rows), [(len(x['rows']), x['missed']) for x in rows])
+        want('the batch that got lost was paid once', len(paid('organic/task_post')) == 1 + (len(rows[0]['rows']) > len(words)), len(paid('organic/task_post')))
+
     if part == 'rounds':
         # AI answers, a map and reviews at the same time, and killed in the middle
         call('save_ai_visibility_tracker', engines=['chatgpt', 'gemini', 'google_ai_overview', 'google_ai_mode', 'perplexity', 'claude'], prompts=[{'text': f'Is a {w} enough against {n} vampires?'} for w in ('stake', 'bottle of holy water') for n in ('two', 'three', 'four')], **p)
         call('set_ai_visibility_schedule', enabled=True, scheduleInterval='daily', **p)
         kill(signal.SIGTERM); x = json.load(open(f'{folder}/p{P}/ai.json')); x['rhythm']['next'] = 1; json.dump(x, open(f'{folder}/p{P}/ai.json', 'w'))
         json.dump({'place': {'name': 'Van Helsing Supplies', 'cid': '13', 'lat': 54.4858, 'lng': -.6206}, 'words': [{'id': 901, 'word': 'holy water'}, {'id': 902, 'word': 'garlic'}], 'size': 5, 'km': 1}, open(f'{folder}/p{P}/maps.json', 'w'))
-        start(); page(f'/{P}/local', do='look'); page(f'/{P}/local?tab=reviews', do='reviews')
+        start(); list(concurrent.futures.ThreadPoolExecutor(4).map(lambda x: page(f'/{P}/local', do=x), ('look', 'look', 'reviews', 'reviews')))
         until('the map is asked', lambda: paid('maps/task_post')); kill(); start(); time.sleep(3); kill(); start()
         until('the round', lambda: json.load(open(f'{folder}/p{P}/airuns.json'))[0]['state'] != 'running')
         run = json.load(open(f'{folder}/p{P}/airuns.json'))[0]; want('all six answer every question', run['state'] == 'done' and run['done'] == 36 and run['failed'] == 0, run)
         until('the map', lambda: os.path.exists(f'{folder}/p{P}/maps/902.log')); m = json.loads(open(f'{folder}/p{P}/maps/902.log').read().split('\n')[0]); want('every point of the map', len(m['places']) == 25 and 999 not in m['places'], m['places'])
         until('the reviews', lambda: os.path.exists(f'{folder}/p{P}/maps/reviews.json')); want('reviews', len(json.load(open(f'{folder}/p{P}/maps/reviews.json'))['rows']) > 5)
+        want('one map and one time the reviews, although both buttons were pressed twice', [len(paid(x + '/task_post')) for x in ('maps', 'reviews')] == [1, 1], [len(paid(x + '/task_post')) for x in ('maps', 'reviews')])
 
     until('no more jobs', lambda: not os.listdir(folder + '/todo')); secs = kill(signal.SIGTERM); want('it stops at once', secs < 4, secs)
 

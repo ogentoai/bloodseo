@@ -124,6 +124,60 @@ pub fn volume_question(words: Vec<str>, m: Market) -> Question {
     }
 }
 
+/// What has to be asked for the numbers of some keywords, at most 700 of them. In one city the number of searches is another
+/// one than in the country. And about some countries nothing is known but how often something is searched.
+pub fn numbers_questions(words: Vec<str>, m: Market) -> Vec<Question> {
+    let out: Vec<Question> = []
+    if country(m.country).full { out.push(overview_question(words, m)) }
+    if m.place.len() > 0 || !country(m.country).full { out.push(volume_question(words, m)) }
+    out
+}
+
+/// The numbers in the answers to those questions, for every keyword. What nobody searches for has 0.
+pub fn read_numbers(answers: Vec<Json>, words: Vec<str>, m: Market) -> Vec<Word> {
+    let full = country(m.country).full
+    let own = m.place.len() > 0 || !full
+    let national = if full && answers.len() > 0 { read_overview(answers[0]) } else { [] }
+    let here = if own && answers.len() > 0 { read_volumes(answers[answers.len() - 1]) } else { [] }
+    let out: Vec<Word> = []
+    for x in words {
+        let w = Word { word: x.clone(), volume: .Some(0.0) }
+        for y in national { if y.word == x { w = y.clone() } }
+        if own {
+            w.volume = .Some(0.0)
+            w.cpc = .None
+            w.ads = .None
+            w.months = []
+            for y in here { if y.word == x {
+                w.volume = .Some(y.volume ?? 0.0)
+                w.cpc = y.cpc
+                w.ads = y.ads
+                w.months = y.months.clone()
+                w.month = y.month
+            } }
+        }
+        out.push(move w)
+    }
+    out
+}
+
+/// DataForSEO takes 700 keywords at a time.
+pub fn in_parts(words: Vec<str>) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for i in 0..words.len() {
+        if i % 700 == 0 { out.push([]) }
+        out[i / 700].push(words[i].clone())
+    }
+    out
+}
+
+/// What the numbers of these keywords cost.
+pub fn numbers_price(words: Vec<str>, m: Market) -> f64 {
+    let sum: f64 = 0.0
+    for part in in_parts(words) { for q in numbers_questions(part, m) { sum += q.cost() } }
+    sum
+}
+
 pub fn read_overview(j: Json) -> Vec<Word> { [word_at(j, i) for i in j.items(0, "$RESULT.items")] }
 
 /// Google's own numbers: these have no difficulty and no intent.

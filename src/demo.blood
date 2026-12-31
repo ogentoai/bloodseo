@@ -1,10 +1,11 @@
 /// Answers for the demo, in the shape of DataForSEO's answers, so that everything after it works the same as with treg.
 namespace bloodseo
 
-pub layer Source.Demo: Source needs { std.sys.Clock, std.tasks.Tasks } {
+/// `wait` is how long an answer takes, in milliseconds.
+pub layer Source.Demo(wait: i64): Source needs { std.sys.Clock, std.tasks.Tasks } {
     fn fetch(path: str, body: str, _most: f64, secs: u64, _label: str) -> Fetched fails { NoAnswer } {
         // As long as treg takes, so that the demo doesn't promise too much.
-        if secs > 0 { std.tasks.sleep(std.time.millis(350)) ?? () }
+        if secs > 0 && wait > 0 { std.tasks.sleep(std.time.millis(wait)) ?? () }
         if google_answer(path, body, now_ms()) is .Some(text) { return Fetched { text, id: "demo" } }
         if web_answer(path, body, now_ms()) is .Some(text) { return Fetched { text, micro: 900, id: "demo" } }
         // A plus is a space, as at DataForSEO.
@@ -527,7 +528,7 @@ priv fn page_of(rows: Vec<str>, limit: u64, from: u64) -> (str, u64) {
 }
 
 test "the demo answers every question in the shape that the pages read" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { Vault.Disk("/d"), Source.Demo } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { Vault.Disk("/d"), Source.Demo(0) } {
         let m = Market {}
         let (a, b) = idea_questions("wooden stake", m, 100, IdeaWish {})
         let ideas = read_ideas(ask(a)?.json, ask(b)?.json)

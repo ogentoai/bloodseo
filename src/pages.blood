@@ -103,7 +103,37 @@ priv fn missing(demo: bool, now: i64) -> http.Response needs { Vault } {
 // Parts of pages
 
 /// A button that costs money, with the price on it.
-pub fn pay(label: str, price: f64) -> str { "<button class=\"pay\">${esc(label)}<span>${about(price)}</span></button>" }
+pub fn pay(label: str, price: f64) -> str { pay_for("", label, price, [], "$$") }
+
+/// The same in a form that can do more than one thing, or with a price that depends on what somebody fills in. `sum` is what
+/// the page multiplies to count it again while they do, and `say` is how it is said, such as `$$ a month`. The form sends the
+/// price that stood on the button too, for `View.fine`. What is free looks like any other button.
+pub fn pay_for(what: str, label: str, price: f64, sum: Vec<str>, say: str) -> str {
+    "${hidden("ok$what", digits(price, 6))}<button${if price > 0.0 { " class=\"pay\"" } else { "" }}${if what.len() > 0 { " name=\"do\" value=\"$what\"" } else { "" }}${counted(sum, say)}>${esc(label)}<span>${say_price(price, say)}</span></button>"
+}
+
+/// A second price next to such a button.
+pub fn and_then(what: str, price: f64, sum: Vec<str>, say: str) -> str { "${hidden("ok$what", digits(price, 6))}<span class=\"soft\"${counted(sum, say)}>${say_price(price, say)}</span>" }
+
+priv fn counted(sum: Vec<str>, say: str) -> str { if sum.len() == 0 { "" } else { " data-sum=\"${esc("[${std.text.join(sum, ",")}]")}\" data-say=\"${esc(say)}\"" } }
+priv fn say_price(price: f64, say: str) -> str { if price > 0.0 { say.replace("$$", about(price)) } else { "" } }
+
+/// What a price is multiplied by: the lines in a field, or what the choices in it count for.
+pub fn per_line(field: str) -> str { "[\"$field\"]" }
+pub fn per_choice(field: str, worth: Vec<(str, f64)>) -> str { "[\"$field\",{${std.text.join(["\"${w.0}\":${digits(w.1, 7)}" for w in worth], ",")}}]" }
+
+/// Nothing is asked for more than what stood on the button. If it costs more by now, the page comes back with the new price.
+pub fn View.fine(v: View, what: str, price: f64, say: str) -> Option<str> {
+    let stood: f64 = std.num.parse_f64(v.ask.get("ok$what")) ?? 0.0
+    if price <= stood + 0.00005 { .None } else { .Some("That costs ${say.replace("$$", about(price))}. Press the button again if that is fine.") }
+}
+
+/// What it costs to ask all of these, without the ones that still have a good answer.
+pub fn cost_of(list: Vec<Question>, again: bool, now: i64) -> f64 needs { Vault } {
+    let sum: f64 = 0.0
+    for q in list { if again || fresh(q, now) is .None { sum += q.cost() } }
+    sum
+}
 
 /// A price as people say it.
 pub fn about(price: f64) -> str { if price < 0.0005 { "free" } else { dollars(price) } }

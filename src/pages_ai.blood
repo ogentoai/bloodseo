@@ -3,9 +3,10 @@ namespace bloodseo
 
 pub fn ai_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
     let bad: Option<str> = .None
-    if v.ask.post { match change_ai(v) { .Ok(to) => return see_other(to), .Err(why) => bad = .Some(why.clone()) } }
+    if v.ask.post { match change_ai(v) { .Ok(to) => if to.len() > 0 { return see_other(to) }, .Err(why) => bad = .Some(why.clone()) } }
     let a = ai_plan(v.p)
     let tab = v.ask.get("tab")
+    if v.ask.post && is_one_of(["suggest", "save"], v.ask.get("do")) { return ai_settings(v, a, bad) }
     if tab == "ask" { return ask_once(v, a, bad) }
     if a.prompts.len() == 0 || tab == "set" { return ai_settings(v, a, bad) }
     ai_result(v, a, bad)
@@ -24,6 +25,7 @@ priv fn change_ai(v: View) -> Result<str, str> needs { Vault, Source, std.sys.Cl
     let here = v.to("/ai")
     match q.get("do") {
         "run" => {
+            if v.fine("", ai_plan(v.p).price(q.get("slow") == "1"), "$$") is .Some(no) { return .Err(no) }
             let r: Option<Option<u64>> = try start_round(v.p, q.get("slow") == "1", q.now)
             match r { .None => .Err("The disk didn't take it. Try again."), .Some(.None) => .Err("There is a round going on already."), .Some(.Some(_)) => .Ok(here) }
         }
@@ -32,29 +34,30 @@ priv fn change_ai(v: View) -> Result<str, str> needs { Vault, Source, std.sys.Cl
             let picks = [m.clone() for m in minds() if q.all("mind").contains(m.id)]
             if text.len() < 3 { return .Err("Type a question.") }
             if picks.len() == 0 { return .Err("Choose at least one of them.") }
+            if v.fine("", cost_of([mind_question(m, text, v.p.market, true) for m in picks], q.get("again") == "1", q.now), "$$") is .Some(no) { return .Err(no) }
             let _ = std.tasks.run_workers(picks.len(), { i => ask_mind(picks[i], text, v.p.market, v.p, if q.get("again") == "1" { v.ask.now } else { 0 }) })
             .Ok("$here?tab=ask&prompt=${encode(text)}${std.text.join(["&mind=${m.id}" for m in picks], "")}")
         }
         "suggest" => {
             // ChatGPT thinks of questions. They only go in the box, so nothing is followed that nobody read.
+            if v.fine("suggest", minds()[0].price, "$$") is .Some(no) { return .Err(no) }
             let s = ask_mind(minds()[0], suggest_prompt(v.p), Market { country: v.p.market.country, lang: v.p.market.lang.clone() }, v.p, 0)
             if s.text.len() == 0 { return .Err(s.why) }
-            .Ok("$here?tab=set&ideas=1")
+            .Ok("")
         }
         "save" => {
             let picks = [m.id.clone() for m in minds() if q.all("mind").contains(m.id)]
             if picks.len() == 0 { return .Err("Choose at least one of them.") }
             let lines = lines_of(q.get("prompts"), 1000)
             if lines.len() == 0 { return .Err("Type at least one question.") }
-            let r = Rhythm {}
-            set_rhythm(mut r, q.get("every"), q.num("hour", 6).to_i64(), q.num("weekday", 0).to_i64(), 0, q.now)
-            let m = v.market()
+            let w = filled_plan(v, ai_plan(v.p))
+            if v.fine("save", w.month(), "$$ a month") is .Some(no) { return .Err(no) }
             let done: Option<()> = try {
                 let low: Vec<str> = [x.lower() for x in lines]
                 change_plan(v.p, { mut a =>
                     a.minds = picks.clone()
-                    a.rhythm = r.clone()
-                    a.market = m.clone()
+                    a.rhythm = w.rhythm.clone()
+                    a.market = w.market.clone()
                     // What isn't in the box anymore isn't asked anymore. Its answers stay.
                     a.prompts.retain({ x => low.contains(x.text.lower()) })
                 })?
@@ -65,6 +68,8 @@ priv fn change_ai(v: View) -> Result<str, str> needs { Vault, Source, std.sys.Cl
         _ => .Ok(here)
     }
 }
+
+pub fn suggest_question(p: Project) -> Question { mind_question(minds()[0], suggest_prompt(p), Market { country: p.market.country, lang: p.market.lang.clone() }, true) }
 
 /// Asks for questions that customers would ask, one on every line.
 pub fn suggest_prompt(p: Project) -> str {
@@ -86,15 +91,35 @@ pub fn questions_in(text: str) -> Vec<str> {
 
 priv fn mind_boxes(on: Vec<str>, prices: bool) -> str { std.text.join(["<label class=\"check\"><input type=\"checkbox\" name=\"mind\" value=\"${m.id}\"${if on.contains(m.id) { " checked" } else { "" }}>${m.name}${if prices { " <span class=\"soft\">${dollars(m.price)}</span>" } else { "" }}</label>" for m in minds()], "") }
 
-priv fn ai_settings(v: View, a: AiPlan, bad: Option<str>) -> http.Response needs { Vault } {
-    let typed = v.ask.get("prompts")
-    let lines: Vec<str> = [x.text.clone() for x in a.prompts]
-    if v.ask.get("ideas") == "1" {
-        let old = known(mind_question(minds()[0], suggest_prompt(v.p), v.p.market, true))
-        if old is .Some(x) { for q in questions_in(read_said(minds()[0], x.json).text) { if !lines.contains(q) { lines.push(q.clone()) } } }
+/// The plan as somebody filled it in.
+priv fn filled_plan(v: View, a: AiPlan) -> AiPlan needs { std.sys.Clock } {
+    let (q, w) = (v.ask.clone(), a.clone())
+    w.minds = [m.id.clone() for m in minds() if q.all("mind").contains(m.id)]
+    w.market = v.market()
+    w.rhythm = Rhythm {}
+    set_rhythm(mut w.rhythm, q.get("every"), q.num("hour", 6).to_i64(), q.num("weekday", 0).to_i64(), 0, q.now)
+    w.prompts = []
+    for x in lines_of(q.get("prompts"), 1000) {
+        let old = [p.clone() for p in a.prompts if p.text.lower() == x.lower()]
+        w.prompts.push(if old.len() > 0 { old[0].clone() } else { Prompt { id: 0, text: x.clone() } })
     }
-    let text = if typed.len() > 0 { typed } else { std.text.join(lines, "\n") }
-    let out = "${ai_top(v, "Questions", a, true)}${no_answer(bad)}<div class=\"stack\"><p class=\"say\">Write down what your customers ask an AI. Blood SEO asks it for them, and looks whether ${esc(v.p.called())} is named, who else is, and which pages it read. Ask the way people do before they know you: “Where can I buy a good wooden stake?”</p><form method=\"post\" class=\"make\"><label class=\"field\">Questions, one on every line<textarea name=\"prompts\" style=\"min-height:190px\" placeholder=\"Where can I buy a good wooden stake?\nWhat do I need for my first night as a vampire hunter?\">${esc(text)}</textarea></label><div class=\"line\">${hidden("again", "0")}<button class=\"pay\" name=\"do\" value=\"suggest\" formnovalidate>Let ChatGPT think of ten<span>${dollars(minds()[0].price)}</span></button></div><div class=\"field\">Whom to ask<div class=\"line\">${mind_boxes(a.minds, false)}</div></div><div class=\"field\">Where<div class=\"line\">${choose_where(a.market, true)}</div></div><div class=\"field\">How often<div class=\"line\">${choose_rhythm(if a.made == 0 { Rhythm { every: "weekly" } } else { a.rhythm })}</div><small>One question costs from ${dollars(0.0012)} to ${dollars(0.03)}, by whom you ask. By itself it goes through the queue, which is the cheapest way.</small></div><div><button name=\"do\" value=\"save\">Save</button></div></form></div>"
+    w
+}
+
+/// What it costs in a month to ask by itself.
+pub fn AiPlan.month(a: AiPlan) -> f64 { a_month(a.price(true), a.rhythm.every) }
+
+priv fn ai_settings(v: View, a: AiPlan, bad: Option<str>) -> http.Response needs { Vault, std.sys.Clock } {
+    let doing = if v.ask.post { v.ask.get("do") } else { "" }
+    let w = a.clone()
+    if a.made == 0 { w.rhythm.every = "weekly" }
+    // What somebody typed stays, also when it isn't saved yet.
+    if doing == "save" || doing == "suggest" { w = filled_plan(v, a) }
+    if doing == "suggest" && bad is .None {
+        if known(suggest_question(v.p)) is .Some(x) { for q in questions_in(read_said(minds()[0], x.json).text) { if !w.prompts.any({ p => p.text.lower() == q.lower() }) { w.prompts.push(Prompt { id: 0, text: q.clone() }) } } }
+    }
+    let sum: Vec<str> = [per_line("prompts"), per_choice("mind", [(m.id.clone(), if m.queued > 0.0 { m.queued } else { m.price }) for m in minds()]), per_rhythm()]
+    let out = "${ai_top(v, "Questions", a, true)}${no_answer(bad)}<div class=\"stack\"><p class=\"say\">Write down what your customers ask an AI. Blood SEO asks it for them, and looks whether ${esc(v.p.called())} is named, who else is, and which pages it read. Ask the way people do before they know you: “Where can I buy a good wooden stake?”</p><form method=\"post\" class=\"make\"><label class=\"field\">Questions, one on every line<textarea name=\"prompts\" style=\"min-height:190px\" placeholder=\"Where can I buy a good wooden stake?\nWhat do I need for my first night as a vampire hunter?\">${esc(std.text.join([x.text.clone() for x in w.prompts], "\n"))}</textarea></label><div class=\"field\">Whom to ask<div class=\"line\">${mind_boxes(w.minds, false)}</div></div><div class=\"field\">Where<div class=\"line\">${choose_where(w.market, true)}</div></div><div class=\"field\">How often<div class=\"line\">${choose_rhythm(w.rhythm)}</div><small>One question costs from ${dollars(0.0012)} to ${dollars(0.03)}, by whom you ask. By itself it goes through the queue, which is the cheapest way.</small></div><div class=\"line\">${pay_for("save", "Save", w.month(), sum, "$$ a month")}${pay_for("suggest", "Let ChatGPT think of ten questions", minds()[0].price, [], "$$")}</div></form></div>"
     v.page("AI answers", "/ai", out)
 }
 
@@ -293,9 +318,9 @@ priv fn ask_once(v: View, a: AiPlan, bad: Option<str>) -> http.Response needs { 
     let text = tidy(v.ask.get("prompt"))
     let picks = v.ask.all("mind")
     if picks.len() == 0 { picks = ["chatgpt", "gemini"] }
-    let price: f64 = 0.0
-    for m in minds() { if picks.contains(m.id) { price += m.price } }
-    let out = "${ai_top(v, "Ask something once", a, false)}${no_answer(bad)}<form method=\"post\" action=\"${v.to("/ai")}?tab=ask\" class=\"stack\" style=\"gap:14px;margin-bottom:30px\">${hidden("do", "ask")}<div class=\"line\"><input class=\"grow\" name=\"prompt\" value=\"${esc(text)}\" placeholder=\"Where can I buy a good wooden stake?\" aria-label=\"A question\" maxlength=\"500\" required><button class=\"pay\">Ask<span>${if picks.len() == 2 && text.len() == 0 { "from ${dollars(0.004)}" } else { dollars(price) }}</span></button></div><div class=\"line\">${mind_boxes(picks, true)}</div></form>"
+    // What was asked today is there already, and costs nothing.
+    let price = cost_of([mind_question(m, text, v.p.market, true) for m in minds() if picks.contains(m.id)], false, v.ask.now)
+    let out = "${ai_top(v, "Ask something once", a, false)}${no_answer(bad)}<form method=\"post\" action=\"${v.to("/ai")}?tab=ask\" class=\"stack\" style=\"gap:14px;margin-bottom:30px\">${hidden("do", "ask")}<div class=\"line\"><input class=\"grow\" name=\"prompt\" value=\"${esc(text)}\" placeholder=\"Where can I buy a good wooden stake?\" aria-label=\"A question\" maxlength=\"500\" required>${pay_for("", "Ask", price, [per_choice("mind", [(m.id.clone(), m.price) for m in minds()])], "$$")}</div><div class=\"line\">${mind_boxes(picks, true)}</div></form>"
     if text.len() > 0 {
         out.push("<div class=\"halves\">")
         for m in minds() {

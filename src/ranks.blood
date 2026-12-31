@@ -484,7 +484,7 @@ test "the next moment of a rhythm" {
 }
 
 test "a check from the queue to the history" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { Vault.Disk("/d"), Source.Demo } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { Vault.Disk("/d"), Source.Demo(0) } {
         let p = project(make_project(Project { name: "x", site: SHOP, rivals: [Known { site: "stakesandmore.example" }] }, 1)?) ?? Project {}
         let id = make_tracker(p, Tracker { site: SHOP, devices: "both" }, 1)?
         assert follow(p, id, ["Wooden  stake", "holy water", "wooden stake"], 2)? == 2
@@ -504,14 +504,14 @@ test "a check that lost an answer, and went on hours later" {
         let id = make_tracker(p, Tracker { site: SHOP }, 1)?
         let _ = follow(p, id, ["wooden stake", "holy water"], 2)?
         let stop = std.sync.Atomic.new<bool>(false)
-        provide { Source.Breaks } { assert run_check(p.id, id, stop) is .Later }
+        provide { Source.Breaks(true) } { assert run_check(p.id, id, stop) is .Later }
         let was = checking(p, id) ?? Checking {}
         assert was.batch.len() == 2 && was.asked.len() == 0 && was.body.contains("wooden stake")
         // Somebody adds a keyword, and the program goes on the next day.
         let _ = follow(p, id, ["garlic necklace"], 3)?
         was.at -= 30 * HOUR_MS
         Vault.write(checking_file(p, id), std.json.encode(was))?
-        provide { Source.Demo } { assert run_check(p.id, id, stop) is .Done }
+        provide { Source.Demo(0) } { assert run_check(p.id, id, stop) is .Done }
         let all = checks(p, id, true)
         assert all.len() == 1 && all[0].rows.len() == 3 && all[0].missed == 0 && Vault.read("labels").trim().split("\n").len() == 1
         // Two batches: the one that was lost, word for word, and the new keyword.

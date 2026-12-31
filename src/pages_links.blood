@@ -22,19 +22,17 @@ pub fn links_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock
     let query = "$here&tab=$tab&all=${v.ask.get("all")}&broken=${v.ask.get("broken")}"
     let bad: Option<str> = .None
     if v.ask.post {
-        bad = ask_together(list, v.ask.get("again") == "1")
+        bad = ask_together(v, list)
         if bad is .None { return see_other(query) }
     }
     let name = "Overview"
     for (k, n) in LINK_TABS { if k == tab { name = n.clone() } }
     let out = "<div class=\"top\"><h1>Links to ${esc(clip(q, 70))}</h1><form class=\"line\"><input name=\"q\" placeholder=\"Another website\" aria-label=\"Another website\" required><button class=\"quiet\">Look</button></form></div><div style=\"margin-bottom:22px\">${tabs([("$here&tab=${t.0}", t.1.clone()) for t in LINK_TABS], name)}</div>${no_answer(bad)}"
     let answers: Vec<Answered> = []
-    let price: f64 = 0.0
-    for x in list { if known(x) is .Some(a) { answers.push(a) } else { price += x.cost() } }
+    for x in list { if known(x) is .Some(a) { answers.push(a) } }
     let ready = answers.len() == list.len()
+    let price = cost_of(list, ready, v.ask.now)
     if ready {
-        price = 0.0
-        for x in list { price += x.cost() }
         out.push(match tab {
             "sites" => link_sites_part(v, read_link_sites(answers[0].json))
             "list" => link_list_part(v, q, read_link_list(answers[0].json), here)

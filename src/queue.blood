@@ -129,7 +129,7 @@ test "every task gets its turn" {
 }
 
 test "the queue is paid once" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { Vault.Disk("/d"), Source.Demo } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { Vault.Disk("/d"), Source.Demo(0) } {
         let stop = std.sync.Atomic.new<bool>(false)
         let bodies: Vec<str> = ["{\"keyword\":\"garlic\",\"location_coordinate\":\"54.4858,-0.6206,14z\",\"language_code\":\"en\"}"]
         let a = from_queue("serp/google/maps", bodies, 0.0006, "x", "", 60_000, stop)?

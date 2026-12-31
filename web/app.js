@@ -59,6 +59,22 @@ document.addEventListener('click', e => {
   if (e.metaKey || e.ctrlKey) open(row.dataset.to); else location.href = row.dataset.to;
 });
 
+// A price that depends on a form is counted again while somebody fills it in: the lines of a field, times what every choice
+// counts for. The server looks whether it is right before it asks anything.
+const money = x => '$' + (x >= 1000 ? Math.round(x).toLocaleString('en') : x.toFixed(x >= .1 ? 2 : x >= .01 ? 3 : 4));
+const sums = root => { for (const el of all('[data-sum]', root)) {
+  const form = el.closest('form'), parts = JSON.parse(el.dataset.sum), button = el.matches('button');
+  form.addEventListener('input', () => {
+    const sent = new FormData(form);
+    const lines = name => new Set((sent.get(name) ?? '').split(/[\r\n]+/).map(t => t.trim().replace(/\s+/g, ' ').toLowerCase()).filter(Boolean)).size;
+    const price = parts.reduce((x, p) => x * (p[0] === undefined ? p : p[1] ? sent.getAll(p[0]).reduce((y, v) => y + (p[1][v] ?? 0), 0) : lines(p[0])), 1);
+    (button ? $('span', el) : el).textContent = price > 0 ? el.dataset.say.replace('$', () => money(price)) : '';
+    if (button) el.classList.toggle('pay', price > 0);
+    el.previousElementSibling.value = price.toFixed(6);
+  });
+} };
+sums(document);
+
 // One box ticks all boxes of its table.
 document.addEventListener('change', e => { if (e.target.matches('[data-all]')) for (const b of all('tbody input[type=checkbox]', e.target.closest('table'))) b.checked = e.target.checked; });
 
@@ -73,7 +89,7 @@ const again = async () => {
   await new Promise(r => setTimeout(r, wait));
   if (!document.hidden) try {
     const text = await (await fetch(location.href)).text(), next = new DOMParser().parseFromString(text, 'text/html').querySelector('main');
-    if (next && !document.activeElement?.closest('main form')) { $('main').replaceWith(next); charts(next); }
+    if (next && !document.activeElement?.closest('main form')) { $('main').replaceWith(next); charts(next); sums(next); }
   } catch { /* The server is away. The next try may work. */ }
   again();
 };

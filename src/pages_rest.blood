@@ -11,7 +11,7 @@ pub fn overview(v: View) -> http.Response needs { Vault, Source, std.sys.Clock, 
     let list = first_look(v)
     let bad: Option<str> = .None
     if v.ask.post {
-        bad = ask_together(list, v.ask.get("again") == "1")
+        bad = ask_together(v, list)
         if bad is .None {
             if audits(v.p).len() == 0 { let _: Option<u64> = try start_audit(v.p, if v.demo { "${v.ask.home}/shop" } else { v.p.site.clone() }, 200, 0, v.ask.now) }
             return see_other(v.to(""))
@@ -19,8 +19,7 @@ pub fn overview(v: View) -> http.Response needs { Vault, Source, std.sys.Clock, 
     }
     let out = "<div class=\"top\"><h1>${esc(v.p.site)}</h1><span class=\"soft\">${esc(v.p.market.name())}</span></div>${no_answer(bad)}"
     let answers: Vec<Answered> = [known(q) ?? Answered {} for q in list]
-    let price: f64 = 0.0
-    for q in list { price += q.cost() }
+    let price = cost_of(list, answers[0].at > 0, v.ask.now)
     if answers[0].at == 0 {
         out.push("<div class=\"stack\"><p class=\"say\">Take a first look at ${esc(v.p.site)}: what it is found for in Google, who else is, who links to it, and what is wrong with it.</p><form method=\"post\">${pay("Take a first look", price)}</form></div>")
         return v.page("Overview", "", out)
@@ -178,38 +177,59 @@ pub fn costs_page(ask: Ask, demo: bool) -> http.Response needs { Vault, Source, 
         }
         bad = .Some("Type an amount in dollars, such as 5.")
     }
-    let all = spent_in(ask.now)
+    // This month, or one that somebody chose.
+    let months = spent_months(ask.now)
+    let month = if months.contains(ask.get("month")) { ask.get("month") } else { months[0].clone() }
+    let now = month == months[0]
+    let first = read_time("$month-01T00:00:00Z") ?? ask.now
+    let c = Civil.of(first)
+    // The days so far, or all of them.
+    let count = (if now { Civil.of(ask.now).day } else { 32 - Civil.of(first + 31 * DAY_MS).day }).to_u64()
+    let all = spent_in(first)
     let sum: f64 = 0.0
-    let c = Civil.of(ask.now)
-    let days: Vec<f64> = Vec.filled(c.day.to_u64(), 0.0)
+    let days: Vec<f64> = Vec.filled(count, 0.0)
     let kinds: std.OrderedMap<str, (f64, u64)> = std.OrderedMap.new()
     for s in all {
         sum += s.cost
         let d = Civil.of(s.at).day.to_u64()
-        if d >= 1 && d <= days.len() { days[d - 1] += s.cost }
+        if d >= 1 && d <= count { days[d - 1] += s.cost }
         let name = kind_of_path(s.path)
         let (x, n) = kinds.get_cloned(name) ?? (0.0, 0)
         kinds.insert(name, (x + s.cost, n + 1))
     }
-    let line = Series { unit: "", values: days.clone(), money: true, labels: ["${i + 1} ${month_name(c.month)}" for i in 0..c.day.to_u64()] }
-    for i in 0..c.day.to_u64() { if i % 5 == 0 || i + 1 == c.day.to_u64() { line.marks.push((i, "${i + 1} ${month_name(c.month)}")) } }
-    let out = "<div class=\"stack\"><h1>Costs</h1>${no_answer(bad)}<div class=\"figures\">${figure(dollars(spent_today(ask.now)), "today")}${figure(dollars(sum), "this month")}${figure(with_commas(all.len()), "questions this month")}${if left() is .Some(x) { figure(dollars(x), "left at treg") } else { "" }}</div>"
-    out.push("<form method=\"post\" class=\"line\"><label for=\"limit\">Never spend more in a day than</label><input id=\"limit\" name=\"limit\" value=\"$$${digits(settings().limit, 2)}\" size=\"7\"><button>Save</button></form>")
-    if all.len() == 0 { out.push("<p class=\"say\">Nothing was spent this month. A red button costs money, and says how much. Everything else is free.</p>") } else {
-        if days.len() > 1 { out.push("<section><header><h2>Day by day</h2></header>${line_chart(line)}</section>") }
+    let line = Series { unit: "", values: days.clone(), money: true, labels: ["${i + 1} ${month_name(c.month)}" for i in 0..count] }
+    for i in 0..count { if i % 5 == 0 || i + 1 == count { line.marks.push((i, "${i + 1} ${month_name(c.month)}")) } }
+    let when = if now { "this month" } else { "in ${month_of(month)}" }
+    let out = "<div class=\"stack\"><h1>Costs</h1>${no_answer(bad)}"
+    if months.len() > 1 { out.push(tabs([("/costs?month=${months[i]}", month_of(months[i])) for i in 0..std.num.min(months.len(), 12)], month_of(month))) }
+    out.push("<div class=\"figures\">${if now { figure(dollars(spent_today(ask.now)), "today") } else { "" }}${figure(dollars(sum), when)}${figure(with_commas(all.len()), "questions $when")}")
+    if now { if left() is .Some(x) { out.push(figure(dollars(x), "left at treg")) } }
+    out.push("</div>")
+    if now { out.push("<form method=\"post\" class=\"line\"><label for=\"limit\">Never spend more in a day than</label><input id=\"limit\" name=\"limit\" value=\"$$${digits(settings().limit, 2)}\" size=\"7\"><button>Save</button></form>") }
+    let open = if now { unanswered(ask.now) } else { [] }
+    if open.len() > 0 {
+        out.push("<section><header><h2>Maybe paid</h2></header><p class=\"say\">These answers never came, so Blood SEO doesn't know whether they were paid. Your account at treg does. If you ask the same again within 20 hours, you don't pay twice. They count for the limit of a day.</p><table class=\"table\"><tbody>")
+        for x in open { out.push("<tr><td>${esc(if x.why.len() > 0 { x.why } else { kind_of_path(x.path) })}</td><td class=\"t\">${ago(ask.now - x.at)}</td><td class=\"n\">${dollars(x.price)}</td></tr>") }
+        out.push("</tbody></table></section>")
+    }
+    if all.len() == 0 { if open.len() == 0 { out.push("<p class=\"say\">Nothing was spent $when. A red button costs money, and says how much. Everything else is free.</p>") } } else {
+        if count > 1 { out.push("<section><header><h2>Day by day</h2></header>${line_chart(line)}</section>") }
         let rows = [(k.0.clone(), k.1.0, k.1.1) for k in kinds.entries()]
         rows.sort_by({ a, b => if a.1 > b.1 { .Less } else { .Greater } })
         let most = std.f64.max(rows[0].1, 0.000001)
         out.push("<div class=\"halves\"><section><header><h2>On what</h2></header><ul class=\"rows\">${std.text.join(["<li><span class=\"row\" style=\"--w:${digits(r.1 / most * 100.0, 1)}%\"><span>${r.0}</span><b>${dollars(r.1)}</b></span></li>" for r in rows], "")}</ul></section><section><header><h2>The latest</h2></header><table class=\"table\"><tbody>")
         for i in 0..std.num.min(all.len(), 40) {
             let s = all[all.len() - 1 - i].clone()
-            out.push("<tr><td>${esc(s.why)}</td><td class=\"t\">${ago(ask.now - s.at)}</td><td class=\"n\">${dollars(s.cost)}</td></tr>")
+            out.push("<tr><td>${esc(s.why)}${if s.maybe { " <span class=\"tag\">no answer, maybe paid</span>" } else { "" }}</td><td class=\"t\">${ago(ask.now - s.at)}</td><td class=\"n\">${dollars(s.cost)}</td></tr>")
         }
         out.push("</tbody></table></section></div>")
     }
     out.push("</div>")
     plain_page("Costs", "/costs", out, demo, ask.now)
 }
+
+/// `December 2026` for `2026-12`.
+priv fn month_of(m: str) -> str { "${month_name((std.num.parse_u64(m[5..7]) ?? 1).to_i64())} ${m[0..4]}" }
 
 /// What is left at treg. That is looked up once in five minutes at most.
 priv fn left() -> Option<f64> needs { Vault, Source, std.sys.Clock } {
