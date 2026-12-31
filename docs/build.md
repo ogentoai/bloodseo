@@ -55,6 +55,8 @@ node timing.mjs > timing.json && python3 sound.py
 node render.mjs film.mp4 5 9
 ```
 
+`python3 sound.py x` and `FILM=x node render.mjs post.mp4 5 9` make the one for a post, which begins with the comparison.
+
 ## Next to OpenSEO
 
 The table in the README is from 31 December 2026, on a Mac with an M1 Max. OpenSEO 0.1.38 ran as [its Docker guide](https://github.com/every-app/open-seo/blob/main/docs/SELF_HOSTING_DOCKER.md) says, with `deploy/standalone/compose.yaml` and its telemetry off.

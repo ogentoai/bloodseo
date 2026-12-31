@@ -5,7 +5,8 @@ node_modules/
 /bloodseo-data/
 /bloodseo-demo/
 /film/shots/
-/film/sound.wav
+/film/*.wav
+/film/*.mp4
 /film/timing.json
 *.log
 .DS_Store

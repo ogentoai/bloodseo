@@ -24,7 +24,7 @@ const crate = (c, i, x, y, dim) => {
   const w = CW - 10, h = CH - 10; box(c, x + 5, y + 5, w, h, 16, ['#36112f', '#321038', '#2b0b2e', '#36112f'][i]); box(c, x + 5, y + 5, w, 44, [16, 16, 0, 0], '#4a2152');
   c.save(); c.globalAlpha *= 1 - dim; text(c, N.containers[i], x + 40, y + CH - 52, 62, { font: 'Bold', fill: '#c9b3dd' }); c.restore();
 };
-export const crates = (c, t) => {
+export const crates = (c, t, beat = 0) => {
   const dive = at(t, T.dive, T.price), full = 1200 / DR, z = Math.exp(Math.log(full) * ease.in(dive));
   // The camera ends in the middle of the small drop.
   c.save(); c.translate(lerp(DX, W / 2, Math.min(1, dive * 1.15)), lerp(FLOOR - DR, H / 2, Math.min(1, dive * 1.15))); c.scale(z, z); c.translate(-DX, -(FLOOR - DR));
@@ -47,7 +47,7 @@ export const crates = (c, t) => {
   }
   // The drop
   const s = t - LAND, y0 = FLOOR - DR;
-  if (s > -.34) { const fall = s < 0 ? -((-s) / .34) * 1050 * (2 - (-s) / .34) : 0, q = s > 0 ? ring(s, 6, 9) * .5 : 0; around(c, DX, FLOOR, { sx: 1 + q, sy: 1 - q, dy: fall }, () => drop(c, DX, y0, DR * (s < 0 ? .9 : 1), C.blood, s < 0 ? 1.4 : 1)); }
+  if (s > -.34) { const fall = s < 0 ? -((-s) / .34) * 1050 * (2 - (-s) / .34) : 0, q = s > 0 ? ring(s, 6, 9) * .5 : 0; around(c, DX, FLOOR, { sx: 1 + q + beat, sy: 1 - q + beat, dy: fall }, () => drop(c, DX, y0, DR * (s < 0 ? .9 : 1), C.blood, s < 0 ? 1.4 : 1)); }
   splash(c, DX, FLOOR - 4, s, { n: 22, power: 560, r: 10, seed: 3 });
   if (s > 0) { const k = spring(s - .06, 3, 11), k2 = spring(s - .14, 3, 11), x = DX + DR + 22; c.save(); c.globalAlpha = at(s, .04, .1); around(c, x, FLOOR, { sx: lerp(.6, 1, k), sy: lerp(.4, 1, k) }, () => text(c, N.ours, x, FLOOR - 14, 150, { fill: C.blood, track: -.035 })); c.restore();
     c.save(); c.globalAlpha = at(s, .12, .18); text(c, 'Blood SEO', DX - DR, FLOOR - 206 + (1 - k2) * 40, 88); text(c, '1 program', DX - DR + 4, FLOOR - 308 + (1 - k2) * 60, 50, { font: 'Mid', fill: C.soft }); c.restore(); }
@@ -223,6 +223,13 @@ export const endShot = (c, t) => {
   text(c, 'github.com/ogentoai/bloodseo', cx, 850, 52, { font: 'Mid', fill: C.soft, align: 'center', alpha: b, track: 0 });
 };
 
+/** A post has to say it in its first picture. That film (FILM=x) begins with the comparison, which stands still while the
+ *  drop beats twice. CUT is what it leaves out: everything before the blow of the big number. */
+export const SHORT = process.env.FILM === 'x', CUT = INTRO + 1.85, BEATS = [.92, 1.14];
+const stand = T.dive + INTRO - CUT, first = INTRO + LAND + .24, dive = T.dive + INTRO;
+const clock = t => t < stand ? lerp(first, dive, 1 - (1 - t / stand) ** 2) : t + CUT;
+const drawShort = (c, t) => around(c, W / 2, H / 2, { s: 1 + .05 * Math.exp(-t * 10) }, () => play(c, clock(t) - INTRO, BEATS.reduce((a, q, i) => a + ring(t - q, 1.6, 9) * [.3, .2][i], 0)));
+
 /** The film at a time, with the blood of the beginning over it. */
-export const draw = (c, film) => { play(c, film - INTRO); const w = pour.get(wetAt(film)); if (w) c.drawImage(w, 0, 0); };
-const play = (c, t) => { const shots = [[T.price, crates], [T.drain, priceShot], [T.words, dripShot], [T.veins, wordsShot], [T.map, veinsShot], [T.ai, mapShot], [T.agent, aiShot], [T.race, agentShot], [T.memory, raceShot], [T.end, memoryShot], [1e9, endShot]]; shots.find(([end]) => t < end)[1](c, t); };
+export const draw = (c, film) => { if (SHORT) return drawShort(c, film); play(c, film - INTRO); const w = pour.get(wetAt(film)); if (w) c.drawImage(w, 0, 0); };
+const play = (c, t, beat) => { const shots = [[T.price, crates], [T.drain, priceShot], [T.words, dripShot], [T.veins, wordsShot], [T.map, veinsShot], [T.ai, mapShot], [T.agent, aiShot], [T.race, agentShot], [T.memory, raceShot], [T.end, memoryShot], [1e9, endShot]]; shots.find(([end]) => t < end)[1](c, t, beat); };

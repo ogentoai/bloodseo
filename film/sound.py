@@ -1,11 +1,14 @@
 """The sound of the film, made from nothing but sums: python3 sound.py  (reads timing.json, writes sound.wav)
+With x behind it, it makes sound-x.wav, for the film that begins with the comparison.
 
 The organ plays the first notes of Bach's Toccata in D minor, which belong to everybody."""
-import json, numpy as np
+import json, sys, numpy as np
 from scipy.signal import fftconvolve, butter, sosfilt
 from scipy.io import wavfile
 SR = 48000
-T = json.load(open('timing.json')); END = T['stop'] + .2
+T = json.load(open('timing.json')); SHORT, CUT, BEATS = 'x' in sys.argv, T.pop('cut'), T.pop('beats')
+if SHORT: T = {k: [x - CUT for x in v] if isinstance(v, list) else v - CUT for k, v in T.items()}
+END = T['stop'] + .2
 rng = np.random.default_rng(1897)  # the year Dracula came out
 mix = {k: np.zeros((int(END * SR), 2)) for k in ('dry', 'wet', 'beat')}
 
@@ -55,20 +58,23 @@ def clap(): d = .24; t = secs(d); e = sum(np.exp(-np.clip(t - o, 0, 9) * k) * (t
 def hat(o=False): d = .16 if o else .05; t = secs(d); return fade(high(noise(d), 7500) * np.exp(-t * (22 if o else 85)))
 def tick(f=2100): d = .05; t = secs(d); return fade(np.sin(2 * np.pi * f * t) * np.exp(-t * 130) + high(noise(d), 4000) * np.exp(-t * 320) * .5)
 def pluck(n, d=.5): t = secs(d); f = midi(n); return fade((np.sin(2 * np.pi * f * t) + .5 * np.sin(4 * np.pi * f * t) * np.exp(-t * 9) + .25 * np.sin(2 * np.pi * f * 4.01 * t) * np.exp(-t * 24)) * np.exp(-t * 9))
+def heart_beat(g=1., f=62): d = .26; t = secs(d); return g * fade(np.sin(2 * np.pi * np.cumsum(f * (1 - .35 * t / d)) / SR) * np.exp(-t * 15) + low(noise(d), 160) * np.exp(-t * 24) * .8, .006, .05)
 def heart(at, g=1.):  # lub-dub
-    for o, f, k in ((0, 62, 1.), (.2, 78, .7)): d = .26; t = secs(d); put(fade(np.sin(2 * np.pi * np.cumsum(f * (1 - .35 * t / d)) / SR) * np.exp(-t * 15) + low(noise(d), 160) * np.exp(-t * 24) * .8, .006, .05), at + o, g * k, send=.12)
+    for o, f, k in ((0, 62, 1.), (.2, 78, .7)): put(heart_beat(1., f), at + o, g * k, send=.12)
 
 # --- 0. the blood that runs off the screen -------------------------------------------------------------------
 def splat(): d = .5; t = secs(d); return fade(band(noise(d), 180, 1500) * np.exp(-t * 15) + band(noise(d), 1500, 5200) * np.exp(-t * 42) * .5 + sweep(150, 38, d, .4) * np.exp(-t * 9))
-put(slam(), 0, .75, send=.4); put(splat(), 0, .8, send=.35); put(organ([38, 45, 50], .5, .6, release=.35), 0, .55, send=.6); put(whoosh(.95, 1500, 130, .34), .02, .8, send=.25)
-for i in range(38): u = rng.random(); put(bubble(rng.uniform(260, 1100) * (1.25 - .7 * u), rng.uniform(.035, .09)), .05 + .8 * u, rng.uniform(.08, .26), pan=rng.uniform(-.9, .9), send=.3)
+if not SHORT:
+  put(slam(), 0, .75, send=.4); put(splat(), 0, .8, send=.35); put(organ([38, 45, 50], .5, .6, release=.35), 0, .55, send=.6); put(whoosh(.95, 1500, 130, .34), .02, .8, send=.25)
+  for i in range(38): u = rng.random(); put(bubble(rng.uniform(260, 1100) * (1.25 - .7 * u), rng.uniform(.035, .09)), .05 + .8 * u, rng.uniform(.08, .26), pan=rng.uniform(-.9, .9), send=.3)
 
 # --- 1. four boxes -------------------------------------------------------------------------------------------
 def crate(k): d = .55; t = secs(d); return fade(np.tanh((sweep(92 - 7 * k, 33, d, .45) * np.exp(-t * 9) * 1.2 + band(noise(d), 80, 420) * np.exp(-t * 20) * .8 + band(noise(d), 500, 2600) * np.exp(-t * 60) * .3) * 1.3), r=.08)
-for i, at in enumerate(T['lands']): put(crate(i), at, .85, pan=(-.3, .2)[i % 2], send=.22)
+for i, at in enumerate([] if SHORT else T['lands']): put(crate(i), at, .85, pan=(-.3, .2)[i % 2], send=.22)
 I = T['intro']; put(slam(), I + 1.85, .95, send=.3)
 put(organ([69, 81, 57], .13), I + 1.86, .8, send=.5); put(organ([67, 79, 55], .11), I + 1.99, .75, send=.5); put(organ([69, 81, 57, 45], .52, release=.3), I + 2.10, .85, send=.7)   # A, G, A
-put(plink(560, 1.3), T['drop'] + .02, .85, pan=.35, send=.6)
+put(plink(560, 1.3), .03 if SHORT else T['drop'] + .02, .85, pan=.35, send=.6)
+if SHORT: put(heart_beat(.9), BEATS[0], pan=.3, send=.12); put(heart_beat(.75, 78), BEATS[1], pan=.3, send=.12)
 run = np.linspace(T['dive'] + .02, T['price'] - .1, 5)
 for at, n in zip(run, (67, 65, 64, 62, 61)): put(organ([n, n + 12, n - 12], .125 if n != 61 else .15), at, .62, send=.45)   # G, F, E, D, C sharp
 put(whoosh(.62, 250, 2600, .93), T['dive'], .5, send=.2)
@@ -148,4 +154,4 @@ duck = np.ones(len(mix['beat']))
 for at, deep, length in [(T['drain'] - .34, .45, .9), (T['answer'], .3, .5)]: i = int(at * SR); n = int(length * SR); duck[i:i + n] *= 1 - deep * np.linspace(1, 0, n)
 out = mix['dry'] + mix['beat'] * duck[:, None] + wet * .55
 out = high(out, 28); out = np.tanh(out / np.percentile(np.abs(out), 99.7) * .82); tail = int(.35 * SR); out[-tail:] *= np.linspace(1, 0, tail)[:, None]
-wavfile.write('sound.wav', SR, (out / np.abs(out).max() * .89 * 32767).astype(np.int16)); print('sound.wav', round(len(out) / SR, 2), 's')
+name = 'sound-x.wav' if SHORT else 'sound.wav'; wavfile.write(name, SR, (out / np.abs(out).max() * .89 * 32767).astype(np.int16)); print(name, round(len(out) / SR, 2), 's')
