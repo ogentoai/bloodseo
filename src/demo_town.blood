@@ -1,0 +1,100 @@
+/// The town of the demo: Whitby, where Dracula came ashore. Businesses on its map, and what people wrote about the shop.
+namespace bloodseo
+
+pub const SHOP_LAT: f64 = 54.4863
+pub const SHOP_LNG: f64 = -0.6133
+
+/// Name, what it is, how strong it is, how far east and north of the shop in kilometres, stars and how many people gave them.
+priv const TOWN: [(str, str, f64, f64, f64, f64, f64); 12] = [
+    ("Van Helsing Supplies", "Hunting shop", 32.0, 0.0, 0.0, 4.8, 213.0), ("Stakes & More Whitby", "Hardware store", 35.0, 1.4, -0.9, 4.4, 388.0),
+    ("Old Parish Shop", "Religious goods store", 31.0, -0.7, 0.6, 4.6, 154.0), ("Whitby Abbey Gifts", "Gift shop", 33.0, 0.4, 0.5, 4.3, 902.0),
+    ("The Garlic Barrow", "Greengrocer", 27.0, -1.2, -0.3, 4.9, 77.0), ("Silver & Son", "Jeweler", 29.0, -0.3, -0.4, 4.5, 121.0),
+    ("Night Owl Hardware", "Hardware store", 30.0, -1.9, -1.6, 4.1, 266.0), ("Abbey Candles & Holy Water", "Candle store", 30.0, 0.9, 1.1, 4.7, 98.0),
+    ("Harbour Knives", "Knife store", 26.0, 0.2, -1.2, 4.2, 59.0), ("The Captain's Lantern", "Lighting store", 25.0, -0.9, 1.7, 4.0, 41.0),
+    ("Coffin Works", "Woodworker", 28.0, 2.1, 0.4, 4.6, 83.0), ("Robin Hood's Bay Outfitters", "Outdoor sports store", 32.0, 2.6, -2.4, 4.5, 311.0),
+]
+
+priv fn town_json(i: u64, place: u64) -> str {
+    let (name, kind, _, east, north, stars, votes) = TOWN[i].clone()
+    let lat = SHOP_LAT + north / 111.32
+    let lng = SHOP_LNG + east / 64.67
+    let five = (votes * (stars - 3.0) / 2.0).round()
+    let hours: Vec<str> = []
+    let (opens, closes): (u64, u64) = if i == 0 { (12, 22) } else { (9, 17) }
+    for d in ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"] { hours.push(if i > 0 && d == "sunday" { "\"$d\":null" } else { "\"$d\":[{\"open\":{\"hour\":$opens,\"minute\":0},\"close\":{\"hour\":$closes,\"minute\":30}}]" }) }
+    "{\"type\":\"maps_search\",\"rank_group\":$place,\"title\":${std.json.encode(name)},\"cid\":\"${10_004_270 + i}\",\"place_id\":\"demo_$i\",\"address\":\"${7 + i * 11} ${["Church Street", "Flowergate", "Baxtergate", "Pier Road"][i % 4]}, Whitby\",\"category\":\"$kind\",\"additional_categories\":${if i == 0 { "[\"Religious goods store\",\"Garden center\"]" } else { "null" }},\"phone\":\"+44 1632 96${100 + i * 7}\",\"domain\":\"${if i == 0 { SHOP } else { "${slug(name.lower().replace("&", "and"))}.example" }}\",\"url\":\"https://${if i == 0 { SHOP } else { "${slug(name.lower().replace("&", "and"))}.example" }}/\",\"rating\":{\"value\":${show_num(stars)},\"votes_count\":${show_num(votes)}},\"rating_distribution\":{\"1\":${show_num((votes * 0.03).round())},\"2\":${show_num((votes * 0.02).round())},\"3\":${show_num((votes * 0.05).round())},\"4\":${show_num(std.f64.max(votes * 0.9 - five, 0.0).round())},\"5\":${show_num(five)}},\"total_photos\":${20 + i * 13},\"is_claimed\":${i != 5 && i != 9},\"latitude\":${digits(lat, 6)},\"longitude\":${digits(lng, 6)},\"description\":${if i == 0 { "\"Everything for vampire hunters since 1897. Stakes, holy water and garlic, and advice from people who came back.\"" } else { "null" }},\"work_hours\":{\"timetable\":{${std.text.join(hours, ",")}}}}"
+}
+
+/// Who is found on the map for a word, seen from a point.
+pub fn town_seen(word: str, lat: f64, lng: f64, day: i64) -> str {
+    let list: Vec<(f64, u64)> = []
+    for i in 0..TOWN.len() {
+        let (name, _, power, east, north, _, _) = TOWN[i].clone()
+        let (dx, dy) = ((lng - SHOP_LNG) * 64.67 - east, (lat - SHOP_LAT) * 111.32 - north)
+        let far = std.f64.sqrt(dx * dx + dy * dy)
+        list.push((power + roll("$name$word") * 17.0 + roll("$name$word${day / 5}") * 2.0 - far * 8.0 + (if i == 0 { 5.0 } else { 0.0 }), i))
+    }
+    list.sort_by({ a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } })
+    std.text.join([town_json(list[k].1, k + 1) for k in 0..list.len()], ",")
+}
+
+priv fn town_find(key: str) -> u64 {
+    for i in 0..TOWN.len() { if key == "cid:${10_004_270 + i}" || key == "place_id:demo_$i" || TOWN[i].0.lower().contains(key.lower()) || key.lower().contains(TOWN[i].0.lower()) { return i } }
+    0
+}
+
+priv const LETTERS_IN: [(str, f64, str, i64, str); 14] = [
+    ("Mina H.", 5.0, "Ordered a kit on Thursday, and it was there before dark. The stake is lighter than my old one, and the mirror comes in a pouch that doesn't rattle.", 2, "Thank you, Mina! Come by with the pouch if it ever does."),
+    ("Jonathan H.", 5.0, "They asked where I was going, looked worried, and gave me an extra bottle. That bottle is why I can write this.", 6, "We are so glad to read this, Jonathan."),
+    ("Lucy W.", 2.0, "Good garlic, but the necklace broke on the second night. Not the moment that you want that to happen.", 9, ""),
+    ("Arthur G.", 4.0, "Great shop, small door. Hard to get in with a crossbow.", 15, "You're right, Arthur. We leave the back door open on Fridays."),
+    ("R. M. Renfield", 1.0, "They don't sell flies.", 21, ""),
+    ("Quincey M.", 5.0, "Best knives and best coffee this side of the river. The lady behind the counter knows more about coffins than the undertaker.", 26, "Thanks, Quincey! She says hello."),
+    ("Dr. Seward", 4.0, "Reliable, and they write down what you bought in case somebody has to look for you.", 33, ""),
+    ("Agatha B.", 5.0, "Holy water by the crate at an honest price.", 41, "Thank you! The next crate is waiting."),
+    ("Count O.", 1.0, "Very rude staff. They wouldn't even invite me in.", 47, "We never do, sir."),
+    ("Peter S.", 3.0, "It took a while before somebody came, but they had what I needed.", 58, ""),
+    ("Ilona K.", 5.0, "I came for a lamp and left with a plan. My cellar has been quiet for a month.", 66, "That is what we like to hear."),
+    ("Bram", 5.0, "Inspiring place. I could write a book about it.", 80, "Please do."),
+    ("Van der B.", 4.0, "Good stakes. I wish that they were open longer in winter.", 97, ""),
+    ("Greta", 5.0, "My grandmother bought here, and she got very old.", 120, "The best review we ever had."),
+]
+
+/// The town's answers, in the shape of DataForSEO, and how many rows they have.
+pub fn town_answer(path: str, j: Json, now: i64) -> Option<(str, u64)> {
+    let key = j.text(0, "0.keyword")
+    let day = floor_div(now, DAY_MS)
+    match path {
+        "business_data/google/my_business_info/live" => .Some(("[{\"items\":[${town_json(town_find(key), 1)}]}]", 1))
+        "serp/google/maps/live/advanced" => .Some(("[{\"items\":[${town_seen(key, spot_of(j, 0), spot_of(j, 1), day)}]}]", 1))
+        "business_data/google/questions_and_answers/live" => .Some(("[{\"items\":[{\"question_text\":\"Do you deliver to castles?\",\"timestamp\":\"${iso_time(now - 40 * DAY_MS)}\",\"items\":[{\"answer_text\":\"Yes, up to the gate. The last part is yours.\"}]},{\"question_text\":\"Is your garlic fresh in winter?\",\"timestamp\":\"${iso_time(now - 90 * DAY_MS)}\",\"items\":[{\"answer_text\":\"It is. We keep it warm and dry.\"},{\"answer_text\":\"Bought some in January, and it was strong.\"}]}],\"items_without_answers\":[{\"question_text\":\"Can I bring back a stake that I used once?\",\"timestamp\":\"${iso_time(now - 12 * DAY_MS)}\",\"items\":null}]}]", 3))
+        "business_data/business_listings/search/live" => {
+            let want = j.text(0, "0.categories.0").replace("_", " ")
+            let rows: Vec<str> = [town_json(i, i + 1) for i in 0..TOWN.len() if want.len() == 0 || TOWN[i].1.lower().contains(want)]
+            .Some(("[{\"total_count\":${rows.len()},\"items\":[${std.text.join(rows, ",")}]}]", rows.len()))
+        }
+        _ => .None
+    }
+}
+
+/// The latitude or the longitude in `54.4,-0.6,13z`.
+priv fn spot_of(j: Json, i: u64) -> f64 {
+    let parts = j.text(0, "0.location_coordinate").split(",")
+    if parts.len() < 2 { return if i == 0 { SHOP_LAT } else { SHOP_LNG } }
+    std.num.parse_f64(parts[i].trim()) ?? 0.0
+}
+
+/// What a task in the queue brings. Its number says what was asked.
+pub fn town_task(base: str, said: str, now: i64) -> str {
+    if base == "serp/google/maps" {
+        let parts = said.split("~")
+        let (lat, lng) = if parts.len() == 3 { (std.num.parse_f64(parts[1]) ?? SHOP_LAT, std.num.parse_f64(parts[2]) ?? SHOP_LNG) } else { (SHOP_LAT, SHOP_LNG) }
+        return "[{\"items\":[${town_seen(parts[0], lat, lng, floor_div(now, DAY_MS))}]}]"
+    }
+    if base.contains("reviews") {
+        let rows: Vec<str> = ["{\"type\":\"google_reviews_search\",\"profile_name\":${std.json.encode(r.0)},\"rating\":{\"value\":${show_num(r.1)}},\"review_text\":${std.json.encode(r.2)},\"timestamp\":\"${iso_time(now - r.3 * DAY_MS)}\",\"time_ago\":\"${ago(r.3 * DAY_MS)}\",\"owner_answer\":${if r.4.len() > 0 { std.json.encode(r.4) } else { "null" }},\"review_url\":\"\"}" for r in LETTERS_IN]
+        return "[{\"items\":[${std.text.join(rows, ",")}]}]"
+    }
+    let posts = [("The days are getting shorter. Until March we are open until half past ten.", 4i64), ("New: hawthorn stakes from our own hedge.", 19), ("Free sharpening on Friday the 13th.", 48), ("We found a cape. Ask for it at the counter, and don't put it on.", 83)]
+    "[{\"items\":[${std.text.join(["{\"type\":\"google_business_post\",\"post_text\":${std.json.encode(p.0)},\"timestamp\":\"${iso_time(now - p.1 * DAY_MS)}\",\"url\":\"\"}" for p in posts], ",")}]}]"
+}

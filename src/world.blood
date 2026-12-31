@@ -105,7 +105,7 @@ const SEASON: [f64; 12] = [0.82, 0.8, 0.84, 0.86, 0.9, 0.86, 0.84, 0.95, 1.15, 1
 @derive(Eq)
 pub struct Standee { pub site: str, pub name: str, pub path: str, pub title: str }
 
-priv fn slug(s: str) -> str { s.replace(" ", "-").replace("'", "") }
+priv fn slug(s: str) -> str { s.replace("?", "").replace("'", "").replace(" ", "-") }
 
 /// Who is found for a keyword on some day, the first one first. `age` is how many days ago that was.
 pub fn standees(w: Wish, day: i64, age: i64, mobile: bool) -> Vec<Standee> {

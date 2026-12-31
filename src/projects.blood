@@ -3,7 +3,7 @@ namespace bloodseo
 
 /// Somebody who wants to be found for the same.
 @derive(std.Json, Eq)
-pub struct Known { pub site: str = "", pub note: str = "" }
+pub struct Known { pub site: str = "", pub note: str = "", pub name: str = "" }
 
 /// A piece of text about the project, by its name.
 @derive(std.Json, Eq)

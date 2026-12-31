@@ -81,9 +81,12 @@ pub fn page_answer(ask: Ask) -> http.Response needs { Vault, Source, Web, http.C
         "keywords" => keywords_page(v)
         "keyword" => keyword_page(v)
         "saved" => saved_page(v)
+        "rankings" => rankings_page(v)
         "sites" => sites_page(v)
         "links" => links_page(v)
         "audit" => audit_page(v)
+        "ai" => ai_page(v)
+        "local" => maps_page(v)
         "project" => project_page(v)
         _ => missing(demo, v.ask.now)
     }

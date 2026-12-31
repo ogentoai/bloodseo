@@ -75,6 +75,9 @@ section > header a:hover { color: var(--blood) }
 .figure b { font-size: 38px; line-height: 1; font-weight: 700; letter-spacing: -.02em }
 .figure span { color: var(--soft); font-size: 15px }
 .figure i { font-style: normal; font-size: 14px; margin-left: 6px }
+.figure b span { font-size: inherit; color: inherit }
+.figure b span.up { color: var(--good) }
+.figure b span.down { color: var(--bad) }
 a.figure:hover span { color: var(--ink) }
 .up { color: var(--good) }
 .down { color: var(--bad) }
@@ -95,6 +98,42 @@ a.figure:hover span { color: var(--ink) }
 .drips li.worse a::after { box-shadow: none }
 @container (max-width: 700px) { .drips li:nth-child(n+25) { display: none } }
 @container (max-width: 460px) { .drips li:nth-child(n+15) { display: none } }
+
+/* AI answers: a tube of blood for each engine */
+.tubes { list-style: none; margin: 0; padding: 4px 0 0; display: flex; flex-wrap: wrap; gap: 18px clamp(10px, 3%, 34px) }
+.tubes li { flex: 0 1 132px; min-width: 96px; display: grid; justify-items: center; align-content: start; gap: 3px; text-align: center }
+.tubes h3 { font-size: 15px; font-weight: 600; line-height: 1.25; margin: 0 0 8px; min-height: 2.5em; display: grid; align-content: end }
+.tubes p { font-size: 14px; line-height: 1.4 }
+.tubes p b { font-size: 24px; line-height: 1.2 }
+.tube { position: relative; width: 58px; height: 190px; margin: 16px 0 6px; border: 2px solid var(--glass); border-top: 0; border-radius: 0 0 29px 29px; background: var(--raised) }
+.tube::before { content: ""; position: absolute; left: -7px; right: -7px; top: -16px; height: 17px; border-radius: 4px; background: var(--cap) }
+.tube::after { content: ""; position: absolute; left: 8px; top: 14px; bottom: 30px; width: 5px; border-radius: 3px; background: #fff; opacity: .28 }
+.tube span { position: absolute; inset: 4px 3px 3px; border-radius: 0 0 24px 24px; overflow: hidden }
+.tube i { position: absolute; left: 0; right: 0; bottom: 0; background: var(--blood); box-shadow: inset 0 3px 0 color-mix(in srgb, var(--blood) 62%, #fff) }
+.blob { display: inline-block; width: 15px; height: 15px; border-radius: 0 50% 50% 50%; transform: rotate(45deg); box-shadow: inset 0 0 0 2px var(--glass) }
+.blob.in { background: var(--blood); box-shadow: none }
+.blob.read { box-shadow: inset 0 0 0 3.500px var(--blood) }
+.blob.none { box-shadow: none; background: var(--line); border-radius: 2px; transform: none; height: 3px; margin: 6px 0 }
+.answers .m { text-align: center; padding-right: 14px }
+.keys i.blob { width: 12px; height: 12px; background: none; border-radius: 0 50% 50% 50% }
+.keys i.blob.in { background: var(--blood) }
+.keys i.blob.none { background: var(--line); border-radius: 2px; height: 3px; margin: 0 }
+
+/* The map: the higher you are at a point, the larger its drop */
+.map { position: relative; margin: 0; width: min(100%, 560px); aspect-ratio: 1; display: grid; grid-template-columns: repeat(var(--n), 1fr); border-radius: 22px; background: var(--raised); overflow: hidden; padding: 6px }
+.map i { place-self: center; width: calc(var(--s) * 82%); aspect-ratio: 1; display: grid; place-items: center; border-radius: 50%; font: 600 clamp(11px, 2.4cqw, 17px)/1 Gabarito, system-ui, sans-serif; color: #fff; background: var(--blood); position: relative; z-index: 1 }
+.map { container-type: inline-size }
+.map i.ten { background: color-mix(in srgb, var(--blood) 62%, var(--raised)) }
+.map i.low { background: color-mix(in srgb, var(--blood) 30%, var(--raised)); color: var(--ink) }
+.map i.none { background: var(--page); color: var(--soft); box-shadow: inset 0 0 0 1.500px var(--line) }
+.map i.you { outline: 3px solid var(--ink); outline-offset: 3px }
+.map .far { position: absolute; inset: 0; margin: auto; width: var(--r); height: var(--r); border: 1px dashed var(--glass); border-radius: 50%; pointer-events: none }
+.map .far b { position: absolute; left: 50%; top: 2px; transform: translateX(-50%); font-weight: 400; font-size: 12px; color: var(--soft); background: var(--raised); padding: 0 5px; display: none }
+.letters { list-style: none; margin: 0; padding: 0; display: grid; max-width: 760px }
+.letters li { display: grid; gap: 5px; padding: 13px 0; border-bottom: 1px solid var(--line) }
+.letters .back { padding-left: 14px; box-shadow: inset 2px 0 0 var(--blood) }
+.stars { display: inline-flex; gap: 2px; margin-right: 6px; vertical-align: -2px }
+.stars .blob { width: 11px; height: 11px }
 
 /* How hard a keyword is: a glass tube that is more or less full */
 .vial { display: inline-block; width: 46px; height: 9px; border-radius: 2px 5px 5px 2px; box-shadow: inset 0 0 0 1px var(--glass); background: linear-gradient(var(--blood), var(--blood)) 0 / var(--k) 100% no-repeat; margin-left: 9px; vertical-align: 0 }
@@ -119,6 +158,8 @@ a.figure:hover span { color: var(--ink) }
 .rows a, .rows .row { display: flex; gap: 14px; justify-content: space-between; padding: 6px 0 5px; background: linear-gradient(var(--blood), var(--blood)) 0 100% / var(--w, 0) 2px no-repeat, linear-gradient(var(--line), var(--line)) 0 100% / 100% 1px no-repeat }
 .rows span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .rows a:hover span { color: var(--blood) }
+.rows .row a { display: inline; padding: 0; background: none }
+.rows .row a:hover { color: var(--blood) }
 .rows b { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap }
 .scroll { overflow-x: auto }
 .table { width: 100%; border-collapse: collapse; font-size: 15px }
@@ -164,6 +205,7 @@ dd { margin: 0; overflow-wrap: anywhere }
 .hits li.me { background: color-mix(in srgb, var(--blood) 9%, transparent); border-radius: 8px; padding: 8px 10px 8px 0; margin: -8px 0 }
 .hits li.extra { padding: 12px 16px; background: var(--raised); border-radius: 8px; grid-template-columns: minmax(0, 1fr) }
 .answer { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 76ch }
+.answer a { text-decoration: underline; text-decoration-color: var(--glass); text-underline-offset: 3px }
 .answer mark { background: color-mix(in srgb, var(--blood) 20%, transparent); color: inherit; border-radius: 3px; padding: 0 2px }
 
 /* Forms. Only a red button costs money, and it says how much. */
@@ -185,9 +227,10 @@ button.busy { background-image: linear-gradient(90deg, transparent, rgb(255 255 
 .ask { padding-bottom: 22px }
 .make { display: grid; gap: 16px; max-width: 600px }
 .field { display: grid; gap: 5px; font-weight: 500 }
-.field input, .field select, .field textarea { width: 100% }
+.field input:not([type=checkbox]), .field select, .field textarea { width: 100% }
 .field small { font-size: 14px; color: var(--soft); font-weight: 400 }
-.check { display: inline-flex; gap: 7px; align-items: center }
+.field .line > select, .field .line > input { width: auto }
+.check { display: inline-flex; gap: 7px; align-items: center; white-space: nowrap }
 .check input { accent-color: var(--ink); margin: 0 }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--raised); border-radius: 8px; padding: 14px 16px; margin: 0; line-height: 1.6 }
 .steps { display: grid; gap: 34px; max-width: 720px; padding: 0; margin: 0; list-style: none }

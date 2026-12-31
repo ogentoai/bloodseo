@@ -161,7 +161,7 @@ pub fn line_chart(s: Series) -> str {
     for k in 0..s.marks.len() {
         let (i, name) = s.marks[k]
         let edge = if i == 0 { " first" } else if i == n - 1 { " last" } else { "" }
-        out.push("<span class=\"day k${k % 4}$edge\" style=\"left:${coord(i.to_f64() * 100.0 / (n - 1).to_f64())}%\">${esc(name)}</span>")
+        out.push("<span class=\"day k${if s.marks.len() <= 3 { 0 } else { k % 4 }}$edge\" style=\"left:${coord(i.to_f64() * 100.0 / (n - 1).to_f64())}%\">${esc(name)}</span>")
     }
     out.push("</figure>")
     out

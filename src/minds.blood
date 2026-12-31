@@ -1,0 +1,508 @@
+/// What AI answers say when people ask them something: whether they name you, and which pages they read.
+namespace bloodseo
+
+pub struct Mind {
+    /// The name that agents use.
+    pub id: str
+    pub name: str
+    pub path: str
+    pub price: f64
+    /// The price in the queue, or 0 if there is no queue.
+    pub queued: f64
+}
+
+const MINDS: [(str, str, str, f64, f64); 6] = [
+    ("chatgpt", "ChatGPT", "ai_optimization/chat_gpt/llm_scraper", 0.004, 0.0012),
+    ("gemini", "Gemini", "ai_optimization/gemini/llm_scraper", 0.004, 0.0012),
+    ("google_ai_overview", "Google AI Overviews", "serp/google/organic", 0.006, 0.0018),
+    ("google_ai_mode", "Google AI Mode", "serp/google/ai_mode", 0.004, 0.0012),
+    ("perplexity", "Perplexity", "ai_optimization/perplexity/llm_responses", 0.007, 0.0),
+    ("claude", "Claude", "ai_optimization/claude/llm_responses", 0.03, 0.0),
+]
+
+pub fn minds() -> Vec<Mind> { [Mind { id: m.0.clone(), name: m.1.clone(), path: m.2.clone(), price: m.3, queued: m.4 } for m in MINDS] }
+
+pub fn mind(id: str) -> Option<Mind> {
+    for m in minds() { if m.id == id { return .Some(m.clone()) } }
+    .None
+}
+
+pub fn mind_name(id: str) -> str { if mind(id) is .Some(m) { m.name.clone() } else { id.clone() } }
+
+/// A page that an answer names as its source.
+@derive(std.Json, Eq)
+pub struct Cite { pub url: str = "", pub title: str = "" }
+
+/// How somebody comes off in an answer.
+@derive(std.Json, Eq)
+pub struct Seen { pub site: str = "", pub named: bool = false, pub cited: bool = false }
+
+@derive(std.Json, Eq)
+pub struct Said {
+    pub id: u64 = 0
+    pub prompt: u64 = 0
+    pub ask: str = ""
+    pub mind: str = ""
+    pub at: i64 = 0
+    pub text: str = ""
+    pub cites: Vec<Cite> = []
+    /// What it searched for on the web before it answered.
+    pub searched: Vec<str> = []
+    pub model: str = ""
+    /// There was no answer, and why.
+    pub why: str = ""
+    pub cost: f64 = 0.0
+    pub named: bool = false
+    pub cited: bool = false
+    pub them: Vec<Seen> = []
+}
+
+/// The names of the language that some of the engines use.
+priv fn lang_for(id: str, lang: str) -> str {
+    if id == "google_ai_overview" { return lang.clone() }
+    if lang == "nb" { return "no" }
+    if lang == "pt" && id != "chatgpt" { return "pt-BR" }
+    lang.clone()
+}
+
+/// One question for one engine. In the queue it takes a few minutes, and costs less.
+pub fn mind_question(m: Mind, prompt: str, k: Market, live: bool) -> Question {
+    // DataForSEO reads `%` and `+` as in an address.
+    let words = std.json.encode(prompt.replace("%", "%25").replace("+", "%2B"))
+    let at = "\"location_code\":${k.country},\"language_code\":${std.json.encode(lang_for(m.id, k.lang))}"
+    let body = match m.id {
+        "perplexity" => "[{\"user_prompt\":${std.json.encode(prompt)},\"model_name\":\"sonar\",\"web_search\":true,\"max_output_tokens\":1024}]"
+        "claude" => "[{\"user_prompt\":${std.json.encode(prompt)},\"model_name\":\"claude-sonnet-5-5\",\"web_search\":true,\"force_web_search\":true,\"max_output_tokens\":1024}]"
+        "google_ai_overview" => "[{\"keyword\":$words,$at,\"depth\":10,\"load_async_ai_overview\":true}]"
+        _ => "[{\"keyword\":$words,$at}]"
+    }
+    let door = if !live { "/task_post" } else if m.queued > 0.0 { "/live/advanced" } else { "/live" }
+    Question { path: "dataforseo/${m.path}$door", body, keep: if live { DAY_MS } else { 0 }, price: .Some(if live { m.price } else { m.queued }), secs: 190, why: "${m.name}: ${clip(prompt, 70)}" }
+}
+
+/// Reads the answer of any of them.
+pub fn read_said(m: Mind, j: Json) -> Said {
+    let s = Said { mind: m.id.clone() }
+    let at = j.find(0, RESULT) ?? {
+        s.why = if m.id == "google_ai_overview" { "Google shows no AI answer for this." } else { "There was no answer." }
+        return s
+    }
+    s.model = if j.text(at, "model").len() > 0 { j.text(at, "model") } else { j.text(at, "model_name") }
+    s.searched = j.texts(at, "fan_out_queries")
+    if m.id == "google_ai_overview" || m.id == "google_ai_mode" {
+        for h in hits_in(j, at, "items") { if h.kind == "ai_overview" {
+            s.text = h.text.clone()
+            for u in h.more { add_cite(mut s, u, "") }
+        } }
+        // The titles are next to the addresses.
+        for i in j.items(at, "items") { for r in j.items(i, "references") { for k in 0..s.cites.len() { if s.cites[k].url == j.text(r, "url") { s.cites[k].title = j.text(r, "title") } } } }
+        if s.text.len() == 0 { s.why = if m.id == "google_ai_overview" { "Google shows no AI answer for this." } else { "There was no answer." } }
+        return s
+    }
+    s.text = j.text(at, "markdown")
+    for r in j.items(at, "sources") { add_cite(mut s, j.text(r, "url"), j.text(r, "title")) }
+    if s.cites.len() == 0 { for r in j.items(at, "search_results") { add_cite(mut s, j.text(r, "url"), j.text(r, "title")) } }
+    for i in j.items(at, "items") {
+        for x in j.items(i, "sections") {
+            if j.text(x, "text").len() > 0 { s.text = if s.text.len() > 0 { "${s.text}\n${j.text(x, "text")}" } else { j.text(x, "text") } }
+            for a in j.items(x, "annotations") { add_cite(mut s, j.text(a, "url"), j.text(a, "title")) }
+        }
+    }
+    if s.text.len() == 0 { s.why = "There was no answer." }
+    s
+}
+
+priv fn add_cite(mut s: Said, url: str, title: str) {
+    // ChatGPT puts its own name behind every link.
+    let u = url.replace("?utm_source=chatgpt.com", "").replace("&utm_source=chatgpt.com", "")
+    if u.starts_with("http") && !s.cites.any({ c => c.url == u }) && s.cites.len() < 60 { s.cites.push(Cite { url: u, title: title.clone() }) }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Names in an answer
+
+/// An answer without addresses and links, because a name in there isn't said to anybody.
+priv fn prose(text: str) -> str {
+    let out = ""
+    for line in text.split("\n") {
+        let words: Vec<str> = []
+        for w in line.split(" ") {
+            let at: Option<u64> = try w.find("http")
+            let low = w.lower()
+            if at is .Some(i) && (low.contains("http://") || low.contains("https://")) {
+                // `[Stakes & More](https://…)`: the words before the address are said.
+                words.push(w[0..i].clone())
+            } else if low.starts_with("www.") || (w.contains("@") && w.contains(".")) { words.push("") } else { words.push(w.clone()) }
+        }
+        out.push(std.text.join(words, " "))
+        out.push("\n")
+    }
+    out
+}
+
+priv fn is_letter(s: str, at: u64) -> bool {
+    for c in s[at..].chars() { return std.text.is_alphanumeric(c) || c == 95 }
+    false
+}
+
+/// The places in a text where a name stands on its own, as start and end.
+pub fn name_places(text: str, names: Vec<str>) -> Vec<(u64, u64)> {
+    let low = text.lower()
+    let out: Vec<(u64, u64)> = []
+    // Small letters can take another number of bytes. Then the places don't fit, but a yes or no still does.
+    for n in names {
+        let name = tidy(n).lower()
+        if name.len() < 2 { continue }
+        let from: u64 = 0
+        loop {
+            let hit: Option<u64> = try low.find_from(name, from)
+            let .Some(i) = hit else { break }
+            let end = i + name.len()
+            let before = if i == 0 { false } else {
+                let k = i - 1
+                while k > 0 && !low.is_char_boundary(k) { k -= 1 }
+                is_letter(low, k)
+            }
+            if !before && !(end < low.len() && is_letter(low, end)) { out.push((i, end)) }
+            from = end
+        }
+    }
+    written_apart(mut out, text, names)
+    out.sort_by({ a, b => a.0.cmp(b.0).then(b.1.cmp(a.1)) })
+    let clean: Vec<(u64, u64)> = []
+    for x in out { if clean.len() == 0 || x.0 >= clean[clean.len() - 1].1 { clean.push(x) } }
+    clean
+}
+
+/// Only the letters and numbers of a name, so that `Stakes & More` is `stakesandmore`.
+priv fn squash(s: str) -> str {
+    let out = ""
+    for c in s.replace("&", "and").lower().chars() { if std.text.is_alphanumeric(c) { std.text.push_char(mut out, c) } }
+    out
+}
+
+/// A website is one word, and people write its name as a few: `Holy Water Direct` is holywaterdirect.com.
+priv fn written_apart(mut out: Vec<(u64, u64)>, text: str, names: Vec<str>) {
+    let wanted: Vec<str> = [squash(n) for n in names if !n.contains(" ") && !n.contains(".") && n.len() >= 6]
+    if wanted.len() == 0 { return }
+    // Where every word starts and ends, without what stands around it.
+    let words: Vec<(u64, u64, str)> = []
+    let from: u64 = 0
+    for i in 0..text.len() + 1 {
+        if i < text.len() && !std.text.is_ascii_space(std.text.byte(text, i)) { continue }
+        if i > from {
+            let (a, b) = (from, i)
+            while a < b && std.text.byte(text, a) < 128 && !std.text.is_ascii_alnum(std.text.byte(text, a)) && std.text.byte(text, a) != '&' { a += 1 }
+            while b > a && std.text.byte(text, b - 1) < 128 && !std.text.is_ascii_alnum(std.text.byte(text, b - 1)) && std.text.byte(text, b - 1) != '&' { b -= 1 }
+            if b > a { words.push((a, b, squash(text[a..b].clone()))) }
+        }
+        from = i + 1
+    }
+    for i in 0..words.len() {
+        let joined = ""
+        for k in i..std.num.min(i + 5, words.len()) {
+            joined.push(words[k].2)
+            if k > i && wanted.contains(joined) { out.push((words[i].0, words[k].1)) }
+        }
+    }
+}
+
+/// What somebody is called: their name, their website, and the first part of it.
+pub fn names_of(name: str, site: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let stem = site.split(".")[0].clone()
+    for n in [name.clone(), site.clone(), if site.split(".").len() <= 3 { stem } else { "" }] { if n.len() >= 2 && !out.contains(n) { out.push(n.clone()) } }
+    out
+}
+
+/// Marks in an answer who is named and who is a source.
+pub fn judge(mut s: Said, p: Project) {
+    let text = prose(s.text)
+    s.named = name_places(text, names_of(p.called(), p.site)).len() > 0
+    s.cited = s.cites.any({ c => is_on(bare_site(c.url), p.site) })
+    s.them = []
+    for r in p.rivals { s.them.push(Seen { site: r.site.clone(), named: name_places(text, names_of(r.name, r.site)).len() > 0, cited: s.cites.any({ c => is_on(bare_site(c.url), r.site) }) }) }
+}
+
+/// Asks one of them right now.
+pub fn ask_mind(m: Mind, prompt: str, k: Market, p: Project, again: bool) -> Said needs { Vault, Source, std.sys.Clock } {
+    let q = mind_question(m, prompt, k, true)
+    q.again = again
+    let r: Result<Answered, NoAnswer> = try ask(q)
+    let s = match r {
+        .Ok(a) => {
+            let x = read_said(m, a.json)
+            x.cost = if a.kept { 0.0 } else { a.cost }
+            x.at = a.at
+            x
+        }
+        .Err(e) => Said { mind: m.id.clone(), why: e.say(), at: now_ms() }
+    }
+    s.ask = prompt.clone()
+    judge(mut s, p)
+    s
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The same questions, time after time
+
+@derive(std.Json, Eq)
+pub struct Prompt {
+    pub id: u64 = 0
+    pub text: str = ""
+    pub topic: str = ""
+    pub paused: bool = false
+    pub at: i64 = 0
+}
+
+/// What a project asks AI, and how often.
+@derive(std.Json, Eq)
+pub struct AiPlan {
+    pub prompts: Vec<Prompt> = []
+    pub minds: Vec<str> = ["chatgpt", "gemini", "google_ai_overview", "google_ai_mode"]
+    pub market: Market = Market {}
+    pub rhythm: Rhythm = Rhythm {}
+    pub made: i64 = 0
+}
+
+/// One round of questions.
+@derive(std.Json, Eq)
+pub struct AiRun {
+    pub id: u64 = 0
+    pub at: i64 = 0
+    pub ended: i64 = 0
+    /// `running`, `done` or `failed`.
+    pub state: str = "running"
+    pub all: u64 = 0
+    pub done: u64 = 0
+    pub failed: u64 = 0
+    pub cost: f64 = 0.0
+    pub why: str = ""
+    /// Through the queue, which is cheaper and slower.
+    pub slow: bool = false
+}
+
+@derive(std.Json, Eq)
+priv struct Waiting { prompt: u64 = 0, mind: str = "", task: str = "", done: bool = false }
+
+pub fn ai_plan(p: Project) -> AiPlan needs { Vault } { load<AiPlan>(p.file("ai.json"), AiPlan { market: p.market.clone() }) }
+pub fn change_plan(p: Project, f: (mut AiPlan) -> ()) needs { Vault } fails { std.sys.IoError } { change<AiPlan, ()>(p.file("ai.json"), AiPlan { market: p.market.clone() }, f)? }
+pub fn ai_runs(p: Project) -> Vec<AiRun> needs { Vault } { load<Vec<AiRun>>(p.file("airuns.json"), []) }
+pub fn answers_of(p: Project, run: u64) -> Vec<Said> needs { Vault } { read_json<Vec<Said>>(Vault.read_packed(p.file("ai/$run.gz"))) ?? [] }
+
+priv fn change_run(p: Project, id: u64, f: (mut AiRun) -> ()) needs { Vault } {
+    let _: Option<()> = try change<Vec<AiRun>, ()>(p.file("airuns.json"), [], { mut all => for i in 0..all.len() { if all[i].id == id { f(mut all[i]) } } })
+}
+
+pub fn add_prompts(p: Project, list: Vec<str>, topic: str, now: i64) -> u64 needs { Vault } fails { std.sys.IoError } {
+    let first = next_id()?
+    let n: u64 = 0
+    change_plan(p, { mut a =>
+        n = 0
+        if a.made == 0 { a.made = now }
+        for x in list {
+            let text = clip(tidy(x), 500)
+            if text.len() < 3 || a.prompts.any({ y => y.text.lower() == text.lower() }) || a.prompts.len() >= 1000 { continue }
+            a.prompts.push(Prompt { id: first * 1000 + n, text, topic: clip(tidy(topic), 60), at: now })
+            n += 1
+        }
+    })?
+    n
+}
+
+/// What one round costs. `slow` is through the queue.
+pub fn AiPlan.price(a: AiPlan, slow: bool) -> f64 {
+    let n = a.prompts.count({ x => !x.paused }).to_f64()
+    let sum: f64 = 0.0
+    for id in a.minds { if mind(id) is .Some(m) { sum += n * (if slow && m.queued > 0.0 { m.queued } else { m.price }) } }
+    sum
+}
+
+pub fn start_round(p: Project, slow: bool, now: i64) -> Option<u64> needs { Vault } fails { std.sys.IoError } {
+    let a = ai_plan(p)
+    let n = a.prompts.count({ x => !x.paused }) * a.minds.len()
+    if n == 0 || ai_runs(p).any({ r => r.state == "running" }) { return .None }
+    let id = next_id()?
+    change<Vec<AiRun>, ()>(p.file("airuns.json"), [], { mut all => all.push(AiRun { id, at: now, all: n, slow }) })?
+    add_job("ai", p.id, id, 0)?
+    .Some(id)
+}
+
+/// Asks everything of one round, or goes on where it was broken off.
+pub fn run_round(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> bool needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
+    let .Some(p) = project(project_id) else { return true }
+    let a = ai_plan(p)
+    let mine = [r.clone() for r in ai_runs(p) if r.id == id]
+    if mine.len() == 0 { return true }
+    let run = mine[0].clone()
+    let said = answers_of(p, id)
+    let all: Vec<(Prompt, Mind)> = []
+    for x in a.prompts { if !x.paused { for m in minds() { if a.minds.contains(m.id) && !said.any({ s => s.prompt == x.id && s.mind == m.id }) { all.push((x.clone(), m.clone())) } } } }
+    let now_list = [x.clone() for x in all if !run.slow || x.1.queued == 0.0]
+    let later = [x.clone() for x in all if run.slow && x.1.queued > 0.0]
+    let cost = run.cost
+    let why = ""
+
+    // First the ones that wait in the queue already, or go in it now.
+    let file = p.file("ai/$id.now.json")
+    let queue: Vec<Waiting> = read_json<Vec<Waiting>>(Vault.read(file)) ?? []
+    if later.len() > 0 && queue.len() == 0 {
+        for m in minds() {
+            let some = [x.0.clone() for x in later if x.1.id == m.id]
+            let at: u64 = 0
+            while at < some.len() {
+                let part = [some[i].clone() for i in at..std.num.min(at + BATCH, some.len())]
+                at += part.len()
+                let bodies: Vec<str> = []
+                for x in part {
+                    let b = mind_question(m, x.text, a.market, false).body
+                    bodies.push(b[1..b.len() - 1].clone())
+                }
+                let q = Question { path: "dataforseo/${m.path}/task_post", body: "[${std.text.join(bodies, ",")}]", price: .Some(part.len().to_f64() * m.queued), keep: 0, why: "${m.name}: ${count_of(part.len(), "question", "questions")}" }
+                let r: Result<Answered, NoAnswer> = try ask(q)
+                match r {
+                    .Err(e) => why = e.say()
+                    .Ok(x) => {
+                        cost += x.cost
+                        let made = x.json.items(0, "tasks")
+                        for i in 0..part.len() { queue.push(Waiting { prompt: part[i].id, mind: m.id.clone(), task: if i < made.len() && x.json.count(made[i], "status_code") == 20100 { x.json.text(made[i], "id") } else { "" } }) }
+                    }
+                }
+                Vault.write(file, std.json.encode(queue)) ?? ()
+            }
+        }
+    }
+    let at: u64 = 0
+    while at < now_list.len() {
+        if stop.load(.Relaxed) { return false }
+        let some = [now_list[i].clone() for i in at..std.num.min(at + 6, now_list.len())]
+        at += some.len()
+        let found = std.tasks.run_workers(some.len(), { i =>
+            let s = ask_mind(some[i].1, some[i].0.text, a.market, p, true)
+            s.prompt = some[i].0.id
+            s
+        })
+        for s in found {
+            cost += s.cost
+            said.push(numbered(s, said.len()))
+        }
+        keep_round(p, id, said, cost)
+    }
+    loop {
+        let wait: Vec<u64> = [i for i in 0..queue.len() if !queue[i].done]
+        if wait.len() == 0 { break }
+        let k: u64 = 0
+        while k < wait.len() {
+            if stop.load(.Relaxed) { return false }
+            let some: Vec<u64> = [wait[i] for i in k..std.num.min(k + 8, wait.len())]
+            k += some.len()
+            let found = std.tasks.run_workers(some.len(), { i => fetch_said(queue[some[i]], a, p) })
+            for i in 0..found.len() { if found[i] is .Some(s) {
+                queue[some[i]].done = true
+                said.push(numbered(s, said.len()))
+            } }
+            keep_round(p, id, said, cost)
+            Vault.write(file, std.json.encode(queue)) ?? ()
+        }
+        if !queue.any({ w => !w.done }) { break }
+        if now_ms() - run.at > 6 * HOUR_MS {
+            why = "Some answers never came."
+            break
+        }
+        for _ in 0..(if Source.is_demo() { 1u64 } else { 40u64 }) {
+            if stop.load(.Relaxed) { return false }
+            std.tasks.sleep(std.time.millis(500)) ?? ()
+        }
+    }
+    Vault.remove(file)
+    keep_round(p, id, said, cost)
+    let good = said.count({ s => s.why.len() == 0 || s.why.starts_with("Google shows") })
+    if good == 0 && said.len() > 0 && why.len() == 0 { why = said[0].why.clone() }
+    change_run(p, id, { mut r =>
+        r.state = if good == 0 { "failed" } else { "done" }
+        r.ended = now_ms()
+        r.why = why.clone()
+    })
+    true
+}
+
+priv fn numbered(s: Said, n: u64) -> Said {
+    let x = s.clone()
+    x.id = n + 1
+    x
+}
+
+priv fn keep_round(p: Project, id: u64, said: Vec<Said>, cost: f64) needs { Vault } {
+    Vault.write_packed(p.file("ai/$id.gz"), std.json.encode(said)) ?? ()
+    let bad = said.count({ s => s.why.len() > 0 && !s.why.starts_with("Google shows") })
+    change_run(p, id, { mut r =>
+        r.done = said.len()
+        r.failed = bad
+        r.cost = cost
+    })
+}
+
+/// Looks in the queue. Nothing means: not yet.
+priv fn fetch_said(w: Waiting, a: AiPlan, p: Project) -> Option<Said> needs { Vault, Source, std.sys.Clock } {
+    let m = mind(w.mind) ?? return .None
+    let s = Said { mind: w.mind.clone(), prompt: w.prompt, at: now_ms() }
+    for x in a.prompts { if x.id == w.prompt { s.ask = x.text.clone() } }
+    if w.task.len() == 0 {
+        s.why = "DataForSEO didn't take the question."
+        return .Some(s)
+    }
+    let r: Result<Answered, NoAnswer> = try ask(Question { path: "dataforseo/${m.path}/task_get/advanced/${w.task}", keep: 0, price: .Some(0.0) })
+    match r {
+        .Ok(x) => {
+            let code = x.json.count(0, "tasks.0.status_code")
+            if code == 20100 || code == 40601 || code == 40602 { return .None }
+            let y = read_said(m, x.json)
+            y.prompt = w.prompt
+            y.ask = s.ask.clone()
+            y.at = s.at
+            judge(mut y, p)
+            .Some(y)
+        }
+        .Err(NoAnswer.Refused { why }) => {
+            s.why = why.clone()
+            .Some(s)
+        }
+        .Err(_) => .None
+    }
+}
+
+/// How often somebody is named, as a share of the answers. With an empty site it is about you.
+pub fn named_share(list: Vec<Said>, site: str) -> f64 {
+    let (n, hit): (f64, f64) = (0.0, 0.0)
+    for s in list {
+        if s.text.len() == 0 { continue }
+        n += 1.0
+        if if site.len() == 0 { s.named } else { s.them.any({ t => t.site == site && t.named }) } { hit += 1.0 }
+    }
+    if n == 0.0 { 0.0 } else { hit / n * 100.0 }
+}
+
+test "a name counts when it stands on its own" {
+    let names = names_of("Stakes & More", "stakesandmore.example")
+    assert names == ["Stakes & More", "stakesandmore.example", "stakesandmore"]
+    assert name_places("Try **Stakes & More** or stakesandmore.example.", names).len() == 2 && name_places("Stakes & Moreover", names).len() == 0
+    assert name_places("L'Été, été!", ["été"]).len() == 2 && name_places("vétéran", ["été"]).len() == 0
+    let text = "Go to **Holy Water Direct**, or to Stakes & More."
+    let at = name_places(text, names_of("", "holy-water-direct.example"))
+    assert at.len() == 1 && text[at[0].0..at[0].1] == "Holy Water Direct" && name_places(text, names_of("", "stakesandmore.example")).len() == 1 && name_places("Holy water, direct from us", names_of("", "waterdirect.example")).len() == 1
+    let p = Project { name: "Van Helsing Supplies", site: SHOP, rivals: [Known { site: "stakesandmore.example" }] }
+    let s = Said { text: "Look at https://vanhelsing.example/stakes or [Stakes & More](https://stakesandmore.example/)", cites: [Cite { url: "https://www.vanhelsing.example/x" }] }
+    judge(mut s, p)
+    assert !s.named && s.cited && s.them[0].named && !s.them[0].cited
+}
+
+test "the answers of all engines are read" {
+    let gpt = Json.read(r#"{"tasks":[{"result":[{"model":"gpt-6","markdown":"Buy ash.","sources":[{"url":"https://a.example/x?utm_source=chatgpt.com","title":"A"}],"fan_out_queries":["best stake"]}]}]}"#) ?? Json {}
+    let s = read_said((mind("chatgpt") ?? minds()[0].clone()), gpt)
+    assert s.text == "Buy ash." && s.cites == [Cite { url: "https://a.example/x", title: "A" }] && s.searched == ["best stake"] && s.model == "gpt-6" && s.why == ""
+    let sonar = Json.read(r#"{"tasks":[{"result":[{"model_name":"sonar","items":[{"type":"message","sections":[{"text":"Oak lasts.","annotations":[{"title":"B","url":"https://b.example"}]}]}]}]}]}"#) ?? Json {}
+    let t = read_said((mind("perplexity") ?? minds()[0].clone()), sonar)
+    assert t.text == "Oak lasts." && t.cites[0].url == "https://b.example"
+    let none = Json.read(r#"{"tasks":[{"result":[{"items":[{"type":"organic","rank_group":1}]}]}]}"#) ?? Json {}
+    assert read_said((mind("google_ai_overview") ?? minds()[0].clone()), none).why.starts_with("Google shows")
+}

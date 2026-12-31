@@ -3,7 +3,7 @@ namespace bloodseo
 
 /// Fills the folder of the demo for the first time.
 pub fn set_up_demo(port: u64, now: i64) needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
-    let p = Project { name: SHOP_NAME, site: SHOP, brand: "Van Helsing Supplies", rivals: [Known { site: "stakesandmore.example", note: "The biggest one for stakes" }, Known { site: "transylvania-outfitters.example", note: "Sells whole kits, and travels" }, Known { site: "holywaterdirect.example" }] }
+    let p = Project { name: SHOP_NAME, site: SHOP, brand: "Van Helsing Supplies", market: Market { country: 2826 }, rivals: [Known { site: "stakesandmore.example", note: "The biggest one for stakes" }, Known { site: "transylvania-outfitters.example", note: "Sells whole kits, and travels" }, Known { site: "holywaterdirect.example" }] }
     set_note(mut p, "business_overview", "A web shop for vampire hunters, from beginners to people who do it every night. It sells stakes, holy water, garlic and whole kits, and delivers before sunset.")
     set_note(mut p, "current_goal", "Be in the first three for wooden stakes and holy water before the next full moon.")
     let id = make_project(p.clone(), now)?
@@ -19,7 +19,96 @@ pub fn set_up_demo(port: u64, now: i64) needs { Vault, Source, std.sys.Clock, st
         let words: Vec<Word> = [x.0[i].w.clone() for i in 0..std.num.min(x.0.len(), 8)]
         let _ = save_words(q, words, ["stakes"], q.market, now)?
     }
+    make_past(q, now)?
+    let _ = add_prompts(q, ["Where can I buy a good wooden stake?", "What do I need for my first night as a vampire hunter?", "Which holy water works best?", "Is there a shop that sells garlic necklaces?", "What is the best vampire hunting kit for beginners?", "How do I keep vampires out of my house?", "Who sells silver bullets that fit an old revolver?", "What is a good present for a vampire hunter?"], "", now - 60 * DAY_MS)?
+    change_plan(q, { mut a =>
+        a.minds = ["chatgpt", "gemini", "google_ai_overview", "google_ai_mode", "perplexity", "claude"]
+        set_rhythm(mut a.rhythm, "weekly", 6, 1, 0, now)
+    })?
+    make_past_answers(q, now)?
+    make_past_map(q, now)?
     let _ = start_audit(q, "http://localhost:$port/shop", 200, 0, now)?
+}
+
+/// Three months of checks that the shop had already.
+priv fn make_past(p: Project, now: i64) needs { Vault, std.sys.Clock } fails { std.sys.IoError } {
+    let words: Vec<str> = []
+    for g in GOODS { words.push(g.0.clone()) }
+    for w in ["buy wooden stake", "best holy water", "vampire hunter shop", "how to kill a vampire", "why do vampires hate garlic", "how to become a vampire hunter", "vampire hunting kit for beginners", "garlic necklace for sale", "silver crucifix near me", "vampire proof your home", "how to use a wooden stake", "vampire weaknesses"] { words.push(w.clone()) }
+    save_words(p, [demo_word(w) for w in words], [], p.market, now)?
+    let t = Tracker { site: SHOP, market: p.market.clone(), devices: "both" }
+    set_rhythm(mut t.rhythm, "daily", 6, 0, 0, now)
+    let id = make_tracker(p, t, now - 90 * DAY_MS)?
+    let _ = follow(p, id, words, now - 90 * DAY_MS)?
+    let made = tracker(p, id) ?? Tracker {}
+    for back in 0..31i64 {
+        let age = 90 - back * 3
+        let at = now - age * DAY_MS - 3 * HOUR_MS
+        for phone in [true, false] {
+            let rows: Vec<Placed> = []
+            for w in made.words {
+                let all = standees(wish_for(w.w.word), floor_div(at, DAY_MS), age, phone)
+                let mine = place_of(all, SHOP)
+                rows.push(Placed { w: w.id, p: mine, url: "https://$SHOP${all[std.num.max(mine, 1) - 1].path}", them: [Other { s: r.site.clone(), p: place_of(all, r.site) } for r in p.rivals], ai: mine == 1 || mine == 3 })
+            }
+            Vault.append(p.file("ranks/$id.log"), std.json.encode(Check { id: (back + 1).to_u64(), at, phone, cost: words.len().to_f64() * search_price(30, true), rows }))?
+        }
+    }
+}
+
+/// Rounds of questions from the weeks before.
+priv fn make_past_answers(p: Project, now: i64) needs { Vault, std.sys.Clock } fails { std.sys.IoError } {
+    let a = ai_plan(p)
+    let runs: Vec<AiRun> = []
+    for back in 0..8i64 {
+        let at = now - (7 - back) * 7 * DAY_MS - 4 * HOUR_MS
+        let id = next_id()?
+        let said: Vec<Said> = []
+        for x in a.prompts { for m in minds() {
+            let j = if m.id == "google_ai_overview" { overview_answer(x.text, floor_div(at, DAY_MS)) } else { "{\"tasks\":[{\"result\":[${mind_answer(m.path, x.text, floor_div(at, DAY_MS))}]}]}" }
+            let s = read_said(m, Json.read(j) ?? Json {})
+            s.id = said.len() + 1
+            s.prompt = x.id
+            s.ask = x.text.clone()
+            s.at = at
+            judge(mut s, p)
+            said.push(move s)
+        } }
+        Vault.write_packed(p.file("ai/$id.gz"), std.json.encode(said))?
+        runs.push(AiRun { id, at, ended: at + 90_000, state: "done", all: said.len(), done: said.len(), cost: a.price(true), slow: true })
+    }
+    change<Vec<AiRun>, ()>(p.file("airuns.json"), [], { mut all => all = runs.clone() })?
+}
+
+/// The map of Whitby in the weeks before.
+priv fn make_past_map(p: Project, now: i64) needs { Vault, std.sys.Clock } fails { std.sys.IoError } {
+    let j = Json.read("{\"tasks\":[{\"result\":[{\"items\":[${town_json(0, 1)}]}]}]}") ?? Json {}
+    let plan = MapPlan { place: read_business(j) ?? Shopfront {}, words: [MapWord { id: 1, word: "vampire hunting shop" }, MapWord { id: 2, word: "holy water" }, MapWord { id: 3, word: "garlic" }], size: 7, km: 0.8 }
+    set_rhythm(mut plan.rhythm, "weekly", 5, 1, 0, now)
+    change_map(p, { mut m => m = plan.clone() })?
+    let points = grid_points(plan.place.lat, plan.place.lng, plan.size, plan.km)
+    for back in 0..6i64 {
+        let at = now - (5 - back) * 7 * DAY_MS - 5 * HOUR_MS
+        for w in plan.words {
+            let answers: Vec<Option<Json>> = [Json.read("{\"tasks\":[{\"result\":[{\"items\":[${town_seen(w.word, x.0, x.1, floor_div(at, DAY_MS))}]}]}]}") for x in points]
+            let c = read_grid(plan, w.id, answers, at)
+            c.cost = points.len().to_f64() * MAP_QUEUED
+            Vault.append(p.file("maps/${w.id}.log"), std.json.encode(c))?
+        }
+    }
+    Vault.write(p.file("maps/reviews.json"), std.json.encode(Fetch<Review> { at: now - 2 * HOUR_MS, rows: read_reviews(Json.read("{\"tasks\":[{\"result\":${town_task("reviews", "", now)}}]}") ?? Json {}) }))?
+}
+
+/// The page of Google for a question, now and then with an AI answer on it.
+priv fn overview_answer(prompt: str, day: i64) -> str {
+    if roll("$prompt overview") > 0.75 { return "{\"tasks\":[{\"result\":[{\"items\":[]}]}]}" }
+    "{\"tasks\":[{\"result\":[${mind_answer("serp/google/organic", prompt, day)}]}]}"
+}
+
+/// What the demo knows about a keyword, without asking.
+pub fn demo_word(word: str) -> Word needs { std.sys.Clock } {
+    let j = Json.read(wish_json(wish_for(word), now_ms())) ?? Json {}
+    word_at(j, 0)
 }
 
 priv struct Shelf { title: str, about: str = "", h1: str, text: str = "", links: Vec<(str, str)> = [], head: str = "" }

@@ -1,0 +1,440 @@
+/// Where a website stands in Google for a list of keywords, time after time. Checks go through the queue of
+/// DataForSEO, which takes a few minutes and costs less than a third.
+namespace bloodseo
+
+/// A keyword that is followed.
+@derive(std.Json, Eq)
+pub struct Tracked {
+    pub id: u64 = 0
+    pub w: Word = Word {}
+    /// On top of the list, for everybody.
+    pub pinned: bool = false
+    pub at: i64 = 0
+}
+
+/// When something is done again and again.
+@derive(std.Json, Eq)
+pub struct Rhythm {
+    /// `manual`, `daily`, `weekly` or `monthly`.
+    pub every: str = "manual"
+    pub hour: i64 = 6
+    /// 1 for Monday to 7 for Sunday, and the day of the month. 0 is the day on which it was set.
+    pub weekday: i64 = 0
+    pub monthday: i64 = 0
+    /// The next time, or 0.
+    pub next: i64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct Tracker {
+    pub id: u64 = 0
+    pub site: str = ""
+    pub market: Market = Market {}
+    /// `mobile`, `desktop` or `both`.
+    pub devices: str = "mobile"
+    /// How far down we look.
+    pub depth: u64 = 30
+    pub rhythm: Rhythm = Rhythm {}
+    pub words: Vec<Tracked> = []
+    pub made: i64 = 0
+    pub archived: bool = false
+    /// Why the last check didn't work, if it didn't.
+    pub why: str = ""
+}
+
+/// The place of somebody else.
+@derive(std.Json, Eq)
+pub struct Other { pub s: str = "", pub p: u64 = 0 }
+
+/// What a check found for one keyword.
+@derive(std.Json, Eq)
+pub struct Placed {
+    /// The number of the keyword.
+    pub w: u64 = 0
+    /// Our place, or 0 if we weren't there.
+    pub p: u64 = 0
+    pub url: str = ""
+    /// The competitors of the project that were there.
+    pub them: Vec<Other> = []
+    /// What else was on the page.
+    pub x: Vec<str> = []
+    /// The AI answer on the page names us as a source.
+    pub ai: bool = false
+}
+
+/// One check on one device. Each is a line in a file.
+@derive(std.Json, Eq)
+pub struct Check {
+    pub id: u64 = 0
+    pub at: i64 = 0
+    pub phone: bool = true
+    pub cost: f64 = 0.0
+    pub rows: Vec<Placed> = []
+    /// Keywords for which there was no answer.
+    pub missed: u64 = 0
+}
+
+/// A question that waits in the queue.
+@derive(std.Json, Eq)
+pub struct Queued { pub w: u64 = 0, pub phone: bool = true, pub task: str = "", pub done: bool = false, pub second: bool = false }
+
+/// A check that is going on.
+@derive(std.Json, Eq)
+pub struct Checking {
+    pub id: u64 = 0
+    pub at: i64 = 0
+    pub cost: f64 = 0.0
+    pub asked: Vec<Queued> = []
+    pub phone: Vec<Placed> = []
+    pub desk: Vec<Placed> = []
+    pub missed: u64 = 0
+    /// Keywords that were gone all of a sudden were asked once more.
+    pub twice: bool = false
+}
+
+pub fn trackers(p: Project) -> Vec<Tracker> needs { Vault } { load<Vec<Tracker>>(p.file("trackers.json"), []) }
+
+pub fn tracker(p: Project, id: u64) -> Option<Tracker> needs { Vault } {
+    for t in trackers(p) { if t.id == id { return .Some(t.clone()) } }
+    .None
+}
+
+pub fn change_tracker(p: Project, id: u64, f: (mut Tracker) -> ()) -> bool needs { Vault } fails { std.sys.IoError } {
+    change<Vec<Tracker>, bool>(p.file("trackers.json"), [], { mut all =>
+        let found = false
+        for i in 0..all.len() { if all[i].id == id {
+            f(mut all[i])
+            found = true
+        } }
+        found
+    })?
+}
+
+pub fn make_tracker(p: Project, move t: Tracker, now: i64) -> u64 needs { Vault } fails { std.sys.IoError } {
+    t.id = next_id()?
+    t.made = now
+    let id = t.id
+    change<Vec<Tracker>, ()>(p.file("trackers.json"), [], { mut all => all.push(t.clone()) })?
+    id
+}
+
+pub const TRACKED_MAX: u64 = 5000
+
+/// Adds keywords to a tracker, with what we know about them already, and says how many were new.
+pub fn follow(p: Project, id: u64, words: Vec<str>, now: i64) -> u64 needs { Vault } fails { std.sys.IoError } {
+    let saved = saved_words(p)
+    let first = next_id()?
+    let n: u64 = 0
+    let _ = change_tracker(p, id, { mut t =>
+        n = 0
+        for x in words {
+            let word = plain_word(x)
+            if word.len() == 0 || word.len() > 200 || t.words.len() >= TRACKED_MAX || t.words.any({ y => y.w.word == word }) { continue }
+            let w = Word { word: word.clone() }
+            for s in saved { if s.w.word == word && s.market == t.market { w = s.w.clone() } }
+            t.words.push(Tracked { id: first * 100_000 + n, w, at: now })
+            n += 1
+        }
+    })?
+    n
+}
+
+priv fn checks_file(p: Project, id: u64) -> str { p.file("ranks/$id.log") }
+priv fn checking_file(p: Project, id: u64) -> str { p.file("ranks/$id.now.json") }
+
+/// All checks of a tracker on one device, the oldest first.
+pub fn checks(p: Project, id: u64, phone: bool) -> Vec<Check> needs { Vault } {
+    let out: Vec<Check> = []
+    let mark = if phone { "\"phone\":true" } else { "\"phone\":false" }
+    for line in Vault.read(checks_file(p, id)).split("\n") {
+        if line.len() == 0 || !line.contains(mark) { continue }
+        if read_json<Check>(line) is .Some(c) { out.push(c) }
+    }
+    out
+}
+
+pub fn checking(p: Project, id: u64) -> Option<Checking> needs { Vault } { read_json<Checking>(Vault.read(checking_file(p, id))) }
+
+pub fn Tracker.phones(t: Tracker) -> Vec<bool> { match t.devices { "both" => [true, false], "desktop" => [false], _ => [true] } }
+
+/// What a check costs, if no keyword has to be asked twice.
+pub fn Tracker.price(t: Tracker) -> f64 { (t.words.len() * t.phones().len()).to_f64() * search_price(t.depth, true) }
+
+/// What a rhythm costs in a month.
+pub fn a_month(price: f64, every: str) -> f64 { match every { "daily" => price * 30.4, "weekly" => price * 4.35, "monthly" => price, _ => 0.0 } }
+
+// ---------------------------------------------------------------------------------------------------------
+// When
+
+/// The next moment of a rhythm after `now`. `ahead` is how far the clock on the wall is ahead of UTC.
+pub fn Rhythm.after(r: Rhythm, now: i64, ahead: i64) -> i64 {
+    if r.every == "manual" { return 0 }
+    let today = floor_div(now + ahead, DAY_MS)
+    let set = Civil.of(now + ahead)
+    let weekday = if r.weekday > 0 { r.weekday } else { set.weekday }
+    let monthday = if r.monthday > 0 { r.monthday } else { set.day }
+    for d in 0..63i64 {
+        let at = (today + d) * DAY_MS + std.num.clamp(r.hour, 0, 23) * HOUR_MS
+        if at <= now + ahead { continue }
+        let c = Civil.of(at)
+        // In a short month the 31st is the last day.
+        let last = Civil.of(at + DAY_MS).day == 1
+        if r.every == "daily" || (r.every == "weekly" && c.weekday == weekday) || (r.every == "monthly" && (c.day == monthday || (last && c.day < monthday))) { return at - ahead }
+    }
+    0
+}
+
+pub fn Rhythm.name(r: Rhythm) -> str {
+    let at = "at ${two(r.hour)}:00"
+    match r.every {
+        "daily" => "Every day $at"
+        "weekly" => "Every ${if r.weekday > 0 { WEEKDAY_NAMES[r.weekday.to_u64() - 1].clone() } else { "week" }} $at"
+        "monthly" => "Every month${if r.monthday > 0 { " on the ${nth(r.monthday.to_u64())}" } else { "" }} $at"
+        _ => "Only when you ask"
+    }
+}
+
+pub const WEEKDAY_NAMES: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+pub fn set_rhythm(mut r: Rhythm, every: str, hour: i64, weekday: i64, monthday: i64, now: i64) needs { std.sys.Clock } {
+    r.every = if is_one_of(["daily", "weekly", "monthly"], every) { every.clone() } else { "manual" }
+    r.hour = std.num.clamp(hour, 0, 23)
+    let c = Civil.of(now + offset_at(now))
+    r.weekday = if r.every != "weekly" { 0 } else if weekday >= 1 && weekday <= 7 { weekday } else { c.weekday }
+    r.monthday = if r.every != "monthly" { 0 } else if monthday >= 1 && monthday <= 31 { monthday } else { c.day }
+    r.next = r.after(now, offset_at(now))
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// A check
+
+pub fn start_check(p: Project, id: u64) -> bool needs { Vault } fails { std.sys.IoError } {
+    if has_job("ranks", p.id, id) { return false }
+    add_job("ranks", p.id, id, 0)?
+    true
+}
+
+/// Most questions that DataForSEO takes in one go.
+const BATCH: u64 = 100
+
+/// Puts questions in the queue, and writes down which one is which. Stops at the first that is refused.
+priv fn put_in_queue(p: Project, t: Tracker, mut c: Checking, list: Vec<Queued>) needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let at: u64 = 0
+    while at < list.len() {
+        let some: Vec<Queued> = [list[i].clone() for i in at..std.num.min(at + BATCH, list.len())]
+        at += some.len()
+        let tasks: Vec<str> = []
+        for q in some {
+            let word = ""
+            for w in t.words { if w.id == q.w { word = w.w.word.clone() } }
+            tasks.push("{\"keyword\":${std.json.encode(word)},${t.market.json()},\"device\":\"${if q.phone { "mobile" } else { "desktop" }}\",\"os\":\"${if q.phone { "android" } else { "windows" }}\",\"depth\":${t.depth},\"tag\":\"${q.w}\"}")
+        }
+        let a = ask(Question { path: "dataforseo/serp/google/organic/task_post", body: "[${std.text.join(tasks, ",")}]", price: .Some(some.len().to_f64() * search_price(t.depth, true)), keep: 0, why: "Places of ${t.site} for ${count_of(some.len(), "keyword", "keywords")}" })?
+        c.cost += a.cost
+        let made = a.json.items(0, "tasks")
+        for i in 0..some.len() {
+            let q = some[i].clone()
+            if i < made.len() && a.json.count(made[i], "status_code") == 20100 { q.task = a.json.text(made[i], "id") }
+            if q.task.len() == 0 {
+                q.done = true
+                c.missed += 1
+            }
+            c.asked.push(move q)
+        }
+        write_down(p, t.id, c)?
+    }
+}
+
+/// What a page with results says about us, or nothing if it isn't there yet.
+priv fn read_place(j: Json, t: Tracker, w: u64, rivals: Vec<str>) -> Option<Placed> {
+    let code = j.count(0, "tasks.0.status_code")
+    if code == 20100 || code == 40601 || code == 40602 { return .None }
+    let r = Placed { w }
+    for h in read_hits(j) {
+        if h.kind == "organic" {
+            if r.p == 0 && is_on(h.site, t.site) {
+                r.p = h.place
+                r.url = h.url.clone()
+            }
+            for x in rivals { if is_on(h.site, x) && !r.them.any({ o => o.s == x }) { r.them.push(Other { s: x.clone(), p: h.place }) } }
+        } else if !r.x.contains(h.kind) { r.x.push(h.kind.clone()) }
+        if h.kind == "ai_overview" && h.more.any({ u => is_on(bare_site(u), t.site) }) { r.ai = true }
+    }
+    .Some(r)
+}
+
+/// Looks whether an answer is there. With `true` it will never come.
+priv fn look_in_queue(q: Queued, t: Tracker, rivals: Vec<str>) -> (Option<Placed>, bool) needs { Vault, Source, std.sys.Clock } {
+    let a: Result<Answered, NoAnswer> = try ask(Question { path: "dataforseo/serp/google/organic/task_get/advanced/${q.task}", keep: 0, price: .Some(0.0) })
+    match a { .Ok(x) => (read_place(x.json, t, q.w, rivals), false), .Err(NoAnswer.Refused { .. }) => (.None, true), .Err(_) => (.None, false) }
+}
+
+/// Does a check, or goes on with one that was broken off.
+pub fn run_check(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> bool needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
+    let .Some(p) = project(project_id) else { return true }
+    let .Some(t) = tracker(p, id) else { return true }
+    if t.words.len() == 0 { return true }
+    let rivals: Vec<str> = [r.site.clone() for r in p.rivals]
+    if rivals.len() > 8 { rivals.truncate(8) }
+    let c = checking(p, id) ?? Checking { id: now_ms().to_u64(), at: now_ms() }
+    let r: Result<bool, NoAnswer> = try {
+        if c.asked.len() == 0 {
+            let list: Vec<Queued> = []
+            for phone in t.phones() { for w in t.words { list.push(Queued { w: w.id, phone }) } }
+            put_in_queue(p, t, mut c, list)?
+        }
+        let more = true
+        while more {
+            let wait: Vec<u64> = [i for i in 0..c.asked.len() if !c.asked[i].done]
+            let at: u64 = 0
+            while at < wait.len() {
+                if stop.load(.Relaxed) { return false }
+                let some: Vec<u64> = [wait[i] for i in at..std.num.min(at + 8, wait.len())]
+                at += some.len()
+                let found = std.tasks.run_workers(some.len(), { i => look_in_queue(c.asked[some[i]], t, rivals) })
+                for i in 0..found.len() {
+                    let q = c.asked[some[i]].clone()
+                    let (place, gone) = found[i].clone()
+                    if place is .Some(x) {
+                        c.asked[some[i]].done = true
+                        keep_place(mut c, q, x)
+                    } else if gone {
+                        c.asked[some[i]].done = true
+                        c.missed += 1
+                    }
+                }
+                write_down(p, id, c)?
+            }
+            if c.asked.any({ q => !q.done }) {
+                // Most answers are there in a few minutes. After three hours they won't come anymore.
+                if now_ms() - c.at > 3 * HOUR_MS {
+                    c.missed += c.asked.count({ q => !q.done })
+                    more = false
+                } else {
+                    let rounds: u64 = if Source.is_demo() { 2 } else { 40 }
+                    for _ in 0..rounds {
+                        if stop.load(.Relaxed) { return false }
+                        std.tasks.sleep(std.time.millis(500)) ?? ()
+                    }
+                }
+            } else if !c.twice {
+                // Google leaves a page out now and then. Before we say that you are gone, we ask once more.
+                c.twice = true
+                let list = lost_words(p, t, c)
+                if list.len() == 0 { more = false } else { put_in_queue(p, t, mut c, list)? }
+            } else { more = false }
+        }
+        true
+    }
+    match r {
+        .Ok(false) => return false
+        .Ok(true) => finish_check(p, t, c)
+        .Err(NoAnswer.Down { .. }) => {
+            // Something was wrong for a moment. What is in the queue stays there.
+            if c.asked.len() > 0 && now_ms() - c.at < 3 * HOUR_MS { return false }
+            say_why(p, id, "treg or DataForSEO didn't answer. Try again later.")
+        }
+        .Err(e) => say_why(p, id, e.say())
+    }
+    true
+}
+
+priv fn write_down(p: Project, id: u64, c: Checking) needs { Vault } fails { NoAnswer } {
+    let r: Option<()> = try Vault.write(checking_file(p, id), std.json.encode(c))
+    if r is .None { fail NoAnswer.Down { why: "The disk didn't take it." } }
+}
+
+priv fn say_why(p: Project, id: u64, why: str) needs { Vault } {
+    Vault.remove(checking_file(p, id))
+    let _: Option<bool> = try change_tracker(p, id, { mut t => t.why = why.clone() })
+}
+
+priv fn keep_place(mut c: Checking, q: Queued, x: Placed) {
+    let list = if q.phone { c.phone.clone() } else { c.desk.clone() }
+    let at: Option<u64> = .None
+    for i in 0..list.len() { if list[i].w == x.w { at = .Some(i) } }
+    match at { .Some(i) => if x.p > 0 { list[i] = x.clone() }, .None => list.push(x.clone()) }
+    if q.phone { c.phone = list } else { c.desk = list }
+}
+
+/// Keywords that were found the last time, and now aren't.
+priv fn lost_words(p: Project, t: Tracker, c: Checking) -> Vec<Queued> needs { Vault } {
+    let out: Vec<Queued> = []
+    for phone in t.phones() {
+        let before = checks(p, t.id, phone)
+        if before.len() == 0 { continue }
+        let last = before[before.len() - 1].clone()
+        for x in (if phone { c.phone } else { c.desk }) { if x.p == 0 && last.rows.any({ y => y.w == x.w && y.p > 0 }) { out.push(Queued { w: x.w, phone, second: true }) } }
+    }
+    out
+}
+
+priv fn finish_check(p: Project, t: Tracker, c: Checking) needs { Vault } {
+    let sides = t.phones()
+    for phone in sides {
+        let line = Check { id: c.id, at: c.at, phone, cost: c.cost / sides.len().to_f64(), rows: if phone { c.phone.clone() } else { c.desk.clone() }, missed: c.missed / sides.len() }
+        Vault.append(checks_file(p, t.id), std.json.encode(line)) ?? ()
+    }
+    say_why(p, t.id, "")
+}
+
+/// The check before the last one, or before `days` ago.
+pub fn check_before(all: Vec<Check>, days: i64) -> Option<Check> {
+    if all.len() < 2 { return .None }
+    let last = all[all.len() - 1].at
+    if days == 0 { return .Some(all[all.len() - 2].clone()) }
+    let best = all[0].clone()
+    for c in all { if c.at <= last - days * DAY_MS + HOUR_MS { best = c.clone() } }
+    .Some(best)
+}
+
+pub fn Check.place(c: Check, w: u64) -> u64 {
+    for r in c.rows { if r.w == w { return r.p } }
+    0
+}
+
+/// The share of all clicks that somebody could get, and gets, for these keywords. From 0 to 100.
+pub fn share_of(c: Check, words: Vec<Tracked>, who: str) -> f64 {
+    let sum: f64 = 0.0
+    let all: f64 = 0.0
+    for w in words {
+        // Without numbers every keyword counts the same.
+        let weight = std.f64.max(w.w.volume ?? 100.0, 1.0)
+        all += weight * clicks_at(1)
+        for r in c.rows {
+            if r.w != w.id { continue }
+            let place = r.p
+            if who.len() > 0 {
+                place = 0
+                for o in r.them { if o.s == who { place = o.p } }
+            }
+            sum += weight * clicks_at(place)
+        }
+    }
+    if all <= 0.0 { 0.0 } else { sum / all * 100.0 }
+}
+
+test "the next moment of a rhythm" {
+    // Thursday 31 December 2026, 10:00 UTC, on a clock that is an hour ahead.
+    let now = (read_time("2026-12-31T10:00:00Z") ?? 0)
+    let hour = HOUR_MS
+    assert iso_time(Rhythm { every: "daily", hour: 6 }.after(now, hour)) == "2027-01-01T05:00:00Z" && iso_time(Rhythm { every: "daily", hour: 12 }.after(now, hour)) == "2026-12-31T11:00:00Z"
+    assert iso_time(Rhythm { every: "weekly", hour: 6, weekday: 1 }.after(now, hour)) == "2027-01-04T05:00:00Z" && iso_time(Rhythm { every: "weekly", hour: 6 }.after(now, 0)) == "2027-01-07T06:00:00Z"
+    assert iso_time(Rhythm { every: "monthly", hour: 6, monthday: 31 }.after(now, 0)) == "2027-01-31T06:00:00Z" && iso_time(Rhythm { every: "monthly", hour: 6, monthday: 31 }.after((read_time("2027-02-01") ?? 0), 0)) == "2027-02-28T06:00:00Z"
+    assert Rhythm {}.after(now, 0) == 0
+}
+
+test "a check from the queue to the history" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { Vault.Disk("/d"), Source.Demo } {
+        let p = project(make_project(Project { name: "x", site: SHOP, rivals: [Known { site: "stakesandmore.example" }] }, 1)?) ?? Project {}
+        let id = make_tracker(p, Tracker { site: SHOP, devices: "both" }, 1)?
+        assert follow(p, id, ["Wooden  stake", "holy water", "wooden stake"], 2)? == 2
+        let t = tracker(p, id) ?? Tracker {}
+        assert dollars(t.price()) == "$$0.0096"
+        assert run_check(p.id, id, std.sync.Atomic.new<bool>(false))
+        let (a, b) = (checks(p, id, true), checks(p, id, false))
+        assert a.len() == 1 && b.len() == 1 && a[0].rows.len() == 2 && a[0].missed == 0 && checking(p, id) is .None
+        assert a[0].place(t.words[0].id) == place_of(standees(wish_for("wooden stake"), floor_div(now_ms(), DAY_MS), 0, true), SHOP)
+        assert share_of(a[0], t.words, "") > 0.0 && spent_today(now_ms()) > 0.0
+    } }
+}

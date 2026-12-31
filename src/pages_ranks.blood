@@ -1,0 +1,208 @@
+/// Rankings: where a website stands for its keywords, and how that changes.
+namespace bloodseo
+
+pub const DEVICES: [(str, str); 3] = [("mobile", "On a phone"), ("desktop", "On a computer"), ("both", "On both")]
+pub const DEPTHS: [(str, str); 5] = [("10", "The first 10"), ("20", "The first 20"), ("30", "The first 30"), ("50", "The first 50"), ("100", "The first 100")]
+const EVERY: [(str, str); 4] = [("manual", "Only when I ask"), ("daily", "Every day"), ("weekly", "Every week"), ("monthly", "Every month")]
+
+pub fn choose_rhythm(r: Rhythm) -> str {
+    let days: Vec<(str, str)> = [("0", "Any weekday")]
+    for i in 0..7u64 { days.push(("${i + 1}", WEEKDAY_NAMES[i].clone())) }
+    "${choose("every", "How often", [(e.0.clone(), e.1.clone()) for e in EVERY], r.every)}${choose("hour", "At what time", [("$h", "at ${two(h)}:00") for h in 0..24i64], "${r.hour}")}${choose("weekday", "On which day, if it is every week", days, "${r.weekday}")}"
+}
+
+priv fn list_options(l: [(str, str)]) -> Vec<(str, str)> { [(x.0.clone(), x.1.clone()) for x in l] }
+
+pub fn rankings_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock } {
+    let all = [t.clone() for t in trackers(v.p) if !t.archived]
+    let id = v.ask.num("id", if all.len() > 0 { all[0].id } else { 0 })
+    let bad: Option<str> = .None
+    if v.ask.post {
+        match change_rankings(v, id) { .Ok(to) => return see_other(to), .Err(why) => bad = .Some(why.clone()) }
+    }
+    if v.ask.get("new") == "1" || all.len() == 0 { return new_tracker(v, bad) }
+    for t in all { if t.id == id { return one_tracker(v, t, all, bad) } }
+    see_other(v.to("/rankings"))
+}
+
+priv fn change_rankings(v: View, id: u64) -> Result<str, str> needs { Vault, Source, std.sys.Clock } {
+    let a = v.ask.clone()
+    let here = "${v.to("/rankings")}?id=$id"
+    let what = a.get("do")
+    if what == "make" {
+        let site = bare_site(a.get("site"))
+        let words = lines_of(a.get("words"), TRACKED_MAX)
+        if !site.contains(".") { return .Err("Type the address of a website, such as example.com.") }
+        if words.len() == 0 { return .Err("Type at least one keyword.") }
+        let t = Tracker { site, market: v.market(), devices: if DEVICES.any({ d => d.0 == a.get("devices") }) { a.get("devices") } else { "mobile" }, depth: std.num.clamp(a.num("depth", 30), 10, 100) }
+        set_rhythm(mut t.rhythm, a.get("every"), a.num("hour", 6).to_i64(), a.num("weekday", 0).to_i64(), 0, a.now)
+        let made: Option<u64> = try {
+            let n = make_tracker(v.p, t, a.now)?
+            let _ = follow(v.p, n, words, a.now)?
+            let _ = start_check(v.p, n)?
+            n
+        }
+        return if made is .Some(n) { .Ok("${v.to("/rankings")}?id=$n") } else { .Err("The disk didn't take it. Try again.") }
+    }
+    let ids: Vec<u64> = [std.num.parse_u64(x) ?? 0 for x in a.all("w")]
+    let done: Option<()> = try {
+        match what {
+            "check" => { let _ = start_check(v.p, id)? }
+            "add" => { let _ = follow(v.p, id, lines_of(a.get("words"), TRACKED_MAX), a.now)? }
+            "drop" => { let _ = change_tracker(v.p, id, { mut t => t.words.retain({ w => !ids.contains(w.id) }) })? }
+            "pin" => { let _ = change_tracker(v.p, id, { mut t => for i in 0..t.words.len() { if ids.contains(t.words[i].id) { t.words[i].pinned = !t.words[i].pinned } } })? }
+            "archive" => { let _ = change_tracker(v.p, id, { mut t => t.archived = true })? }
+            "set" => {
+                let r = Rhythm {}
+                set_rhythm(mut r, a.get("every"), a.num("hour", 6).to_i64(), a.num("weekday", 0).to_i64(), 0, a.now)
+                let _ = change_tracker(v.p, id, { mut t =>
+                    t.rhythm = r.clone()
+                    if DEVICES.any({ d => d.0 == a.get("devices") }) { t.devices = a.get("devices") }
+                    t.depth = std.num.clamp(a.num("depth", t.depth), 10, 100)
+                })?
+            }
+            _ => {}
+        }
+    }
+    if what == "numbers" {
+        let r: Result<(), NoAnswer> = try ask_tracked(v.p, id)
+        if r is .Err(e) { return .Err(e.say()) }
+    }
+    if done is .None { .Err("The disk didn't take it. Try again.") } else { .Ok(if what == "archive" { v.to("/rankings") } else { here }) }
+}
+
+/// Asks the numbers of the keywords of a tracker that have none.
+pub fn ask_tracked(p: Project, id: u64) needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let .Some(t) = tracker(p, id) else { return }
+    let words: Vec<str> = [w.w.word.clone() for w in t.words if w.w.volume is .None]
+    if words.len() == 0 { return }
+    let found = ask_words(p, words, t.market)?
+    let _: Option<bool> = try change_tracker(p, id, { mut x => for i in 0..x.words.len() { for w in found { if x.words[i].w.word == w.word { x.words[i].w = w.clone() } } } })
+}
+
+priv fn new_tracker(v: View, bad: Option<str>) -> http.Response needs { Vault } {
+    let saved = std.text.join([s.w.word.clone() for s in saved_words(v.p) if s.market == v.p.market], "\n")
+    let typed = v.ask.get("words")
+    v.page("Rankings", "/rankings", "<div class=\"top\"><h1>Rankings</h1></div>${no_answer(bad)}<div class=\"stack\"><p class=\"say\">Choose the keywords that matter, and Blood SEO looks up where you stand in Google, as often as you like. A keyword costs ${dollars(search_price(10, true))} for the first ten results, and ${dollars(0.0006)} for every ten more.</p><form method=\"post\" class=\"make\">${hidden("do", "make")}<label class=\"field\">Keywords, one on every line<textarea name=\"words\" required placeholder=\"wooden stake\nholy water\">${esc(if typed.len() > 0 { typed } else { saved })}</textarea></label><label class=\"field\">Website<input name=\"site\" value=\"${esc(v.p.site)}\" required></label><div class=\"field\">Where<div class=\"line\">${choose_market(v.p.market)}</div></div><div class=\"field\">How<div class=\"line\">${choose("devices", "Device", list_options(DEVICES), "mobile")}${choose("depth", "How far down", list_options(DEPTHS), "30")}</div></div><div class=\"field\">How often<div class=\"line\">${choose_rhythm(Rhythm { every: "weekly" })}</div></div><div class=\"line\"><button class=\"pay\">Follow and check now<span>${dollars(search_price(30, true))} a keyword</span></button></div></form></div>")
+}
+
+priv fn one_tracker(v: View, t: Tracker, all: Vec<Tracker>, bad: Option<str>) -> http.Response needs { Vault } {
+    let phone = if t.devices == "both" { v.ask.get("device") != "desktop" } else { t.devices != "desktop" }
+    let here = "${v.to("/rankings")}?id=${t.id}"
+    let past = checks(v.p, t.id, phone)
+    let out = "<div class=\"top\"><h1>${esc(t.site)}</h1>"
+    if all.len() > 1 { out.push(tabs([("${v.to("/rankings")}?id=${x.id}", "${x.site}, ${x.market.name()}") for x in all], "${t.site}, ${t.market.name()}")) } else { out.push("<span class=\"soft\">${esc(t.market.name())}</span>") }
+    if t.devices == "both" { out.push(tabs([("$here&device=mobile", "Phone"), ("$here&device=desktop", "Computer")], if phone { "Phone" } else { "Computer" })) }
+    let running = checking(v.p, t.id)
+    let busy = has_job("ranks", v.p.id, t.id)
+    out.push("${if busy { "" } else { "<form method=\"post\">${hidden("do", "check")}${hidden("id", "${t.id}")}${pay("Check now", t.price())}</form>" }}</div>${no_answer(bad)}")
+    if t.why.len() > 0 && !busy { out.push("<p class=\"wrong\" style=\"margin-bottom:16px\">The last check didn't work. ${esc(t.why)}</p>") }
+    out.push("<div class=\"stack\"${if busy { " data-again=\"1500\"" } else { "" }}>")
+    if busy {
+        let (n, of): (u64, u64) = if running is .Some(c) { (c.asked.count({ q => q.done }), c.asked.len()) } else { (0, 0) }
+        out.push("<div><p class=\"say\">${if of == 0 { "Asking Google." } else { "Asking Google. $n of $of answers are here. This takes a few minutes, and goes on if you leave." }}</p><div class=\"progress\" style=\"--k:${digits(if of == 0 { 2.0 } else { std.f64.max(n.to_f64() / of.to_f64() * 100.0, 2.0) }, 1)}%;margin-top:10px\"></div></div>")
+    }
+    if past.len() > 0 { out.push(tracker_result(v, t, past, here, phone)) } else if !busy { out.push("<p class=\"say\">There was no check yet.</p>") }
+    // Its settings
+    let price = t.price()
+    out.push("<details class=\"aside\"><summary>Change what is followed. ${t.rhythm.name()}${if t.rhythm.next > 0 { ", next ${ago(v.ask.now - t.rhythm.next)}, about ${dollars(a_month(price, t.rhythm.every))} a month" } else { "" }}.</summary><div class=\"halves\"><form method=\"post\" class=\"make\">${hidden("do", "add")}${hidden("id", "${t.id}")}<label class=\"field\">More keywords, one on every line<textarea name=\"words\" required></textarea></label><div><button>Add them</button></div></form><form method=\"post\" class=\"make\">${hidden("id", "${t.id}")}<div class=\"field\">How often<div class=\"line\">${choose_rhythm(t.rhythm)}</div></div><div class=\"field\">How<div class=\"line\">${choose("devices", "Device", list_options(DEVICES), t.devices)}${choose("depth", "How far down", list_options(DEPTHS), "${t.depth}")}</div></div><div class=\"line\"><button name=\"do\" value=\"set\">Save</button><button class=\"quiet\" name=\"do\" value=\"archive\">Stop following</button><a class=\"button quiet\" href=\"${v.to("/rankings")}?new=1\">Follow something else</a></div></form></div></details></div>")
+    v.page("Rankings", "/rankings", out)
+}
+
+const RANGES: [(str, i64); 4] = [("Last time", 0), ("A week", 7), ("A month", 30), ("Three months", 90)]
+const FILTERS: [(str, str); 6] = [("", "All"), ("up", "Up"), ("down", "Down"), ("three", "First three"), ("ten", "First ten"), ("gone", "Not found")]
+
+priv fn tracker_result(v: View, t: Tracker, past: Vec<Check>, here: str, phone: bool) -> str needs { Vault } {
+    let last = past[past.len() - 1].clone()
+    let range = v.ask.num("days", 0).to_i64()
+    let name = "Last time"
+    for (n, d) in RANGES { if d == range { name = n.clone() } }
+    let before = check_before(past, range) ?? Check {}
+    let has_before = before.rows.len() > 0
+    let (three, ten, up, down, found, sum): (u64, u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0, 0)
+    let rows: Vec<(Tracked, Placed, u64)> = []
+    for w in t.words {
+        let r = Placed { w: w.id }
+        let known = false
+        for x in last.rows { if x.w == w.id {
+            r = x.clone()
+            known = true
+        } }
+        if !known { continue }
+        let was = before.place(w.id)
+        if r.p > 0 {
+            found += 1
+            sum += r.p
+            if r.p <= 3 { three += 1 }
+            if r.p <= 10 { ten += 1 }
+        }
+        if was > 0 && r.p > 0 && r.p < was || was == 0 && r.p > 0 && has_before { up += 1 }
+        if was > 0 && (r.p > was || r.p == 0) { down += 1 }
+        rows.push((w.clone(), r, was))
+    }
+    let share = share_of(last, t.words, "")
+    let out = "<div class=\"figures\">${figure("${digits(share, 1)}%", "of all clicks you could get")}${figure(if found > 0 { digits(sum.to_f64() / found.to_f64(), 1) } else { "none" }, "is your average place")}${figure("$three", "in the first three")}${figure("$ten", "in the first ten")}${if has_before { figure("<span class=\"up\">$up</span>", "went up") } else { "" }}${if has_before { figure("<span class=\"down\">$down</span>", "went down") } else { "" }}</div>"
+    let device = if phone { "&device=mobile" } else { "&device=desktop" }
+    if past.len() > 1 { out.push("<div class=\"line\"><span class=\"soft\">Compared with</span>${tabs([("$here$device&days=${r.1}", r.0.clone()) for r in RANGES], name)}<span class=\"soft push\">Checked ${ago(v.ask.now - last.at)}</span></div>") }
+    out.push(drips([Drip { name: r.0.w.word.clone(), place: r.1.p, was: r.2, volume: r.0.w.volume ?? 0.0, to: "${v.to("/keyword")}?q=${encode(r.0.w.word)}${market_query(t.market)}" } for r in rows]))
+    if past.len() > 2 { out.push("<section><header><h2>Your share of the clicks${if last.rows.any({ r => r.them.len() > 0 }) { ", next to your competitors" } else { "" }}</h2></header>${share_chart(t, past, v)}</section>") }
+
+    // The list
+    let filter = v.ask.get("show")
+    let shown = "All"
+    for (k, n) in FILTERS { if k == filter { shown = n.clone() } }
+    rows.retain({ r => match filter { "up" => r.1.p > 0 && (r.1.p < r.2 || r.2 == 0), "down" => r.2 > 0 && (r.1.p > r.2 || r.1.p == 0), "three" => r.1.p > 0 && r.1.p <= 3, "ten" => r.1.p > 0 && r.1.p <= 10, "gone" => r.1.p == 0, _ => true } })
+    rows.sort_by({ a, b => if a.0.pinned != b.0.pinned { if a.0.pinned { .Less } else { .Greater } } else {
+        let (x, y) = (if a.1.p == 0 { 999 } else { a.1.p }, if b.1.p == 0 { 999 } else { b.1.p })
+        if x < y { .Less } else if x > y { .Greater } else { a.0.w.word.cmp(b.0.w.word) }
+    } })
+    out.push("<form method=\"post\">${hidden("id", "${t.id}")}<div style=\"margin-bottom:12px\">${tabs([("$here$device&days=$range&show=${f.0}", f.1.clone()) for f in FILTERS], shown)}</div><div class=\"scroll\"><table class=\"table\"><thead><tr><th><input type=\"checkbox\" data-all aria-label=\"Tick all\"></th><th>Keyword</th><th class=\"n\">Place</th><th></th><th class=\"wide\">Over time</th><th class=\"n wide\">Best</th><th class=\"n\">Searches a month</th><th class=\"wide\">Page</th></tr></thead><tbody>")
+    for (w, r, was) in rows {
+        let line: Vec<u64> = [c.place(w.id) for c in past if c.rows.any({ x => x.w == w.id })]
+        let best: u64 = 0
+        for x in line { if x > 0 && (best == 0 || x < best) { best = x } }
+        let to = esc("${v.to("/keyword")}?q=${encode(w.w.word)}${market_query(t.market)}&device=${if phone { "mobile" } else { "desktop" }}")
+        let change = if !has_before { "" } else if r.p > 0 && was == 0 { "<span class=\"up\">new</span>" } else if r.p == 0 && was > 0 { "<span class=\"down\">gone</span>" } else { moved(r.p, was) }
+        out.push("<tr data-to=\"$to\"><td><input type=\"checkbox\" name=\"w\" value=\"${w.id}\" aria-label=\"Tick ${esc(w.w.word)}\"></td><td><a href=\"$to\">${esc(w.w.word)}</a>${if w.pinned { " <span class=\"tag\">pinned</span>" } else { "" }}${if r.ai { " <span class=\"tag\">in the AI answer</span>" } else { "" }}</td><td class=\"n\">${if r.p > 0 { "${r.p}" } else { "<span class=\"soft\">below ${t.depth}</span>" }}</td><td>$change</td><td class=\"wide\">${place_line(line)}</td><td class=\"n wide\">${if best > 0 { "$best" } else { "" }}</td><td class=\"n\">${show_volume(w.w.volume)}</td><td class=\"wide small\">${if r.url.len() > 0 { link_out(r.url, clip(path_of(r.url), 50)) } else { "" }}</td></tr>")
+    }
+    out.push("</tbody></table></div><div class=\"line\" style=\"margin-top:14px\"><button class=\"quiet\" name=\"do\" value=\"pin\">Pin the ticked ones on top</button><button class=\"quiet\" name=\"do\" value=\"drop\">Stop following them</button>")
+    let unknown = t.words.count({ w => w.w.volume is .None })
+    if unknown > 0 { out.push("<button class=\"pay\" name=\"do\" value=\"numbers\">Ask how often $unknown are searched<span>${about(numbers_price(unknown))}</span></button>") }
+    out.push("</div></form>")
+    out
+}
+
+/// The places of one keyword as a thin line. The first place is on top.
+pub fn place_line(places: Vec<u64>) -> str {
+    if places.len() < 2 { return "" }
+    let list = places.clone()
+    if list.len() > 40 { list = [places[i] for i in places.len() - 40..places.len()] }
+    let step = 92.0 / (list.len() - 1).to_f64()
+    let d = ""
+    let pen = false
+    for i in 0..list.len() {
+        if list[i] == 0 {
+            pen = false
+            continue
+        }
+        d.push("${if pen { "L" } else { "M" }}${digits(2.0 + i.to_f64() * step, 1)} ${digits(2.0 + std.f64.log10(std.num.min(list[i], 100).to_f64()) * 10.0, 1)}")
+        if !pen && (i + 1 == list.len() || list[i + 1] == 0) { d.push("h.1") }
+        pen = true
+    }
+    "<svg class=\"spark\" viewBox=\"0 0 96 24\" aria-hidden=\"true\"><path style=\"fill:none;stroke:var(--blood);stroke-width:2;stroke-linejoin:round;stroke-linecap:round\" d=\"$d\"/></svg>"
+}
+
+priv fn share_chart(t: Tracker, past: Vec<Check>, v: View) -> str {
+    let list = past.clone()
+    if list.len() > 60 { list = [past[i].clone() for i in past.len() - 60..past.len()] }
+    let lines: Vec<(str, Vec<f64>)> = [(t.site.clone(), [(share_of(c, t.words, "") * 10.0).round() / 10.0 for c in list])]
+    for r in v.p.rivals {
+        let values: Vec<f64> = [(share_of(c, t.words, r.site) * 10.0).round() / 10.0 for c in list]
+        if values.any({ x => x > 0.0 }) && lines.len() < 5 { lines.push((r.site.clone(), values)) }
+    }
+    let labels: Vec<str> = [day_name(c.at, v.ask.now) for c in list]
+    let marks: Vec<(u64, str)> = []
+    let step = std.num.max((list.len() + 5) / 6, 1)
+    for i in 0..list.len() { if i % step == 0 && i + step / 2 < list.len() || i + 1 == list.len() { marks.push((i, labels[i].clone())) } }
+    "${many_lines(lines, labels, marks)}<p class=\"soft\" style=\"margin-top:6px\">In percent of the clicks that the first place would get for every keyword.</p>"
+}

@@ -1,0 +1,312 @@
+/// What AI answers say about you: how often you are named, next to whom, and what the engines read.
+namespace bloodseo
+
+pub fn ai_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
+    let bad: Option<str> = .None
+    if v.ask.post { match change_ai(v) { .Ok(to) => return see_other(to), .Err(why) => bad = .Some(why.clone()) } }
+    let a = ai_plan(v.p)
+    let tab = v.ask.get("tab")
+    if tab == "ask" { return ask_once(v, a, bad) }
+    if a.prompts.len() == 0 || tab == "set" { return ai_settings(v, a, bad) }
+    ai_result(v, a, bad)
+}
+
+const AI_TABS: [(str, str); 4] = [("", "Result"), ("sources", "What they read"), ("ask", "Ask something once"), ("set", "Questions")]
+
+priv fn ai_top(v: View, here: str, a: AiPlan, busy: bool) -> str {
+    let list: Vec<(str, str)> = [("${v.to("/ai")}${if t.0.len() > 0 { "?tab=${t.0}" } else { "" }}", t.1.clone()) for t in AI_TABS]
+    let fast = a.prompts.len() * a.minds.len() <= 100
+    "<div class=\"top\"><h1>AI answers</h1>${if a.prompts.len() > 0 && !busy { "<form method=\"post\">${hidden("do", "run")}${hidden("slow", if fast { "0" } else { "1" })}${pay("Ask them now", a.price(!fast))}</form>" } else { "" }}</div>${if a.prompts.len() > 0 { "<div style=\"margin-bottom:22px\">${tabs(list, here)}</div>" } else { "" }}"
+}
+
+priv fn change_ai(v: View) -> Result<str, str> needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
+    let q = v.ask.clone()
+    let here = v.to("/ai")
+    match q.get("do") {
+        "run" => {
+            let r: Option<Option<u64>> = try start_round(v.p, q.get("slow") == "1", q.now)
+            match r { .None => .Err("The disk didn't take it. Try again."), .Some(.None) => .Err("There is a round going on already."), .Some(.Some(_)) => .Ok(here) }
+        }
+        "ask" => {
+            let text = clip(tidy(q.get("prompt")), 500)
+            let picks = [m.clone() for m in minds() if q.all("mind").contains(m.id)]
+            if text.len() < 3 { return .Err("Type a question.") }
+            if picks.len() == 0 { return .Err("Choose at least one of them.") }
+            let _ = std.tasks.run_workers(picks.len(), { i => ask_mind(picks[i], text, v.p.market, v.p, q.get("again") == "1") })
+            .Ok("$here?tab=ask&prompt=${encode(text)}${std.text.join(["&mind=${m.id}" for m in picks], "")}")
+        }
+        "suggest" => {
+            // ChatGPT thinks of questions. They only go in the box, so nothing is followed that nobody read.
+            let s = ask_mind(minds()[0], suggest_prompt(v.p), Market { country: v.p.market.country, lang: v.p.market.lang.clone() }, v.p, false)
+            if s.text.len() == 0 { return .Err(s.why) }
+            .Ok("$here?tab=set&ideas=1")
+        }
+        "save" => {
+            let picks = [m.id.clone() for m in minds() if q.all("mind").contains(m.id)]
+            if picks.len() == 0 { return .Err("Choose at least one of them.") }
+            let lines = lines_of(q.get("prompts"), 1000)
+            if lines.len() == 0 { return .Err("Type at least one question.") }
+            let r = Rhythm {}
+            set_rhythm(mut r, q.get("every"), q.num("hour", 6).to_i64(), q.num("weekday", 0).to_i64(), 0, q.now)
+            let m = v.market()
+            let done: Option<()> = try {
+                let low: Vec<str> = [x.lower() for x in lines]
+                change_plan(v.p, { mut a =>
+                    a.minds = picks.clone()
+                    a.rhythm = r.clone()
+                    a.market = m.clone()
+                    // What isn't in the box anymore isn't asked anymore. Its answers stay.
+                    a.prompts.retain({ x => low.contains(x.text.lower()) })
+                })?
+                let _ = add_prompts(v.p, lines, "", q.now)?
+            }
+            if done is .None { .Err("The disk didn't take it. Try again.") } else { .Ok(here) }
+        }
+        _ => .Ok(here)
+    }
+}
+
+/// Asks for questions that customers would ask, one on every line.
+pub fn suggest_prompt(p: Project) -> str {
+    let what = p.note("business_overview")
+    "Write 10 questions that people ask an AI assistant when they look for what this business sells, before they know its name. ${if what.len() > 0 { what } else { "The business is ${p.called()}, with the website ${p.site}." }} Write them in ${language_name(p.market.lang)}, the way people talk, each on a line of its own, without numbers, headings or anything else. Never name a business."
+}
+
+/// The questions in an answer: one on every line, whatever stands in front of it.
+pub fn questions_in(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in lines_of(text, 60) {
+        let x = line.clone()
+        while x.len() > 0 && !(std.text.is_ascii_alpha(std.text.byte(x, 0)) || std.text.byte(x, 0) >= 128) { x = x[1..].clone() }
+        x = x.replace("**", "").trim()
+        if x.len() > 12 && x.len() < 300 && x.ends_with("?") && out.len() < 20 { out.push(x) }
+    }
+    out
+}
+
+priv fn mind_boxes(on: Vec<str>, prices: bool) -> str { std.text.join(["<label class=\"check\"><input type=\"checkbox\" name=\"mind\" value=\"${m.id}\"${if on.contains(m.id) { " checked" } else { "" }}>${m.name}${if prices { " <span class=\"soft\">${dollars(m.price)}</span>" } else { "" }}</label>" for m in minds()], "") }
+
+priv fn ai_settings(v: View, a: AiPlan, bad: Option<str>) -> http.Response needs { Vault } {
+    let typed = v.ask.get("prompts")
+    let lines: Vec<str> = [x.text.clone() for x in a.prompts]
+    if v.ask.get("ideas") == "1" {
+        let old = known(mind_question(minds()[0], suggest_prompt(v.p), v.p.market, true))
+        if old is .Some(x) { for q in questions_in(read_said(minds()[0], x.json).text) { if !lines.contains(q) { lines.push(q.clone()) } } }
+    }
+    let text = if typed.len() > 0 { typed } else { std.text.join(lines, "\n") }
+    let out = "${ai_top(v, "Questions", a, true)}${no_answer(bad)}<div class=\"stack\"><p class=\"say\">Write down what your customers ask an AI. Blood SEO asks it for them, and looks whether ${esc(v.p.called())} is named, who else is, and which pages it read. Ask the way people do before they know you: “Where can I buy a good wooden stake?”</p><form method=\"post\" class=\"make\"><label class=\"field\">Questions, one on every line<textarea name=\"prompts\" style=\"min-height:190px\" placeholder=\"Where can I buy a good wooden stake?\nWhat do I need for my first night as a vampire hunter?\">${esc(text)}</textarea></label><div class=\"line\">${hidden("again", "0")}<button class=\"pay\" name=\"do\" value=\"suggest\" formnovalidate>Let ChatGPT think of ten<span>${dollars(minds()[0].price)}</span></button></div><div class=\"field\">Whom to ask<div class=\"line\">${mind_boxes(a.minds, false)}</div></div><div class=\"field\">Where<div class=\"line\">${choose_market(a.market)}</div></div><div class=\"field\">How often<div class=\"line\">${choose_rhythm(if a.made == 0 { Rhythm { every: "weekly" } } else { a.rhythm })}</div><small>One question costs from ${dollars(0.0012)} to ${dollars(0.03)}, by whom you ask. By itself it goes through the queue, which is the cheapest way.</small></div><div><button name=\"do\" value=\"save\">Save</button></div></form></div>"
+    v.page("AI answers", "/ai", out)
+}
+
+/// Tubes that are as full as you are named often.
+priv fn mind_tubes(a: AiPlan, said: Vec<Said>, v: View) -> str {
+    let out = "<ol class=\"tubes\">"
+    for m in minds() {
+        if !a.minds.contains(m.id) { continue }
+        let mine = [s.clone() for s in said if s.mind == m.id]
+        let answers = mine.count({ s => s.text.len() > 0 })
+        let hit = mine.count({ s => s.named })
+        let cited = mine.count({ s => s.cited })
+        let share = named_share(mine, "")
+        out.push("<li><h3>${m.name}</h3><div class=\"tube\"><span><i style=\"height:${digits(std.f64.max(share, if hit > 0 { 6.0 } else { 0.0 }), 1)}%\"></i></span></div><p><b>${show_num(share.round())}%</b><br>${if answers == 0 { "no answers" } else { "named in $hit of $answers" }}<br><span class=\"soft\">${if cited > 0 { "source of $cited" } else { "never a source" }}</span></p></li>")
+    }
+    let _ = v.demo
+    out.push("</ol>")
+    out
+}
+
+priv fn ai_result(v: View, a: AiPlan, bad: Option<str>) -> http.Response needs { Vault } {
+    let runs = ai_runs(v.p)
+    let busy = runs.any({ r => r.state == "running" })
+    let done = [r.clone() for r in runs if r.state == "done"]
+    let sources = v.ask.get("tab") == "sources"
+    let out = "${ai_top(v, if sources { "What they read" } else { "Result" }, a, busy)}${no_answer(bad)}<div class=\"stack\"${if busy { " data-again=\"2000\"" } else { "" }}>"
+    if busy { for r in runs { if r.state == "running" {
+        let k = if r.all == 0 { 2.0 } else { std.f64.max(r.done.to_f64() / r.all.to_f64() * 100.0, 2.0) }
+        out.push("<div><p class=\"say\">Asking them. ${r.done} of ${r.all} answers are here.${if r.slow { " This goes through the queue, and takes a few minutes." } else { "" }}</p><div class=\"progress\" style=\"--k:${digits(k, 1)}%;margin-top:10px\"></div></div>")
+    } } }
+    if runs.len() > 0 && runs[runs.len() - 1].state == "failed" { out.push("<p class=\"wrong\">The last round didn't work. ${esc(runs[runs.len() - 1].why)}</p>") }
+    if done.len() == 0 {
+        if !busy { out.push("<p class=\"say\">Nobody was asked yet. ${count_of(a.prompts.len(), "question is", "questions are")} ready for ${count_of(a.minds.len(), "engine", "engines")}.</p>") }
+        out.push("</div>")
+        return v.page("AI answers", "/ai", out)
+    }
+    let pick = v.ask.num("run", done[done.len() - 1].id)
+    let run = done[done.len() - 1].clone()
+    for r in done { if r.id == pick { run = r.clone() } }
+    let said = answers_of(v.p, run.id)
+    let one = v.ask.num("answer", 0)
+    if one > 0 { for s in said { if s.id == one { return answer_page(v, s, run, said) } } }
+    if sources {
+        out.push(read_part(v, said))
+        out.push("</div>")
+        return v.page("AI answers", "/ai", out)
+    }
+    out.push("<section>${mind_tubes(a, said, v)}</section>")
+
+    // Next to others
+    let rivals = [(r.site.clone(), named_share(said, r.site)) for r in v.p.rivals]
+    out.push("<div class=\"halves\">")
+    if rivals.len() > 0 {
+        let rows: Vec<(str, f64, bool)> = [(v.p.called(), named_share(said, ""), true)]
+        for r in rivals { rows.push((r.0.clone(), r.1, false)) }
+        rows.sort_by({ x, y => if x.1 > y.1 { .Less } else if x.1 < y.1 { .Greater } else { .Equal } })
+        out.push("<section><header><h2>Who is named</h2><span class=\"soft\">of all answers</span></header><ul class=\"rows\">${std.text.join(["<li><span class=\"row\" style=\"--w:${digits(r.1, 1)}%\"><span>${if r.2 { "<b>${esc(r.0)}</b>" } else { esc(r.0) }}</span><b>${show_num(r.1.round())}%</b></span></li>" for r in rows], "")}</ul></section>")
+    }
+    if done.len() > 1 {
+        let line = Series { unit: "% of the answers name you" }
+        for i in 0..done.len() {
+            line.values.push(named_share(answers_of(v.p, done[i].id), "").round())
+            line.labels.push(day_name(done[i].at, v.ask.now))
+            if i == 0 || i + 1 == done.len() || (done.len() > 6 && i == done.len() / 2) { line.marks.push((i, day_name(done[i].at, v.ask.now))) }
+        }
+        out.push("<section><header><h2>Over time</h2></header>${line_chart(line)}</section>")
+    }
+    out.push("</div>")
+
+    // Every question
+    let asked: Vec<(u64, str)> = []
+    for s in said { if !asked.any({ x => x.0 == s.prompt }) { asked.push((s.prompt, s.ask.clone())) } }
+    let used = [m.clone() for m in minds() if said.any({ s => s.mind == m.id })]
+    out.push("<section><header><h2>Every question</h2><span class=\"soft\">${ago(v.ask.now - run.at)}, for ${dollars(run.cost)}</span></header><div class=\"scroll\"><table class=\"table answers\"><thead><tr><th>Question</th>${std.text.join(["<th class=\"m\">${m.name.replace("Google ", "")}</th>" for m in used], "")}</tr></thead><tbody>")
+    for (id, text) in asked {
+        out.push("<tr><td>${esc(text)}</td>")
+        for m in used {
+            let cell = "<td></td>"
+            for s in said { if s.prompt == id && s.mind == m.id {
+                let state = if s.text.len() == 0 { ("none", s.why.clone()) } else if s.named && s.cited { ("in read", "Names you, and read your website") } else if s.named { ("in", "Names you") } else if s.cited { ("read", "Read your website, and doesn't name you") } else { ("out", "Doesn't name you") }
+                cell = "<td class=\"m\"><a class=\"blob ${state.0}\" href=\"${v.to("/ai")}?run=${run.id}&answer=${s.id}\" data-tip=\"${esc("${m.name}\n${state.1}")}\" aria-label=\"${esc("${m.name}: ${state.1}")}\"></a></td>"
+            } }
+            out.push(cell)
+        }
+        out.push("</tr>")
+    }
+    out.push("</tbody></table></div><p class=\"keys\" style=\"margin-top:12px\"><span><i class=\"blob in\"></i>Names you</span><span><i class=\"blob read\"></i>Read your website</span><span><i class=\"blob out\"></i>Doesn't name you</span><span><i class=\"blob none\"></i>No answer</span></p></section></div>")
+    v.page("AI answers", "/ai", out)
+}
+
+/// `**bold**`, `# Headings` and `[links](https://…)` in text that is safe already.
+priv fn light_up(safe: str) -> str {
+    let out: Vec<str> = []
+    for raw in safe.split("\n") {
+        let line = raw.clone()
+        let head = line.starts_with("#")
+        while line.starts_with("#") { line = line[1..].clone() }
+        // Every second piece between two pairs of stars is bold.
+        let parts = line.split("**")
+        let text = ""
+        for i in 0..parts.len() { text.push(if i % 2 == 1 && i + 1 < parts.len() { "<b>${parts[i]}</b>" } else { parts[i].clone() }) }
+        out.push(if head { "<b>${text.trim()}</b>" } else { text })
+    }
+    let all = std.text.join(out, "\n")
+    let done = ""
+    let at: u64 = 0
+    loop {
+        let mid: Option<u64> = try all.find_from("](http", at)
+        let .Some(m) = mid else { break }
+        let end: Option<u64> = try all.find_from(")", m)
+        let open: Option<u64> = try all[at..m].rfind("[")
+        if end is .Some(e) && open is .Some(o) && !all[m + 2..e].contains(" ") {
+            done.push("${all[at..at + o]}<a href=\"${all[m + 2..e]}\" rel=\"noreferrer noopener\" target=\"_blank\">${all[at + o + 1..m]}</a>")
+            at = e + 1
+        } else {
+            done.push(all[at..m + 2])
+            at = m + 2
+        }
+    }
+    "$done${all[at..]}"
+}
+
+/// An answer in full, with your name marked.
+pub fn answer_text(s: Said, p: Project) -> str {
+    let text = s.text.clone()
+    let places = name_places(text, names_of(p.called(), p.site))
+    let out = ""
+    let at: u64 = 0
+    for (from, to) in places {
+        if to > text.len() || !text.is_char_boundary(from) || !text.is_char_boundary(to) || from < at { continue }
+        // These two signs never are in an answer. They become a mark at the end.
+        out.push("${text[at..from]}\u{1}${text[from..to]}\u{2}")
+        at = to
+    }
+    out.push(text[at..])
+    light_up(esc(out)).replace("\u{1}", "<mark>").replace("\u{2}", "</mark>")
+}
+
+priv fn cite_list(s: Said, p: Project) -> str {
+    if s.cites.len() == 0 { return "<p class=\"none\">It names no sources.</p>" }
+    "<ul class=\"rows\">${std.text.join(["<li><span class=\"row\"><span>${link_out(c.url, bare_site(c.url))}<br><span class=\"soft\">${esc(clip(if c.title.len() > 0 { c.title } else { path_of(c.url) }, 80))}</span></span>${if is_on(bare_site(c.url), p.site) { "<b>yours</b>" } else { "" }}</span></li>" for c in s.cites], "")}</ul>"
+}
+
+priv fn answer_page(v: View, s: Said, run: AiRun, said: Vec<Said>) -> http.Response needs { Vault } {
+    let others: Vec<(str, str)> = [("${v.to("/ai")}?run=${run.id}&answer=${x.id}", mind_name(x.mind)) for x in said if x.prompt == s.prompt]
+    let named = [t.site.clone() for t in s.them if t.named]
+    let out = "<div class=\"stack\"><p><a class=\"more\" href=\"${v.to("/ai")}\">Back to the result</a></p><h1>${esc(s.ask)}</h1>${tabs(others, mind_name(s.mind))}<div class=\"pair\"><section>${if s.text.len() > 0 { "<div class=\"answer\">${answer_text(s, v.p)}</div>" } else { "<p class=\"say\">${esc(s.why)}</p>" }}</section><div class=\"stack\"><section><header><h2>In short</h2></header><dl><dt>Names you</dt><dd>${if s.named { "Yes" } else { "No" }}</dd><dt>Read your website</dt><dd>${if s.cited { "Yes" } else { "No" }}</dd><dt>Names</dt><dd>${if named.len() > 0 { esc(std.text.join(named, ", ")) } else { "none of your competitors" }}</dd>${if s.model.len() > 0 { "<dt>Model</dt><dd>${esc(s.model)}</dd>" } else { "" }}<dt>Asked</dt><dd>${ago(v.ask.now - s.at)}</dd></dl></section><section><header><h2>What it read</h2></header>${cite_list(s, v.p)}</section>${if s.searched.len() > 0 { "<section><header><h2>What it searched for</h2></header>${std.text.join(["<p><a href=\"${v.to("/keyword")}?q=${encode(x)}\">${esc(x)}</a></p>" for x in s.searched], "")}</section>" } else { "" }}</div></div></div>"
+    v.page("AI answers", "/ai", out)
+}
+
+/// Websites that the engines read, the most used first: a site, in how many answers, and its pages.
+pub fn sites_read(said: Vec<Said>) -> Vec<(str, u64, Vec<(str, u64)>)> {
+    let sites: std.OrderedMap<str, (u64, Vec<(str, u64)>)> = std.OrderedMap.new()
+    for s in said {
+        let seen: Vec<str> = []
+        for c in s.cites {
+            let site = bare_site(c.url)
+            let (n, pages) = sites.get_cloned(site) ?? (0, [])
+            if !seen.contains(site) {
+                n += 1
+                seen.push(site.clone())
+            }
+            let at: Option<u64> = .None
+            for i in 0..pages.len() { if pages[i].0 == c.url { at = .Some(i) } }
+            match at { .Some(i) => pages[i].1 += 1, .None => pages.push((c.url.clone(), 1)) }
+            sites.insert(site, (n, pages))
+        }
+    }
+    let out: Vec<(str, u64, Vec<(str, u64)>)> = []
+    for (k, x) in sites.entries() {
+        let pages = x.1.clone()
+        pages.sort_by({ a, b => b.1.cmp(a.1) })
+        out.push((k.clone(), x.0, pages))
+    }
+    out.sort_by({ a, b => b.1.cmp(a.1) })
+    out
+}
+
+priv fn read_part(v: View, said: Vec<Said>) -> str {
+    let sites = sites_read(said)
+    let answers = said.count({ s => s.text.len() > 0 })
+    if sites.len() == 0 { return "<p class=\"say\">None of the answers names a source.</p>" }
+    let out = "<p class=\"say\">These websites are behind the ${with_commas(answers)} answers. If you want to be named, be on them, or write something better.</p><div class=\"scroll\"><table class=\"table\"><thead><tr><th>Website</th><th class=\"n\">Answers</th><th>Its pages</th></tr></thead><tbody>"
+    for i in 0..std.num.min(sites.len(), 60) {
+        let (site, n, pages) = sites[i].clone()
+        let mine = is_on(site, v.p.site)
+        let list: Vec<str> = [link_out(pages[k].0, clip(path_of(pages[k].0), 60)) for k in 0..std.num.min(pages.len(), 4)]
+        out.push("<tr${if mine { " class=\"me\"" } else { "" }}><td><a href=\"${v.to("/sites")}?q=${encode(site)}\">${esc(site)}</a>${if mine { " <span class=\"tag\">you</span>" } else if v.p.rivals.any({ r => is_on(site, r.site) }) { " <span class=\"tag\">competitor</span>" } else { "" }}</td><td class=\"n\">$n</td><td class=\"small\">${std.text.join(list, "<br>")}${if pages.len() > 4 { "<br>and ${pages.len() - 4} more" } else { "" }}</td></tr>")
+    }
+    out.push("</tbody></table></div>")
+    out
+}
+
+/// One question for several engines, without following it.
+priv fn ask_once(v: View, a: AiPlan, bad: Option<str>) -> http.Response needs { Vault } {
+    let text = tidy(v.ask.get("prompt"))
+    let picks = v.ask.all("mind")
+    if picks.len() == 0 { picks = ["chatgpt", "gemini"] }
+    let price: f64 = 0.0
+    for m in minds() { if picks.contains(m.id) { price += m.price } }
+    let out = "${ai_top(v, "Ask something once", a, false)}${no_answer(bad)}<form method=\"post\" action=\"${v.to("/ai")}?tab=ask\" class=\"stack\" style=\"gap:14px;margin-bottom:30px\">${hidden("do", "ask")}<div class=\"line\"><input class=\"grow\" name=\"prompt\" value=\"${esc(text)}\" placeholder=\"Where can I buy a good wooden stake?\" aria-label=\"A question\" maxlength=\"500\" required><button class=\"pay\">Ask<span>${if picks.len() == 2 && text.len() == 0 { "from ${dollars(0.004)}" } else { dollars(price) }}</span></button></div><div class=\"line\">${mind_boxes(picks, true)}</div></form>"
+    if text.len() > 0 {
+        out.push("<div class=\"halves\">")
+        for m in minds() {
+            if !picks.contains(m.id) { continue }
+            let old = known(mind_question(m, text, v.p.market, true))
+            let .Some(x) = old else { continue }
+            let s = read_said(m, x.json)
+            judge(mut s, v.p)
+            out.push("<section><header><h2>${m.name}</h2><span>${if s.named { "Names you" } else { "<span class=\"soft\">Doesn't name you</span>" }}</span></header>${if s.text.len() > 0 { "<div class=\"answer\">${answer_text(s, v.p)}</div><div style=\"margin-top:16px\">${cite_list(s, v.p)}</div>" } else { "<p class=\"say\">${esc(s.why)}</p>" }}</section>")
+        }
+        out.push("</div>")
+    }
+    v.page("AI answers", "/ai", out)
+}

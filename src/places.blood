@@ -1,0 +1,332 @@
+/// Google Maps: who is found around a place, how a business looks there, and what people write about it.
+namespace bloodseo
+
+/// Asks many things through the queue, and waits for the answers. Which question is which is kept in `file`, so that
+/// nothing is paid twice after a restart. An answer that never came is nothing.
+pub fn from_queue(base: str, bodies: Vec<str>, each: f64, why: str, file: str, stop: std.sync.Atomic<bool>) -> Vec<Option<Json>> needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
+    let out: Vec<Option<Json>> = [.None for _ in bodies]
+    let tasks: Vec<str> = read_json<Vec<str>>(Vault.read(file)) ?? []
+    let at: u64 = tasks.len()
+    while at < bodies.len() {
+        let some: Vec<str> = [bodies[i].clone() for i in at..std.num.min(at + BATCH, bodies.len())]
+        let a = ask(Question { path: "dataforseo/$base/task_post", body: "[${std.text.join(some, ",")}]", price: .Some(each * some.len().to_f64()), keep: 0, why: why.clone() })?
+        let made = a.json.items(0, "tasks")
+        for i in 0..some.len() { tasks.push(if i < made.len() && a.json.count(made[i], "status_code") == 20100 { a.json.text(made[i], "id") } else { "" }) }
+        at += some.len()
+        Vault.write(file, std.json.encode(tasks)) ?? ()
+    }
+    let since = now_ms()
+    let open: Vec<u64> = [i for i in 0..tasks.len() if tasks[i].len() > 0]
+    while open.len() > 0 && now_ms() - since < 3 * HOUR_MS && !stop.load(.Relaxed) {
+        let left: Vec<u64> = []
+        let k: u64 = 0
+        while k < open.len() {
+            let some: Vec<u64> = [open[i] for i in k..std.num.min(k + 8, open.len())]
+            k += some.len()
+            let found = std.tasks.run_workers(some.len(), { i => look_at_task(base, tasks[some[i]]) })
+            for i in 0..some.len() { match found[i] { .Here(j) => out[some[i]] = .Some(j.clone()), .Never => {}, .NotYet => left.push(some[i]) } }
+        }
+        open = left
+        if open.len() > 0 { for _ in 0..(if Source.is_demo() { 1u64 } else { 24u64 }) { if !stop.load(.Relaxed) { std.tasks.sleep(std.time.millis(500)) ?? () } } }
+    }
+    if !stop.load(.Relaxed) { Vault.remove(file) }
+    out
+}
+
+priv enum InQueue { Here(Json), NotYet, Never }
+
+priv fn look_at_task(base: str, task: str) -> InQueue needs { Vault, Source, std.sys.Clock } {
+    // Some lists have more than one kind of answer, and `advanced` is the full one. Lists of a business have only one.
+    let door = if base.contains("business_data") { "task_get" } else { "task_get/advanced" }
+    let r: Result<Answered, NoAnswer> = try ask(Question { path: "dataforseo/$base/$door/$task", keep: 0, price: .Some(0.0) })
+    match r {
+        .Ok(a) => {
+            let code = a.json.count(0, "tasks.0.status_code")
+            if code == 20100 || code == 40601 || code == 40602 { .NotYet } else { .Here(a.json.clone()) }
+        }
+        .Err(NoAnswer.Refused { .. }) => .Never
+        .Err(_) => .NotYet
+    }
+}
+
+/// A business on Google Maps.
+@derive(std.Json, Eq)
+pub struct Shopfront {
+    pub name: str = ""
+    pub cid: str = ""
+    pub place_id: str = ""
+    pub address: str = ""
+    pub category: str = ""
+    pub more: Vec<str> = []
+    pub phone: str = ""
+    pub url: str = ""
+    pub site: str = ""
+    pub rating: Option<f64> = .None
+    pub votes: f64 = 0.0
+    /// How many people gave one star, two stars, up to five.
+    pub stars: Vec<f64> = []
+    pub photos: f64 = 0.0
+    pub claimed: bool = false
+    pub lat: f64 = 0.0
+    pub lng: f64 = 0.0
+    pub about: str = ""
+    pub hours: Vec<str> = []
+    pub spot: u64 = 0
+}
+
+pub fn shopfront_at(j: Json, at: u64) -> Shopfront {
+    let s = Shopfront {
+        name: j.text(at, "title"), cid: j.text(at, "cid"), place_id: j.text(at, "place_id"), address: j.text(at, "address"), category: j.text(at, "category"), more: j.texts(at, "additional_categories"),
+        phone: j.text(at, "phone"), url: j.text(at, "url"), site: bare_site(j.text(at, "domain")), rating: j.maybe(at, "rating.value"), votes: j.num(at, "rating.votes_count"), photos: j.num(at, "total_photos"),
+        claimed: j.yes(at, "is_claimed"), lat: j.num(at, "latitude"), lng: j.num(at, "longitude"), about: if j.text(at, "description").len() > 0 { j.text(at, "description") } else { "" }, spot: j.count(at, "rank_group"),
+    }
+    for k in 1..6u64 { s.stars.push(j.num(at, "rating_distribution.$k")) }
+    let hours = "work_hours.timetable"
+    for day in ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] {
+        if j.kind(at, hours) != .Object { break }
+        let parts: Vec<str> = ["${two(j.count(x, "open.hour").to_i64())}:${two(j.count(x, "open.minute").to_i64())}–${two(j.count(x, "close.hour").to_i64())}:${two(j.count(x, "close.minute").to_i64())}" for x in j.items(at, "$hours.$day")]
+        s.hours.push("${capital(day)} ${if parts.len() > 0 { std.text.join(parts, ", ") } else { "closed" }}")
+    }
+    s
+}
+
+/// What to look for: a name, or a number that Google gives to a business.
+pub fn business_key(name: str, cid: str, place_id: str) -> str { if cid.len() > 0 { "cid:$cid" } else if place_id.len() > 0 { "place_id:$place_id" } else { tidy(name) } }
+
+/// Where to look: around a point, in a city, or in a country.
+pub fn around(lat: f64, lng: f64, m: Market, radius: u64) -> str { if lat != 0.0 || lng != 0.0 { "\"location_coordinate\":\"${digits(lat, 6)},${digits(lng, 6)},$radius\",\"language_code\":${std.json.encode(m.lang)}" } else { m.json() } }
+
+pub fn business_question(key: str, place: str) -> Question {
+    Question { path: "dataforseo/business_data/google/my_business_info/live", keep: 7 * DAY_MS, secs: 130, why: "Google Maps: ${clip(key, 60)}", body: "[{\"keyword\":${std.json.encode(key)},$place}]" }
+}
+
+pub fn read_business(j: Json) -> Option<Shopfront> {
+    for i in j.items(0, "$RESULT.items") { if j.text(i, "title").len() > 0 { return .Some(shopfront_at(j, i)) } }
+    .None
+}
+
+/// The results of Google Maps for a word, seen from a point on the map. A higher zoom is a smaller part of the map.
+pub fn map_question(word: str, lat: f64, lng: f64, zoom: u64, m: Market, phone: bool, depth: u64) -> Question {
+    Question { path: "dataforseo/serp/google/maps/live/advanced", keep: DAY_MS, why: "Google Maps for “${clip(word, 60)}”", body: map_body(word, lat, lng, zoom, m, phone, depth) }
+}
+
+priv fn map_body(word: str, lat: f64, lng: f64, zoom: u64, m: Market, phone: bool, depth: u64) -> str {
+    let place = if lat != 0.0 || lng != 0.0 { "\"location_coordinate\":\"${digits(lat, 6)},${digits(lng, 6)},${zoom}z\",\"language_code\":${std.json.encode(m.lang)}" } else { m.json() }
+    "[{\"keyword\":${std.json.encode(tidy(word))},$place,\"device\":\"${if phone { "mobile" } else { "desktop" }}\",\"depth\":$depth,\"search_places\":false}]"
+}
+
+pub fn read_map(j: Json) -> Vec<Shopfront> { [shopfront_at(j, i) for i in j.items(0, "$RESULT.items") if j.text(i, "type") == "maps_search" || j.text(i, "type") == "local_pack"] }
+
+// ---------------------------------------------------------------------------------------------------------
+// A grid of points around a business
+
+@derive(std.Json, Eq)
+pub struct MapWord { pub id: u64 = 0, pub word: str = "" }
+
+/// What a project follows on Google Maps.
+@derive(std.Json, Eq)
+pub struct MapPlan {
+    pub place: Shopfront = Shopfront {}
+    pub words: Vec<MapWord> = []
+    /// Points in a row: 3, 5 or 7.
+    pub size: u64 = 5
+    /// Kilometres between two points.
+    pub km: f64 = 1.0
+    pub phone: bool = true
+    pub rhythm: Rhythm = Rhythm {}
+    pub why: str = ""
+}
+
+/// One look at the grid for one word.
+@derive(std.Json, Eq)
+pub struct MapCheck {
+    pub at: i64 = 0
+    pub word: u64 = 0
+    pub size: u64 = 5
+    pub km: f64 = 1.0
+    pub cost: f64 = 0.0
+    /// Your place at every point, from the north-west, row by row. 0 is not among the first twenty, and 999 is no answer.
+    pub places: Vec<u64> = []
+    /// Who is first at every point.
+    pub first: Vec<str> = []
+    /// Everybody at the point in the middle.
+    pub middle: Vec<Shopfront> = []
+}
+
+pub fn map_plan(p: Project) -> MapPlan needs { Vault } { load<MapPlan>(p.file("maps.json"), MapPlan {}) }
+pub fn change_map(p: Project, f: (mut MapPlan) -> ()) needs { Vault } fails { std.sys.IoError } { change<MapPlan, ()>(p.file("maps.json"), MapPlan {}, f)? }
+
+pub fn map_checks(p: Project, word: u64) -> Vec<MapCheck> needs { Vault } {
+    let out: Vec<MapCheck> = []
+    for line in Vault.read(p.file("maps/$word.log")).split("\n") { if line.len() > 0 { if read_json<MapCheck>(line) is .Some(c) { out.push(c) } } }
+    out
+}
+
+/// The points of a grid as latitude and longitude, from the north-west.
+pub fn grid_points(lat: f64, lng: f64, size: u64, km: f64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    let half = (size.to_f64() - 1.0) / 2.0
+    // A degree north is about 111 km everywhere. East, it gets shorter towards the poles.
+    let north = km / 111.32
+    let east = km / (111.32 * std.f64.max(std.f64.cos(lat * std.f64.PI / 180.0), 0.05))
+    for r in 0..size { for c in 0..size { out.push((lat + (half - r.to_f64()) * north, lng + (c.to_f64() - half) * east)) } }
+    out
+}
+
+/// A zoom at which the whole grid fits on a phone.
+pub fn grid_zoom(size: u64, km: f64) -> u64 {
+    let wide = std.f64.max(size.to_f64() * km, 0.3)
+    std.f64.clamp((15.6 - std.f64.log2(wide)).round(), 10.0, 17.0).to_u64()
+}
+
+const MAP_QUEUED: f64 = 0.0006
+
+pub fn MapPlan.price(m: MapPlan) -> f64 { (m.words.len() * m.size * m.size).to_f64() * MAP_QUEUED }
+
+pub fn is_same_place(a: Shopfront, b: Shopfront) -> bool { if a.cid.len() > 0 && b.cid.len() > 0 { a.cid == b.cid } else if a.place_id.len() > 0 && b.place_id.len() > 0 { a.place_id == b.place_id } else { a.name.lower() == b.name.lower() } }
+
+/// Makes one look at the grid out of the answers.
+pub fn read_grid(plan: MapPlan, word: u64, answers: Vec<Option<Json>>, at: i64) -> MapCheck {
+    let c = MapCheck { at, word, size: plan.size, km: plan.km }
+    for i in 0..answers.len() {
+        let .Some(j) = answers[i] else {
+            c.places.push(999)
+            c.first.push("")
+            continue
+        }
+        let all = read_map(j)
+        let mine: u64 = 0
+        for k in 0..all.len() { if mine == 0 && is_same_place(all[k], plan.place) { mine = k + 1 } }
+        c.places.push(mine)
+        c.first.push(if all.len() > 0 { all[0].name.clone() } else { "" })
+        if i == answers.len() / 2 { c.middle = all }
+    }
+    c
+}
+
+/// Looks at the grid for all words of a project.
+pub fn run_map(project_id: u64, stop: std.sync.Atomic<bool>) -> bool needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
+    let .Some(p) = project(project_id) else { return true }
+    let plan = map_plan(p)
+    if plan.words.len() == 0 { return true }
+    let points = grid_points(plan.place.lat, plan.place.lng, plan.size, plan.km)
+    let zoom = grid_zoom(plan.size, plan.km)
+    let bodies: Vec<str> = []
+    for w in plan.words { for (lat, lng) in points {
+        let b = map_body(w.word, lat, lng, zoom, p.market, plan.phone, 20)
+        bodies.push(b[1..b.len() - 1].clone())
+    } }
+    let r: Result<Vec<Option<Json>>, NoAnswer> = try from_queue("serp/google/maps", bodies, MAP_QUEUED, "Google Maps around ${plan.place.name}", p.file("maps/now.json"), stop)
+    match r {
+        .Err(e) => {
+            let _: Option<()> = try change_map(p, { mut m => m.why = e.say() })
+        }
+        .Ok(all) => {
+            if stop.load(.Relaxed) { return false }
+            for k in 0..plan.words.len() {
+                let part: Vec<Option<Json>> = [all[k * points.len() + i].clone() for i in 0..points.len()]
+                let c = read_grid(plan, plan.words[k].id, part, now_ms())
+                c.cost = points.len().to_f64() * MAP_QUEUED
+                Vault.append(p.file("maps/${c.word}.log"), std.json.encode(c)) ?? ()
+            }
+            let _: Option<()> = try change_map(p, { mut m => m.why = "" })
+        }
+    }
+    true
+}
+
+/// The share of points where you are among the first three, and your average place where you are found.
+pub fn MapCheck.sum(c: MapCheck) -> (f64, f64) {
+    let (three, found, sum, n): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)
+    for x in c.places {
+        if x == 999 { continue }
+        n += 1.0
+        if x > 0 {
+            found += 1.0
+            sum += x.to_f64()
+            if x <= 3 { three += 1.0 }
+        }
+    }
+    (if n > 0.0 { three / n * 100.0 } else { 0.0 }, if found > 0.0 { sum / found } else { 0.0 })
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// What people write, ask, and read
+
+@derive(std.Json, Eq)
+pub struct Review {
+    pub who: str = ""
+    pub stars: f64 = 0.0
+    pub text: str = ""
+    pub at: str = ""
+    pub ago: str = ""
+    /// What the owner wrote back.
+    pub back: str = ""
+    pub url: str = ""
+    pub from: str = ""
+}
+
+pub fn read_reviews(j: Json) -> Vec<Review> {
+    [Review { who: j.text(i, "profile_name"), stars: j.num(i, "rating.value"), text: j.text(i, "review_text"), at: j.text(i, "timestamp"), ago: j.text(i, "time_ago"), back: j.text(i, "owner_answer"), url: j.text(i, "review_url"), from: j.text(i, "source") } for i in j.items(0, "$RESULT.items")]
+}
+
+/// A question on Google Maps with its answers, or a post of the business itself.
+@derive(std.Json, Eq)
+pub struct Posted { pub text: str = "", pub at: str = "", pub url: str = "", pub answers: Vec<str> = [] }
+
+pub fn questions_question(key: str, place: str) -> Question { Question { path: "dataforseo/business_data/google/questions_and_answers/live", secs: 130, why: "Questions on Google Maps: ${clip(key, 50)}", body: "[{\"keyword\":${std.json.encode(key)},$place,\"depth\":20}]" } }
+
+pub fn read_questions(j: Json) -> Vec<Posted> {
+    let out: Vec<Posted> = []
+    for list in ["items", "items_without_answers"] { for i in j.items(0, "$RESULT.$list") {
+        let q = Posted { text: j.text(i, "question_text"), at: j.text(i, "timestamp"), url: j.text(i, "url"), answers: [j.text(a, "answer_text") for a in j.items(i, "items") if j.text(a, "answer_text").len() > 0] }
+        if q.text.len() > 0 { out.push(move q) }
+    } }
+    out
+}
+
+pub fn read_posts(j: Json) -> Vec<Posted> { [Posted { text: if j.text(i, "post_text").len() > 0 { j.text(i, "post_text") } else { j.text(i, "snippet") }, at: j.text(i, "timestamp"), url: j.text(i, "url") } for i in j.items(0, "$RESULT.items")] }
+
+pub fn reviews_price(n: u64) -> f64 { ((n + 9) / 10).to_f64() * 0.00075 }
+pub const POSTS_PRICE: f64 = 0.0015
+
+/// What was fetched about a business: reviews or posts, and when.
+@derive(std.Json, Eq)
+pub struct Fetch<T> { pub at: i64 = 0, pub rows: Vec<T> = [] }
+
+/// Asks for reviews and waits for them. That takes up to a minute.
+pub fn fetch_reviews(key: str, place: str, n: u64, order: str, file: str, stop: std.sync.Atomic<bool>) -> Vec<Review> needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
+    let depth = (std.num.clamp(n, 10, 200) + 9) / 10 * 10
+    let got = from_queue("business_data/google/reviews", ["{\"keyword\":${std.json.encode(key)},$place,\"depth\":$depth,\"sort_by\":\"$order\",\"priority\":2}"], reviews_price(depth) * 2.0, "Reviews of ${clip(key, 60)}", file, stop)?
+    let .Some(j) = got[0] else { fail NoAnswer.Down { why: "The reviews didn't come. Try again in a while." } }
+    read_reviews(j)
+}
+
+pub fn fetch_posts(key: str, place: str, n: u64, file: str, stop: std.sync.Atomic<bool>) -> Vec<Posted> needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
+    let got = from_queue("business_data/google/my_business_updates", ["{\"keyword\":${std.json.encode(key)},$place,\"depth\":${std.num.clamp(n, 10, 100)},\"priority\":2}"], POSTS_PRICE * 2.0, "Posts of ${clip(key, 60)}", file, stop)?
+    let .Some(j) = got[0] else { fail NoAnswer.Down { why: "The posts didn't come. Try again in a while." } }
+    read_posts(j)
+}
+
+/// Businesses of a kind around a point, from the lists of DataForSEO.
+pub fn listings_question(what: str, category: str, lat: f64, lng: f64, km: u64, rows: u64, extra: str) -> Question {
+    let c = if category.len() > 0 { "\"categories\":[${std.json.encode(category)}]," } else { "" }
+    let t = if what.len() > 0 { "\"title\":${std.json.encode(what)}," } else { "" }
+    Question { path: "dataforseo/business_data/business_listings/search/live", rows, why: "Businesses nearby", body: "[{$c$t\"location_coordinate\":\"${digits(lat, 6)},${digits(lng, 6)},$km\",\"limit\":$rows,\"order_by\":[\"rating.votes_count,desc\"]$extra}]" }
+}
+
+pub fn read_listings(j: Json) -> Found<Shopfront> { Found<Shopfront> { total: j.count(0, "$RESULT.total_count"), rows: [shopfront_at(j, i) for i in j.items(0, "$RESULT.items")] } }
+
+test "a grid around a shop" {
+    let g = grid_points(54.4858, -0.6206, 3, 1.0)
+    assert g.len() == 9 && g[4].0 == 54.4858 && g[0].0 > g[8].0 && g[0].1 < g[8].1
+    // About a kilometre from the middle to the north.
+    assert std.f64.abs((g[1].0 - g[4].0) * 111.32 - 1.0) < 0.001
+    assert grid_zoom(5, 1.0) == 13 && grid_zoom(3, 0.25) == 16
+    let me = Shopfront { name: "Van Helsing Supplies", cid: "1" }
+    let j = Json.read(r#"{"tasks":[{"result":[{"items":[{"type":"maps_search","title":"Other","cid":"2"},{"type":"maps_search","title":"Van Helsing","cid":"1","rating":{"value":4.7,"votes_count":31},"work_hours":{"timetable":{"monday":[{"open":{"hour":18,"minute":0},"close":{"hour":6,"minute":30}}],"tuesday":null}}}]}]}]}"#) ?? Json {}
+    let c = read_grid(MapPlan { place: me, size: 1 }, 7, [.Some(j.clone()), .None], 5)
+    assert c.places == [2, 999] && c.first[0] == "Other" && c.sum().0 == 100.0 && c.sum().1 == 2.0
+    let s = read_map(j)[1].clone()
+    assert s.rating == .Some(4.7) && s.hours[0] == "Monday 18:00–06:30" && s.hours[1] == "Tuesday closed"
+}

@@ -181,6 +181,22 @@ priv fn do_jobs(stop: std.sync.Atomic<bool>) needs { Vault, Claims, Source, Web,
             if Vault.read("todo/$name").len() > 0 {
                 match j.kind {
                     "audit" => run_audit(j.project, j.what)
+                    "ranks" => if !run_check(j.project, j.what, stop) {
+                        // It isn't finished. Somebody goes on with it in a while, or after a restart.
+                        std.tasks.sleep(std.time.millis(500)) ?? ()
+                        Claims.give_back(name)
+                        continue
+                    }
+                    "map" => if !run_map(j.project, stop) {
+                        Claims.give_back(name)
+                        return
+                    }
+                    "reviews" | "posts" => fetch_letters(j.project, j.kind == "reviews", stop)
+                    "ai" => if !run_round(j.project, j.what, stop) {
+                        std.tasks.sleep(std.time.millis(500)) ?? ()
+                        Claims.give_back(name)
+                        continue
+                    }
                     _ => {}
                 }
                 Vault.remove("todo/$name")
@@ -193,5 +209,51 @@ priv fn do_jobs(stop: std.sync.Atomic<bool>) needs { Vault, Claims, Source, Web,
 
 /// Starts what has to be done at some hour.
 priv fn keep_time(stop: std.sync.Atomic<bool>) needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
-    while !stop.load(.Relaxed) { std.tasks.sleep(std.time.millis(1000)) ?? return }
+    let n: u64 = 0
+    while !stop.load(.Relaxed) {
+        if n % 20 == 0 { start_what_is_due(now_ms()) }
+        n += 1
+        std.tasks.sleep(std.time.millis(1000)) ?? return
+    }
+}
+
+pub fn start_what_is_due(now: i64) needs { Vault, std.sys.Clock } {
+    for p in projects() {
+        if p.archived { continue }
+        for t in trackers(p) {
+            if t.archived || t.rhythm.next == 0 || t.rhythm.next > now { continue }
+            // The next time is set first, so that a check that fails doesn't start over and over.
+            let next = t.rhythm.after(now, offset_at(now))
+            let set: Option<bool> = try change_tracker(p, t.id, { mut x => x.rhythm.next = next })
+            if set == .Some(true) { let _: Option<bool> = try start_check(p, t.id) }
+        }
+        let g = map_plan(p)
+        if g.rhythm.next > 0 && g.rhythm.next <= now {
+            let next = g.rhythm.after(now, offset_at(now))
+            let set: Option<()> = try change_map(p, { mut x => x.rhythm.next = next })
+            if set is .Some(_) && !has_job("map", p.id, 0) { let _: Option<()> = try add_job("map", p.id, 0, 0) }
+        }
+        let a = ai_plan(p)
+        if a.rhythm.next > 0 && a.rhythm.next <= now {
+            let next = a.rhythm.after(now, offset_at(now))
+            let set: Option<()> = try change_plan(p, { mut x => x.rhythm.next = next })
+            if set is .Some(_) { let _: Option<Option<u64>> = try start_round(p, true, now) }
+        }
+    }
+}
+
+/// Fetches reviews or posts, and keeps them with the project.
+priv fn fetch_letters(id: u64, reviews: bool, stop: std.sync.Atomic<bool>) needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
+    let .Some(p) = project(id) else { return }
+    let key = place_key(map_plan(p))
+    let r: Result<(), NoAnswer> = try {
+        if reviews {
+            let rows = fetch_reviews(key, p.market.json(), REVIEWS_AT_ONCE, "newest", p.file("maps/reviews.now.json"), stop)?
+            Vault.write(p.file("maps/reviews.json"), std.json.encode(Fetch<Review> { at: now_ms(), rows })) ?? ()
+        } else {
+            let rows = fetch_posts(key, p.market.json(), 20, p.file("maps/posts.now.json"), stop)?
+            Vault.write(p.file("maps/posts.json"), std.json.encode(Fetch<Posted> { at: now_ms(), rows })) ?? ()
+        }
+    }
+    if r is .Err(e) { let _: Option<()> = try change_map(p, { mut m => m.why = e.say() }) }
 }

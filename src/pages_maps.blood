@@ -1,0 +1,223 @@
+/// Google Maps: how far around your business people find it, what they write about it, and what you wrote back.
+namespace bloodseo
+
+const MAP_TABS: [(str, str); 5] = [("", "Around you"), ("reviews", "Reviews"), ("talk", "Questions and posts"), ("profile", "Profile"), ("set", "Settings")]
+
+pub fn maps_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock } {
+    let bad: Option<str> = .None
+    if v.ask.post { match change_maps(v) { .Ok(to) => return see_other(to), .Err(why) => bad = .Some(why.clone()) } }
+    let plan = map_plan(v.p)
+    if plan.place.name.len() == 0 || v.ask.get("other") == "1" { return choose_business(v, bad) }
+    let tab = v.ask.get("tab")
+    let busy = has_job("map", v.p.id, 0) || has_job("reviews", v.p.id, 0) || has_job("posts", v.p.id, 0)
+    let list: Vec<(str, str)> = [("${v.to("/local")}${if t.0.len() > 0 { "?tab=${t.0}" } else { "" }}", t.1.clone()) for t in MAP_TABS]
+    let name = "Around you"
+    for (k, n) in MAP_TABS { if k == tab { name = n.clone() } }
+    let out = "<div class=\"top\"><h1>${esc(plan.place.name)}</h1><span class=\"soft\">${esc(plan.place.address)}</span></div><div style=\"margin-bottom:22px\">${tabs(list, name)}</div>${no_answer(bad)}<div class=\"stack\"${if busy { " data-again=\"1500\"" } else { "" }}>"
+    out.push(match tab { "reviews" => reviews_part(v, plan), "talk" => talk_part(v, plan), "profile" => profile_part(v, plan), "set" => map_settings(plan), _ => around_part(v, plan, busy) })
+    out.push("</div>")
+    v.page("Google Maps", "/local", out)
+}
+
+priv fn choose_business(v: View, bad: Option<str>) -> http.Response needs { Vault } {
+    v.page("Google Maps", "/local", "<div class=\"top\"><h1>Google Maps</h1></div>${no_answer(bad)}<div class=\"stack\"><p class=\"say\">If people come to you, Google Maps matters as much as the list of links. Blood SEO looks from many points around you whether you are found, and shows how far that reaches.</p><form method=\"post\" class=\"make\">${hidden("do", "find")}<label class=\"field\">The name of your business on Google Maps, with the town<input name=\"name\" value=\"${esc(if v.ask.get("name").len() > 0 { v.ask.get("name") } else { v.p.called() })}\" placeholder=\"Van Helsing Supplies, Whitby\" required></label><div>${pay("Find it", 0.0054)}</div></form></div>")
+}
+
+priv fn change_maps(v: View) -> Result<str, str> needs { Vault, Source, std.sys.Clock } {
+    let q = v.ask.clone()
+    let here = v.to("/local")
+    let plan = map_plan(v.p)
+    let done: Option<()> = .Some(())
+    match q.get("do") {
+        "find" => {
+            let r: Result<Answered, NoAnswer> = try ask(business_question(tidy(q.get("name")), v.p.market.json()))
+            match r {
+                .Err(e) => return .Err(e.say())
+                .Ok(a) => {
+                    let s = read_business(a.json) ?? return .Err("Google Maps doesn't know a business by that name. Add the town, or write it the way it is on the map.")
+                    done = try change_map(v.p, { mut m =>
+                        if m.place.cid != s.cid { m.words = [] }
+                        m.place = s.clone()
+                    })
+                    return if done is .None { .Err("The disk didn't take it. Try again.") } else { .Ok("$here?tab=set") }
+                }
+            }
+        }
+        "set" => {
+            let words = lines_of(q.get("words"), 20)
+            if words.len() == 0 { return .Err("Type at least one word that people look for.") }
+            let first: Option<u64> = try next_id()
+            let r = Rhythm {}
+            set_rhythm(mut r, q.get("every"), q.num("hour", 6).to_i64(), q.num("weekday", 0).to_i64(), 0, q.now)
+            let km: f64 = std.num.parse_f64(q.get("km").replace(",", ".").trim()) ?? 1.0
+            done = try change_map(v.p, { mut m =>
+                let list: Vec<MapWord> = []
+                for i in 0..words.len() {
+                    let word = plain_word(words[i])
+                    let old = [w.id for w in m.words if w.word == word]
+                    list.push(MapWord { id: if old.len() > 0 { old[0] } else { (first ?? 1) * 100 + i }, word })
+                }
+                m.words = list
+                m.size = if is_one_of(["3", "5", "7"], q.get("size")) { q.num("size", 5) } else { 5 }
+                m.km = std.f64.clamp(km, 0.1, 50.0)
+                m.phone = q.get("device") != "desktop"
+                m.rhythm = r.clone()
+            })
+        }
+        "look" => done = try add_job("map", v.p.id, 0, 0)
+        "reviews" => {
+            done = try add_job("reviews", v.p.id, 0, 0)
+            here = "$here?tab=reviews"
+        }
+        "posts" => {
+            done = try add_job("posts", v.p.id, 0, 0)
+            here = "$here?tab=talk"
+        }
+        "questions" => {
+            let r: Result<Answered, NoAnswer> = try ask(questions_question(place_key(plan), v.p.market.json()))
+            if r is .Err(e) { return .Err(e.say()) }
+            here = "$here?tab=talk"
+        }
+        "profile" => {
+            let x = business_question(place_key(plan), v.p.market.json())
+            x.again = true
+            let r: Result<Answered, NoAnswer> = try ask(x)
+            match r {
+                .Err(e) => return .Err(e.say())
+                .Ok(a) => if read_business(a.json) is .Some(s) { done = try change_map(v.p, { mut m => m.place = s.clone() }) }
+            }
+            here = "$here?tab=profile"
+        }
+        _ => {}
+    }
+    if done is .None { .Err("The disk didn't take it. Try again.") } else { .Ok(here) }
+}
+
+pub fn place_key(plan: MapPlan) -> str { business_key(plan.place.name, plan.place.cid, plan.place.place_id) }
+
+priv fn map_settings(plan: MapPlan) -> str {
+    let sizes: Vec<(str, str)> = [("3", "9 points"), ("5", "25 points"), ("7", "49 points")]
+    "<form method=\"post\" class=\"make\">${hidden("do", "set")}<label class=\"field\">What people look for on the map, one on every line<textarea name=\"words\" required placeholder=\"vampire hunting shop\nholy water\">${esc(std.text.join([w.word.clone() for w in plan.words], "\n"))}</textarea></label><div class=\"field\">From where<div class=\"line\">${choose("size", "How many points", sizes, "${plan.size}")}<label class=\"check\">every <input name=\"km\" value=\"${digits(plan.km, 2)}\" size=\"4\" aria-label=\"Kilometres between two points\"> km</label>${choose("device", "Device", [("mobile", "On a phone"), ("desktop", "On a computer")], if plan.phone { "mobile" } else { "desktop" })}</div><small>A word costs ${dollars(MAP_QUEUED)} for every point: ${dollars(25.0 * MAP_QUEUED)} for 25 of them.</small></div><div class=\"field\">How often<div class=\"line\">${choose_rhythm(plan.rhythm)}</div></div><div class=\"line\"><button>Save</button><a class=\"button quiet\" href=\"?other=1\">Choose another business</a></div></form>"
+}
+
+/// Every point is a drop: the higher you are there, the larger and the redder it is.
+pub fn grid_picture(c: MapCheck, name: str) -> str {
+    let out = "<figure class=\"map\" style=\"--n:${c.size}\" role=\"img\" aria-label=\"${esc("Places of $name at ${c.places.len()} points around it")}\">"
+    let half = c.size / 2
+    for r in 1..half + 1 { out.push("<span class=\"far\" style=\"--r:${digits((2.0 * r.to_f64()) / c.size.to_f64() * 100.0, 1)}%\"><b>${digits(r.to_f64() * c.km, 1)} km</b></span>") }
+    for i in 0..c.places.len() {
+        let p = c.places[i]
+        let big = if p == 0 || p == 999 { 0.36 } else { std.f64.max(1.0 - std.f64.log10(p.to_f64()) * 0.45, 0.46) }
+        let tip = if p == 999 { "No answer" } else if p == 0 { "Not in the first twenty" } else { "${nth(p)}" }
+        let middle = i == c.places.len() / 2
+        out.push("<i class=\"${if p == 0 || p == 999 { "none" } else if p <= 3 { "top" } else if p <= 10 { "ten" } else { "low" }}${if middle { " you" } else { "" }}\" style=\"--s:${digits(big, 2)}\" data-tip=\"${esc("$tip\n${if c.first.len() > i && c.first[i].len() > 0 { "First here: ${c.first[i]}" } else { "" }}")}\">${if p == 0 { "–" } else if p == 999 { "?" } else { "$p" }}</i>")
+    }
+    out.push("</figure>")
+    out
+}
+
+priv fn around_part(v: View, plan: MapPlan, busy: bool) -> str needs { Vault } {
+    if plan.words.len() == 0 { return map_settings(plan) }
+    let word = v.ask.num("word", plan.words[0].id)
+    if !plan.words.any({ w => w.id == word }) { word = plan.words[0].id }
+    let here = v.to("/local")
+    let name = ""
+    for w in plan.words { if w.id == word { name = w.word.clone() } }
+    let button = if busy { "" } else { "<form method=\"post\" class=\"push\">${hidden("do", "look")}${pay("Look now", plan.price())}</form>" }
+    let out = "<div class=\"line\">${tabs([("$here?word=${w.id}", w.word.clone()) for w in plan.words], name)}$button</div>"
+    if busy { out.push("<p class=\"say\">Looking at the map from ${plan.size * plan.size} points. This takes a few minutes, and goes on if you leave.</p>") }
+    if plan.why.len() > 0 && !busy { out.push("<p class=\"wrong\">The last look didn't work. ${esc(plan.why)}</p>") }
+    let all = map_checks(v.p, word)
+    if all.len() == 0 {
+        if !busy { out.push("<p class=\"say\">Nobody looked yet.</p>") }
+        return out
+    }
+    let c = all[all.len() - 1].clone()
+    let (three, mean) = c.sum()
+    out.push("<div class=\"pair\"><section>${grid_picture(c, plan.place.name)}<p class=\"soft\" style=\"margin-top:10px\">Your business is in the middle, and north is up. Every drop is a point where somebody searches for “${esc(name)}”, with your place there. ${ago(v.ask.now - c.at)}</p></section><div class=\"stack\"><div class=\"figures\">${figure("${show_num(three.round())}%", "of the points have you in the first three")}${figure(if mean > 0.0 { digits(mean, 1) } else { "none" }, "is your average place")}</div>")
+    if all.len() > 2 {
+        let line = Series { unit: "% of the points" }
+        for i in 0..all.len() {
+            line.values.push(all[i].sum().0.round())
+            line.labels.push(day_name(all[i].at, v.ask.now))
+            if i == 0 || i + 1 == all.len() { line.marks.push((i, day_name(all[i].at, v.ask.now))) }
+        }
+        out.push("<section><header><h2>In the first three, over time</h2></header>${line_chart(line)}</section>")
+    }
+    out.push("<section><header><h2>At your door</h2></header><ul class=\"rows\">")
+    for i in 0..std.num.min(c.middle.len(), 8) {
+        let s = c.middle[i].clone()
+        let mine = is_same_place(s, plan.place)
+        out.push("<li><span class=\"row\"><span>${i + 1}. ${if mine { "<b>${esc(s.name)}</b>" } else { esc(s.name) }}</span><b>${if s.rating is .Some(r) { "${digits(r, 1)} <span class=\"soft\">of ${short(s.votes)}</span>" } else { "" }}</b></span></li>")
+    }
+    out.push("</ul></section></div></div>")
+    out
+}
+
+priv fn stars(n: f64) -> str {
+    let k = std.f64.clamp(n.round(), 0.0, 5.0).to_u64()
+    "<span class=\"stars\" aria-label=\"$k of 5\">${"<i class=\"blob in\"></i>".repeat(k)}${"<i class=\"blob\"></i>".repeat(5 - k)}</span>"
+}
+
+pub fn kept_reviews(p: Project) -> Fetch<Review> needs { Vault } { load<Fetch<Review>>(p.file("maps/reviews.json"), Fetch<Review> {}) }
+pub fn kept_posts(p: Project) -> Fetch<Posted> needs { Vault } { load<Fetch<Posted>>(p.file("maps/posts.json"), Fetch<Posted> {}) }
+
+const REVIEWS_AT_ONCE: u64 = 50
+
+priv fn reviews_part(v: View, plan: MapPlan) -> str needs { Vault } {
+    let f = kept_reviews(v.p)
+    let s = plan.place.clone()
+    let busy = has_job("reviews", v.p.id, 0)
+    let out = "<div class=\"figures\">${if s.rating is .Some(r) { figure(digits(r, 1), "of 5, from ${with_commas(s.votes.to_u64())} people") } else { "" }}"
+    let open = f.rows.count({ r => r.back.len() == 0 })
+    if f.rows.len() > 0 { out.push("${figure("$open", "of the latest ${f.rows.len()} have no answer from you")}${figure("${f.rows.count({ r => r.stars <= 2.0 })}", "gave one or two stars")}") }
+    out.push("</div>${if busy { "<p class=\"say\">Fetching them. This takes a minute.</p>" } else { "<form method=\"post\" class=\"line\">${hidden("do", "reviews")}${pay(if f.rows.len() > 0 { "Fetch them again" } else { "Fetch the latest $REVIEWS_AT_ONCE" }, reviews_price(REVIEWS_AT_ONCE) * 2.0)}${if f.at > 0 { asked_at(f.at, v.ask.now) } else { "" }}</form>" }}")
+    if f.rows.len() == 0 { return out }
+    let show = v.ask.get("show")
+    let here = "${v.to("/local")}?tab=reviews"
+    out.push(tabs([(here.clone(), "All"), ("$here&show=open", "Without an answer"), ("$here&show=low", "One and two stars")], match show { "open" => "Without an answer", "low" => "One and two stars", _ => "All" }))
+    out.push("<ul class=\"letters\">")
+    for r in f.rows {
+        if (show == "open" && r.back.len() > 0) || (show == "low" && r.stars > 2.0) { continue }
+        out.push("<li><p>${stars(r.stars)} <b>${esc(r.who)}</b> <span class=\"soft\">${esc(r.ago)}${if r.from.len() > 0 { ", ${esc(r.from)}" } else { "" }}</span>${if r.url.len() > 0 { " ${link_out(r.url, "Open")}" } else { "" }}</p>${if r.text.len() > 0 { "<p>${esc(r.text)}</p>" } else { "" }}${if r.back.len() > 0 { "<p class=\"back\"><span class=\"soft\">You wrote back:</span> ${esc(r.back)}</p>" } else { "" }}</li>")
+    }
+    out.push("</ul>")
+    out
+}
+
+priv fn talk_part(v: View, plan: MapPlan) -> str needs { Vault } {
+    let q = known(questions_question(place_key(plan), v.p.market.json()))
+    let f = kept_posts(v.p)
+    let busy = has_job("posts", v.p.id, 0)
+    let out = "<div class=\"halves\"><section><header><h2>Questions</h2>${if q is .Some(a) { asked_at(a.at, v.ask.now) } else { "" }}</header>"
+    if q is .Some(a) {
+        let list = read_questions(a.json)
+        if list.len() == 0 { out.push("<p class=\"none\">Nobody asked anything.</p>") }
+        out.push("<ul class=\"letters\">")
+        for x in list { out.push("<li><p><b>${esc(x.text)}</b></p>${if x.answers.len() > 0 { std.text.join(["<p>${esc(y)}</p>" for y in x.answers], "") } else { "<p class=\"wrong\">Nobody answered.</p>" }}</li>") }
+        out.push("</ul>")
+    } else { out.push("<form method=\"post\">${hidden("do", "questions")}${pay("Fetch the questions", 0.0054)}</form>") }
+    out.push("</section><section><header><h2>Your posts</h2>${if f.at > 0 { asked_at(f.at, v.ask.now) } else { "" }}</header>")
+    if busy { out.push("<p>Fetching them. This takes a minute.</p>") } else if f.at == 0 { out.push("<form method=\"post\">${hidden("do", "posts")}${pay("Fetch your posts", POSTS_PRICE * 2.0)}</form>") }
+    if f.at > 0 && f.rows.len() == 0 { out.push("<p class=\"none\">There are none. A post every few weeks shows that you are open.</p>") }
+    out.push("<ul class=\"letters\">")
+    for x in f.rows { out.push("<li><p>${esc(x.text)}</p><p class=\"soft\">${if read_time(x.at) is .Some(t) { ago(v.ask.now - t) } else { "" }}</p></li>") }
+    out.push("</ul></section></div>")
+    out
+}
+
+priv fn profile_part(v: View, plan: MapPlan) -> str {
+    let s = plan.place.clone()
+    // What a full profile has, and whether this one does.
+    let checks: Vec<(str, bool, str)> = [
+        ("Yours", s.claimed, "Claim it at google.com/business, so that nobody else can change it."), ("A website", s.url.len() > 0, "Add the address of your website."), ("A phone number", s.phone.len() > 0, "Add a number that somebody answers."),
+        ("Opening hours", s.hours.len() == 7, "Add the hours for every day."), ("What it is", s.category.len() > 0 && s.more.len() > 0, "Choose the category that fits best, and a few more."), ("A description", s.about.len() > 0, "Write in 750 characters what you do and for whom."),
+        ("10 photos or more", s.photos >= 10.0, "Add photos of the outside, the inside, and what you sell."), ("4.5 stars or more", (s.rating ?? 0.0) >= 4.5, "Answer the ones who weren't happy, and ask the ones who were for a review."),
+    ]
+    let good = checks.count({ c => c.1 })
+    let out = "<div class=\"pair\"><section><header><h2>How complete it is</h2><span class=\"soft\">$good of ${checks.len()}</span></header><table class=\"lab\"><tbody>${std.text.join(["<tr class=\"${if c.1 { "fine" } else { "hit" }}\"><td>${c.0}${if c.1 { "" } else { "<br><span class=\"soft\" style=\"font-weight:400\">${c.2}</span>" }}</td><td class=\"n\">${if c.1 { "Yes" } else { "No" }}</td></tr>" for c in checks], "")}</tbody></table></section>"
+    let facts: Vec<(str, str)> = [("Name", s.name.clone()), ("Kind", if s.more.len() > 0 { "${s.category}, ${std.text.join(s.more, ", ")}" } else { s.category.clone() }), ("Address", s.address.clone()), ("Phone", s.phone.clone()), ("Website", s.url.clone()), ("Photos", show_num(s.photos)), ("Open", std.text.join(s.hours, "\n")), ("About", s.about.clone())]
+    out.push("<div class=\"stack\"><dl>${std.text.join(["<dt>${f.0}</dt><dd style=\"white-space:pre-line\">${esc(f.1)}</dd>" for f in facts if f.1.len() > 0], "")}</dl><form method=\"post\">${hidden("do", "profile")}${pay("Look again", 0.0054)}</form></div></div>")
+    let _ = v.demo
+    out
+}

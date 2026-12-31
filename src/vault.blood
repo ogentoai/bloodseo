@@ -7,6 +7,7 @@ pub shareable service Vault {
     fn read(name: str) -> str
     /// Writes a file, unless somebody changed it since it was `was`.
     fn swap(name: str, was: str, now: str) -> bool fails { std.sys.IoError }
+    fn write(name: str, text: str) fails { std.sys.IoError }
     fn append(name: str, line: str) fails { std.sys.IoError }
     /// Files that nobody reads by themselves, such as answers that we keep. They are packed.
     fn read_packed(name: str) -> str
@@ -36,6 +37,10 @@ pub layer Vault.Disk(move dir: str): Vault needs { std.sys.Fs } {
             r
         })
         done?
+    }
+    fn write(name: str, text: str) fails { std.sys.IoError } {
+        make_room("$dir/$name")?
+        std.sys.Fs.write_atomic("$dir/$name", text)?
     }
     fn append(name: str, line: str) fails { std.sys.IoError } {
         let done = std.sync.Shared.with_mutex(turn, { mut n =>

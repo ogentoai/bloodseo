@@ -69,6 +69,7 @@ priv fn next_steps(v: View, r: Found<Ranked>, rivals: Vec<Rival>, done: Vec<Audi
     fell.sort_by({ a, b => if (a.w.volume ?? 0.0) > (b.w.volume ?? 0.0) { .Less } else { .Greater } })
     if fell.len() > 0 { out.push(("${v.to("/keyword")}?q=${encode(fell[0].w.word)}", "Find out why “${esc(clip(fell[0].w.word, 50))}” fell", "From ${nth(fell[0].was)} to ${nth(fell[0].place)}.")) }
     if rivals.len() > 0 { out.push(("${v.to("/sites")}?q=${encode(rivals[0].site)}&tab=compare", "See what ${esc(rivals[0].site)} is found for and you aren't", "You share ${short(rivals[0].shared)} keywords already.")) }
+    if trackers(v.p).len() == 0 { out.push((v.to("/rankings"), "Follow your places in Google", "Blood SEO checks them every day, week or month.")) }
     if saved_words(v.p).len() == 0 { out.push((v.to("/keywords"), "Look for keywords", "Save the ones that you want to be found for.")) }
     if out.len() == 0 { return "<p class=\"none\">Nothing for now.</p>" }
     "<ul class=\"todo\">${std.text.join(["<li><a href=\"${esc(x.0)}\"><b>${x.1}</b><span>${x.2}</span></a></li>" for x in out], "")}</ul>"
