@@ -14,6 +14,8 @@ pub struct FromQueue {
     pub all: Vec<Option<Json>> = []
     /// What was paid now.
     pub cost: f64 = 0.0
+    /// Why some of them weren't asked.
+    pub why: str = ""
     /// False if there wasn't enough time. Whoever asks the same again goes on with it, and doesn't pay again.
     pub whole: bool = true
 }
@@ -40,11 +42,23 @@ pub fn from_queue(base: str, bodies: Vec<str>, each: f64, why: str, salt: str, w
     let line: Line = read_json<Line>(Vault.read(file)) ?? Line {}
     if line.at == 0 || (salt.len() == 0 && now_ms() - line.at > DAY_MS) { line = Line { at: now_ms() } }
     let out = FromQueue { all: [.None for _ in bodies] }
+    if line.tasks.len() == 0 { room_for(each * bodies.len().to_f64())? }
     while line.tasks.len() < bodies.len() {
         let from = line.tasks.len()
         let some: Vec<str> = [bodies[i].clone() for i in from..std.num.min(from + BATCH, bodies.len())]
-        let q = Question { path: "dataforseo/$base/task_post", body: "[${std.text.join(some, ",")}]", price: .Some(each * some.len().to_f64()), keep: 0, hold: true, why: why.clone() }
-        let a = ask(q)?
+        let q = Question { path: "dataforseo/$base/task_post", body: "[${std.text.join(some, ",")}]", price: .Some(each * some.len().to_f64()), keep: 0, hold: true, why: why.clone(), salt: salt.clone(), once: salt.len() > 0 }
+        let r: Result<Answered, NoAnswer> = try ask(q)
+        let a = match r {
+            .Ok(x) => x
+            .Err(NoAnswer.Down { why }) => fail NoAnswer.Down { why }
+            .Err(e) => {
+                // The first ones are paid, so it does go on with those.
+                if from == 0 { fail e }
+                out.why = e.say()
+                while line.tasks.len() < bodies.len() { line.tasks.push("") }
+                break
+            }
+        }
         out.cost += a.cost
         for id in task_ids(a.json, some.len()) { line.tasks.push(id.clone()) }
         let kept: Option<()> = try Vault.write(file, std.json.encode(line))
@@ -109,14 +123,16 @@ pub enum Waited { All, Late, Stopped, Down(str) }
 
 /// Looks for the answers to tasks until all of them are there: for each its address without the rest, and its number.
 /// `take` gets what came, with the places in the list. `since` is when the last one was asked. Most answers come in a few
-/// minutes, and after `wait` milliseconds they mostly don't come anymore. But the program may have slept until then, so it
-/// looks `last` times more before it gives up. While treg itself is gone nobody knows, and then nothing is given up.
+/// minutes, and after `wait` milliseconds they mostly don't come anymore. But the program may have slept until then, so a
+/// task has to say `last` times more that it isn't ready before it is given up. A look that didn't get through to it says
+/// nothing. If none gets through, the whole job has to go on later.
 pub fn wait_for_tasks(tasks: Vec<(str, str)>, since: i64, wait: i64, last: u64, stop: std.sync.Atomic<bool>, take: Vec<(u64, InQueue)> -> ()) -> Waited needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
     let done: Vec<bool> = [false for _ in tasks]
-    let (looks, late, gone): (u64, u64, u64) = (0, 0, 0)
+    let late: Vec<u64> = [0 for _ in tasks]
+    let (looks, gone): (u64, u64) = (0, 0)
     loop {
-        let open: Vec<u64> = [i for i in 0..tasks.len() if !done[i]]
-        if open.len() == 0 { return .All }
+        let open: Vec<u64> = [i for i in 0..tasks.len() if !done[i] && late[i] <= last]
+        if open.len() == 0 { return if done.contains(false) { .Late } else { .All } }
         let is_late = now_ms() - since > wait
         let (news, heard, why): (bool, bool, str) = (false, false, "")
         for part in parts_of(open, looks) {
@@ -126,7 +142,10 @@ pub fn wait_for_tasks(tasks: Vec<(str, str)>, since: i64, wait: i64, last: u64, 
             for i in 0..found.len() { match found[i] {
                 .Here(j) => here.push((part[i], .Here(j.clone())))
                 .Never(x) => here.push((part[i], .Never(x.clone())))
-                .NotYet => heard = true
+                .NotYet => {
+                    heard = true
+                    if is_late { late[part[i]] += 1 }
+                }
                 .Down(x) => why = x.clone()
             } }
             for x in here { done[x.0] = true }
@@ -135,15 +154,12 @@ pub fn wait_for_tasks(tasks: Vec<(str, str)>, since: i64, wait: i64, last: u64, 
                 take(here)
             } else if !is_late || why.len() > 0 { break }
         }
-        if !done.contains(false) { return .All }
         if !news && !heard && why.len() > 0 {
             gone += 1
             if gone >= 3 { return .Down(why) }
-        } else {
-            gone = 0
-            if is_late { late += 1 }
-            if late > last { return .Late }
-        }
+        } else { gone = 0 }
+        // If nothing is left to wait for, this ends without another pause.
+        if ![i for i in 0..tasks.len()].any({ i => !done[i] && late[i] <= last }) { continue }
         looks = if news { 0 } else { looks + 1 }
         if !news && rest(if Source.is_demo() { 1 } else { pause_after(looks) }, stop) { return .Stopped }
     }
@@ -155,6 +171,24 @@ test "every task gets its turn" {
     assert a.len() == 3 && a[0] == [0, 1, 2, 3, 4, 5, 6, 7] && a[2] == [16, 17, 18, 19]
     let b = parts_of(all, 2)
     assert b[0] == [16, 17, 18, 19, 0, 1, 2, 3] && b[2].len() == 4 && parts_of([5], 3) == [[5]] && parts_of([], 1).len() == 0
+}
+
+/// One task is never ready, and one is never reached.
+priv layer Source.Patchy: Source {
+    fn fetch(path: str, _body: str, _most: f64, _secs: u64, _label: str) -> Fetched fails { NoAnswer } {
+        if path.ends_with("b") { fail NoAnswer.Broken { why: "Nobody there.", sent: false } }
+        Fetched { text: r#"{"status_code":20000,"tasks":[{"status_code":40602,"status_message":"Task In Queue."}]}"#, id: "c1" }
+    }
+    fn purse(_token: str) -> Purse fails { NoAnswer } { Purse {} }
+    fn is_demo() -> bool { true }
+}
+
+test "a task that nobody got through to isn't given up" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { Vault.Disk("/d"), Source.Patchy } {
+        let stop = std.sync.Atomic.new<bool>(false)
+        assert wait_for_tasks([("x", "a"), ("x", "b")], 0, 1, 0, stop, { _ => () }) is .Down("Nobody there.")
+        assert wait_for_tasks([("x", "a")], 0, 1, 0, stop, { _ => () }) is .Late && wait_for_tasks([], 0, 1, 0, stop, { _ => () }) is .All
+    } }
 }
 
 /// treg is there for asking, and gone for answers.

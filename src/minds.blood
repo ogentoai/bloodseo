@@ -146,6 +146,19 @@ pub fn ask_mind_so(m: Mind, prompt: str, k: Market, p: Project, since: i64, land
     if m.queued == 0.0 {
         if blind { q.body = q.body.replace("\"web_search\":true", "\"web_search\":false").replace(",\"force_web_search\":true", "") } else if land.len() == 2 { q.body = q.body.replace("\"web_search\":true", "\"web_search\":true,\"web_search_country_iso_code\":${std.json.encode(land.upper())}") }
     }
+    said_to(m, prompt, q, p)
+}
+
+/// The same as a part of a round, where nobody is there to press a button again.
+priv fn ask_in_round(m: Mind, prompt: str, k: Market, p: Project, run: AiRun) -> Said needs { Vault, Source, std.sys.Clock } {
+    let q = mind_question(m, prompt, k, true)
+    q.since = run.at
+    q.salt = "${run.id}"
+    q.once = true
+    said_to(m, prompt, q, p)
+}
+
+priv fn said_to(m: Mind, prompt: str, q: Question, p: Project) -> Said needs { Vault, Source, std.sys.Clock } {
     let r: Result<Answered, NoAnswer> = try ask(q)
     let s = match r {
         .Ok(a) => {
@@ -204,9 +217,10 @@ pub struct AiRun {
     pub only: Vec<str> = []
 }
 
-/// What a round has in the queue, and what is going out right now, word for word.
+/// What a round has in the queue, and what is going out right now, word for word. `plan` is what somebody agreed to pay
+/// for when it started: what changes after that is for the next round.
 @derive(std.Json, Eq)
-priv struct Going { queue: Vec<Waiting> = [], batch: Vec<Waiting> = [], path: str = "", body: str = "", price: f64 = 0.0, why: str = "", sent: i64 = 0 }
+priv struct Going { queue: Vec<Waiting> = [], batch: Vec<Waiting> = [], path: str = "", body: str = "", price: f64 = 0.0, why: str = "", sent: i64 = 0, plan: AiPlan = AiPlan {} }
 
 @derive(std.Json, Eq)
 priv struct Waiting { prompt: u64 = 0, mind: str = "", ask: str = "", task: str = "", done: bool = false }
@@ -258,6 +272,9 @@ pub fn start_some(p: Project, slow: bool, only: Vec<str>, now: i64) -> Option<u6
         true
     })?
     if !fine { return .None }
+    let mine = a.clone()
+    mine.prompts.retain({ x => !x.paused && (only.len() == 0 || only.contains("${x.id}")) })
+    Vault.write(p.file("ai/$id.now.json"), std.json.encode(Going { plan: mine }))?
     let _ = add_job("ai", p.id, id, 0)?
     .Some(id)
 }
@@ -265,7 +282,6 @@ pub fn start_some(p: Project, slow: bool, only: Vec<str>, now: i64) -> Option<u6
 /// Asks everything of one round, or goes on where it was broken off.
 pub fn run_round(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
     let .Some(p) = project(project_id) else { return .Done }
-    let a = ai_plan(p)
     let mine = [r.clone() for r in ai_runs(p) if r.id == id]
     if mine.len() == 0 { return .Done }
     let run = mine[0].clone()
@@ -273,14 +289,28 @@ pub fn run_round(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
     let said = answers_of(p, id)
     let file = p.file("ai/$id.now.json")
     let g: Going = read_json<Going>(Vault.read(file)) ?? Going {}
+    let a = g.plan.clone()
     // Why treg doesn't answer right now.
     let down = ""
     let cost = run.cost
+    if said.len() == 0 && g.queue.len() == 0 && g.batch.len() == 0 {
+        // All of it, or nothing.
+        let room: Result<(), NoAnswer> = try room_for(a.price(run.slow))
+        if room is .Err(e) {
+            Vault.remove(file)
+            change_run(p, id, { mut r =>
+                r.state = "failed"
+                r.ended = now_ms()
+                r.why = e.say()
+            })
+            return .Done
+        }
+    }
     // First what was going out when it broke off. With the same words it isn't paid again.
     if g.batch.len() > 0 { down = send_off(p, id, file, mut g, mut said, mut cost) }
     let queue: Vec<Waiting> = g.queue.clone()
     let all: Vec<(Prompt, Mind)> = []
-    for x in a.prompts { if !x.paused && (run.only.len() == 0 || run.only.contains("${x.id}")) { for m in minds() { if a.minds.contains(m.id) && !said.any({ s => s.prompt == x.id && s.mind == m.id }) && !queue.any({ w => w.prompt == x.id && w.mind == m.id }) { all.push((x.clone(), m.clone())) } } } }
+    for x in a.prompts { if !x.paused { for m in minds() { if a.minds.contains(m.id) && !said.any({ s => s.prompt == x.id && s.mind == m.id }) && !queue.any({ w => w.prompt == x.id && w.mind == m.id }) { all.push((x.clone(), m.clone())) } } } }
     let now_list = [x.clone() for x in all if !run.slow || x.1.queued == 0.0]
 
     // First the ones that go in the queue.
@@ -312,7 +342,7 @@ pub fn run_round(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
         let some = [now_list[i].clone() for i in at..std.num.min(at + 6, now_list.len())]
         at += some.len()
         let found = std.tasks.run_workers(some.len(), { i =>
-            let s = ask_mind(some[i].1, some[i].0.text, a.market, p, run.at)
+            let s = ask_in_round(some[i].1, some[i].0.text, a.market, p, run)
             s.prompt = some[i].0.id
             s
         })
@@ -377,7 +407,7 @@ pub fn run_round(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
 
 /// Sends what is in `g.batch`, and says why treg doesn't answer if it doesn't.
 priv fn send_off(p: Project, id: u64, file: str, mut g: Going, mut said: Vec<Said>, mut cost: f64) -> str needs { Vault, Source, std.sys.Clock } {
-    let q = Question { path: g.path.clone(), body: g.body.clone(), price: .Some(g.price), keep: 0, hold: true, why: g.why.clone() }
+    let q = Question { path: g.path.clone(), body: g.body.clone(), price: .Some(g.price), keep: 0, hold: true, salt: "$id", once: true, why: g.why.clone() }
     let r: Result<Answered, NoAnswer> = try ask(q)
     match r {
         .Err(NoAnswer.Down { why }) => return why.clone()

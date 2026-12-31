@@ -189,7 +189,7 @@ pub fn run_map(project_id: u64, job: u64, stop: std.sync.Atomic<bool>) -> Left n
                 c.cost = points.len().to_f64() * MAP_QUEUED
                 if c.places.any({ x => x != 999 }) { Vault.append(p.file("maps/${c.word}.log"), std.json.encode(c)) ?? () }
             }
-            say_map(p, if got.all.any({ x => x is .Some(_) }) { "" } else { "The answers never came." })
+            say_map(p, if got.why.len() > 0 { "Some points weren't asked. ${got.why}" } else if got.all.any({ x => x is .Some(_) }) { "" } else { "The answers never came." })
             .Done
         }
     }

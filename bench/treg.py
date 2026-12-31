@@ -91,6 +91,8 @@ class Door(http.server.BaseHTTPRequestHandler):
         with books.lock:
             books.n += 1; n = books.n; luck = 1 if calm else dice.random()
         if books.mode == 'poor' and most: return self.refuse(402, 'insufficient_balance')
+        if books.mode == 'capped': return self.refuse(429, 'daily_cap_reached')
+        if books.mode == 'nowhere': return self.answer(404, b'<h1>Not Found</h1>')
         if books.mode == 'unconnected' and path.startswith('google-'): return self.refuse(404, 'credential_missing')
         if luck < .03: return self.refuse(429, 'share_busy', Retry_After=1)
         if luck < .06: return self.refuse(503, 'upstream_busy', Retry_After=1)

@@ -2,13 +2,13 @@
 """Works with a stand-in for treg that loses answers, says no and is slow, and kills the program in the middle of its work.
 In the end the books have to agree: every question was paid once, and every cent is on the page Costs.
 
-    python3 bench/live.py ./bloodseo [first|ranks|lost|rounds]
+    python3 bench/live.py ./bloodseo [first|ranks|lost|capped|changed|limit|rounds]
 
-Nothing leaves this computer. The four parts run next to each other, each with its own stand-in, in about a minute."""
+Nothing leaves this computer. The seven parts run next to each other, each with its own stand-in, in about a minute."""
 import collections, concurrent.futures, http.cookiejar, json, os, re, signal, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 program, here = os.path.abspath(sys.argv[1]), os.path.dirname(os.path.abspath(__file__))
-PARTS = ('first', 'ranks', 'lost', 'rounds')
+PARTS = ('first', 'ranks', 'lost', 'capped', 'changed', 'limit', 'rounds')
 if len(sys.argv) < 3:
     all_ = [subprocess.Popen([sys.executable, '-I', __file__, program, x]) for x in PARTS]
     sys.exit(max(x.wait() for x in all_))
@@ -142,6 +142,33 @@ try:
         log = f'{folder}/p{P}/ranks/{t}.log'; until('the check', lambda: os.path.exists(log) and open(log).read().count('\n') == 2); rows = [json.loads(l) for l in open(log)]
         want('the check is whole', all(len(x['rows']) >= len(words) and not x['missed'] for x in rows), [(len(x['rows']), x['missed']) for x in rows])
         want('the batch that got lost was paid once', len(paid('organic/task_post')) == 1 + (len(rows[0]['rows']) > len(words)), len(paid('organic/task_post')))
+
+    def again():
+        # A job that has to wait goes on now, and not in a minute
+        for f in os.listdir(folder + '/todo'): x = json.load(open(f'{folder}/todo/{f}')); x['after'] = 0; json.dump(x, open(f'{folder}/todo/{f}', 'w'))
+    waits = lambda: any(json.load(open(f'{folder}/todo/{f}')).get('tries') for f in os.listdir(folder + '/todo'))
+
+    if part == 'capped':
+        # While treg says no for a while, nothing that is paid gets lost
+        t = re.search(r'tracker (\d+)', call('create_rank_tracker', **p)[0])[1]; call('add_rank_tracking_keywords', trackerId=t, keywords=['wooden stake', 'holy water', 'garlic', 'silver bullets', 'coffin nails'], **p); log = f'{folder}/p{P}/ranks/{t}.log'
+        call('run_rank_tracker', trackerId=t, maxCostCredits=5000, **p); until('the batch', lambda: paid('organic/task_post'))
+        for no in ('capped', 'nowhere'):
+            treg('/mode/' + no); until(f'the check waits while treg is {no}', waits); want('nothing is given up', not os.path.exists(log) and 'goes on by itself' in page(f'/{P}/rankings')[1])
+            kill(); [json.dump({**json.load(open(f'{folder}/todo/{f}')), 'after': 0, 'tries': 0}, open(f'{folder}/todo/{f}', 'w')) for f in os.listdir(folder + '/todo')]; start()
+        treg('/mode/fine'); again(); until('the check', lambda: os.path.exists(log)); want('it is whole, and paid once', len(json.loads(open(log).read())['rows']) == 5 and len(paid('organic/task_post')) == 1, open(log).read())
+
+    if part == 'changed':
+        # Two questions were agreed, and ten more come while they wait
+        call('save_ai_visibility_tracker', engines=['chatgpt'], prompts=[{'text': f'Is garlic {i} enough?'} for i in range(2)], **p); treg('/mode/gone'); r = call('run_ai_visibility_check', maxCostUsd=.01, **p)[0]; want('two answers were agreed', '2 answers for about $0.0080' in r, r); until('the round waits', waits)
+        call('save_ai_visibility_tracker', engines=['chatgpt', 'claude', 'perplexity'], prompts=[{'text': f'Is silver {i} enough?'} for i in range(10)], **p); treg('/mode/fine'); again(); runs = lambda: json.load(open(f'{folder}/p{P}/airuns.json'))[-1]; until('the round', lambda: runs()['state'] != 'running')
+        want('two were asked', runs()['done'] == runs()['all'] == 2 and len(paid('llm_scraper')) == 2 and not paid('llm_responses') and abs(runs()['cost'] - .008) < 1e-6, runs())
+
+    if part == 'limit':
+        # A map of three batches doesn't fit in the limit of a day, so not even the first one is asked
+        os.makedirs(f'{folder}/p{P}', exist_ok=True)
+        json.dump({'place': {'name': 'Van Helsing Supplies', 'cid': '13', 'lat': 54.4858, 'lng': -.6206}, 'words': [{'id': 900 + i, 'word': f'stake {i}'} for i in range(5)], 'size': 7, 'km': 1}, open(f'{folder}/p{P}/maps.json', 'w'))
+        page('/costs', limit='0.10'); page(f'/{P}/local', do='look'); why = lambda: json.load(open(f'{folder}/p{P}/maps.json'))['why']; until('the map is refused', why); want('all of it or nothing', 'costs about $0.15' in why() and not paid('maps/task_post'), why())
+        page('/costs', limit='5'); page(f'/{P}/local', do='look'); until('the map', lambda: os.path.exists(f'{folder}/p{P}/maps/904.log')); want('three batches', len(paid('maps/task_post')) == 3 and not why(), len(paid('maps/task_post')))
 
     if part == 'rounds':
         # AI answers, a map and reviews at the same time, and killed in the middle

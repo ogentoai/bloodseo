@@ -30,6 +30,11 @@ pub struct Question {
     pub secs: u64 = 125
     /// Whoever asks says `let_go` when the answer is safe, and not a moment earlier.
     pub hold: bool = false
+    /// The number of the job that asks. The same question in another job is another question.
+    pub salt: str = ""
+    /// Nobody is there who presses a button. If this went out before, and treg has forgotten it since, it may be paid
+    /// already, and then it isn't asked again.
+    pub once: bool = false
 }
 
 pub struct Answered {
@@ -198,7 +203,7 @@ pub fn spent_today(now: i64) -> f64 needs { Vault } {
 @derive(std.Json)
 priv struct Kept { at: i64, cost: f64 = 0.0, text: str }
 
-priv fn name_of(q: Question) -> str { std.enc.hex_str(std.hash.blake3("${q.path}\n${q.body}"))[0..32].clone() }
+priv fn name_of(q: Question) -> str { std.enc.hex_str(std.hash.blake3("${q.path}\n${q.body}${if q.salt.len() > 0 { "\n${q.salt}" } else { "" }}"))[0..32].clone() }
 priv fn kept_name(q: Question) -> str { "answers/${name_of(q)}.gz" }
 
 /// The answer that is here already and still good, so that asking costs nothing.
@@ -231,6 +236,23 @@ const LABEL_MS: i64 = 72_000_000
 /// Questions without an answer that aren't being asked right now. They may have been paid.
 pub fn unanswered(now: i64) -> Vec<Open> needs { Vault } { [x.clone() for x in load<Vec<Open>>(OPEN, []) if x.price > 0.0 && now - x.at > 600_000] }
 
+const LOST: str = "The answer to this got lost, and treg wasn't there for 20 hours. It may be paid already, so it isn't asked again by itself."
+
+/// Whether this went out before, and treg has forgotten it since.
+priv fn is_lost(q: Question, now: i64) -> bool needs { Vault } {
+    let name = name_of(q)
+    if load<Vec<Open>>(OPEN, []).any({ x => x.name == name && now - x.at >= LABEL_MS }) { return true }
+    [now, now - 8 * DAY_MS].any({ at => spent_in(at).any({ s => s.maybe && s.id == name }) })
+}
+
+/// Fails if something that costs so much would be too much for today. For whoever asks in parts, before the first one.
+pub fn room_for(price: f64) needs { Vault, std.sys.Clock } fails { NoAnswer } {
+    let (now, limit) = (now_ms(), settings().limit)
+    let sum = spent_today(now)
+    for x in load<Vec<Open>>(OPEN, []) { sum += x.price }
+    if price > 0.0 && sum + price > limit + 0.000001 { fail NoAnswer.Limit { spent: spent_today(now), limit, price } }
+}
+
 /// Puts money aside for a question. Gives its label, and whether it was asked before without an answer. Nothing means that
 /// it would be too much for one day.
 priv fn set_aside(q: Question, price: f64, limit: f64, now: i64) -> Option<(str, bool)> needs { Vault } fails { std.sys.IoError } {
@@ -251,7 +273,7 @@ priv fn set_aside(q: Question, price: f64, limit: f64, now: i64) -> Option<(str,
         .Some((label, false))
     })?
     // What never got an answer stays in the books, on the day that it was asked.
-    for x in late { Vault.append(month_file(x.at), std.json.encode(Spent { at: x.at, path: x.path.clone(), why: x.why.clone(), cost: x.price, maybe: true }))? }
+    for x in late { Vault.append(month_file(x.at), std.json.encode(Spent { at: x.at, path: x.path.clone(), why: x.why.clone(), cost: x.price, id: x.name.clone(), maybe: true }))? }
     out
 }
 
@@ -278,6 +300,7 @@ priv fn too_small(q: Question) -> Option<str> {
 pub fn ask(q: Question) -> Answered needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
     let now = now_ms()
     if fresh(q, now) is .Some(a) { return a }
+    if q.once && is_lost(q, now) { fail NoAnswer.Refused { why: LOST } }
     if too_small(q) is .Some(name) { fail NoAnswer.Refused { why: not_there(name) } }
     let price = q.cost()
     let label = ""
@@ -303,7 +326,10 @@ pub fn ask(q: Question) -> Answered needs { Vault, Source, std.sys.Clock } fails
             fail NoAnswer.Down { why }
         }
         .Err(e) => {
-            let_go(q)
+            // treg said no before anybody was asked. Only if this went out before it may be paid, and it keeps its label.
+            if !before { let_go(q) }
+            // What is in the way between us and a task says nothing about the task.
+            if q.path.contains("/task_get/") { if e is .Refused { why } { fail NoAnswer.Down { why: why.clone() } } }
             fail e
         }
     }
@@ -473,7 +499,7 @@ priv fn read_treg(b: Back, path: str) -> Fetched fails { NoAnswer } {
             401 => .NoToken { why: "treg doesn't take this token${if said.len() > 0 { ": $said" } else { "" }}. Check it on the page Set up." }
             402 => if code == "route_max_cost" { .Refused { why: "This would cost more than Blood SEO expected, so it wasn't asked and nothing was paid." } } else { .NoMoney }
             403 => if code == "funds_required" { .NoMoney } else { .NoToken { why: "treg doesn't let this token do that${if said.len() > 0 { ": $said" } else { "" }}." } }
-            429 => if code.contains("cap_reached") { .Refused { why: "The limit that is set at treg.to for this token is reached. It starts again at midnight UTC." } } else { .Down { why: "treg gets too many questions at once. Try again in a minute." } }
+            429 => if code.contains("cap_reached") { .Down { why: "The limit that is set at treg.to for this token is reached. It starts again at midnight UTC." } } else { .Down { why: "treg gets too many questions at once. Try again in a minute." } }
             s if s == 409 || s >= 500 => .Down { why: "treg can't answer right now ($s)${if said.len() > 0 { ": $said" } else { "" }}" }
             s => .Refused { why: "treg says no ($s)${if said.len() > 0 { ": $said" } else { "" }}" }
         } }
@@ -600,6 +626,52 @@ test "what never got an answer stays in the books" {
         let was = spent_in(t)
         assert was.len() == 1 && was[0].maybe && was[0].cost == 0.024 && was[0].at == t && spent_today(t) == 0.024
         assert set_aside(q, 0.024, 5.0, t + DAY_MS)? is .Some((_, false)) && spent_in(t).len() == 1
+    } }
+}
+
+/// A source that says the same no to everything.
+priv layer Source.No(cap: bool): Source needs { Vault } {
+    fn fetch(path: str, _body: str, _most: f64, _secs: u64, label: str) -> Fetched fails { NoAnswer } {
+        Vault.append("labels", label) ?? ()
+        read_treg(if cap { Back { status: 429, body: r#"{"detail":{"error":"daily_cap_reached"}}"#, headers: [("x-treg-error", "1")] } } else { Back { status: 404, body: "<h1>Not Found</h1>" } }, path)?
+    }
+    fn purse(_token: str) -> Purse fails { NoAnswer } { Purse {} }
+    fn is_demo() -> bool { true }
+}
+
+test "a no from treg says nothing about what is paid" {
+    let good = r#"{"status_code":20000,"tasks":[{"status_code":20000,"result":[]}]}"#
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } { provide { Vault.Disk("/d") } {
+        let task = Question { path: "dataforseo/serp/google/organic/task_get/advanced/t1", price: .Some(0.0), keep: 0 }
+        let q = Question { path: "dataforseo/serp/google/organic/task_post", body: "[]", price: .Some(0.01), keep: 0, hold: true, salt: "7", once: true }
+        for cap in [true, false] { provide { Source.No(cap) } {
+            let r: Result<Answered, NoAnswer> = try ask(task)
+            assert r is .Err(NoAnswer.Down { .. })
+            // This one never went out, so no money stays aside.
+            let _: Option<Answered> = try ask(q)
+            assert !Vault.read(OPEN).contains("bloodseo-")
+        } }
+        // Now it may be paid, and a no after that changes nothing.
+        provide { Source.Breaks(true) } { let _: Option<Answered> = try ask(q) }
+        let label = Vault.read(OPEN)
+        for cap in [true, false] { provide { Source.No(cap) } { let _: Option<Answered> = try ask(q) } }
+        assert Vault.read(OPEN) == label && label.contains("bloodseo-")
+        // The same question of another job is another one. After 20 hours nobody asks the old one again by itself.
+        let old: Vec<Open> = [Open { name: x.name.clone(), label: x.label.clone(), price: x.price, at: x.at - LABEL_MS, path: x.path.clone(), why: x.why.clone() } for x in load<Vec<Open>>(OPEN, [])]
+        Vault.write(OPEN, std.json.encode(old))?
+        provide { Source.Says(good, 10_000) } {
+            let r: Result<Answered, NoAnswer> = try ask(q)
+            assert r is .Err(NoAnswer.Refused { why }) && why == LOST
+            let other = Question { path: q.path.clone(), body: "[]", price: .Some(0.01), keep: 0, hold: true, salt: "8", once: true }
+            let _ = ask(other)?
+            // By now the old one is in the books, and still nobody asks it.
+            let again: Result<Answered, NoAnswer> = try ask(q)
+            assert again is .Err(NoAnswer.Refused { .. }) && spent_in(now_ms() - LABEL_MS).count({ s => s.maybe }) == 1 && spent_in(now_ms()).count({ s => !s.maybe }) == 1
+        }
+        change<Settings, ()>("settings.json", Settings {}, { mut s => s.limit = 0.05 })?
+        let small: Option<()> = try room_for(0.02)
+        let large: Result<(), NoAnswer> = try room_for(0.04)
+        assert small is .Some(_) && large is .Err(NoAnswer.Limit { .. })
     } }
 }
 

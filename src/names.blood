@@ -121,7 +121,9 @@ pub fn name_places(text: str, names: Vec<str>) -> Vec<(u64, u64)> {
             let end = i + name.len()
             // A space after the name is a hyphen or a space in the text itself.
             let (a, b) = (low.place(i, text.len()), low.end_of(end, text))
-            if stands_alone(low.text, i, end) && (!address || is_whole_address(text, a, b)) { out.push((a, b)) }
+            // `& Other Stories` isn't in every sentence with other stories.
+            let sign = !tidy(n).starts_with("&") || std.text.byte(text, a) == '&'
+            if sign && stands_alone(low.text, i, end) && (!address || is_whole_address(text, a, b)) { out.push((a, b)) }
             from = end
         }
     }
@@ -230,6 +232,7 @@ test "the same name in other signs" {
     let stakes = "Stakes and More, or Stakes & More, or Stakes&More."
     let three = name_places(stakes, ["Stakes & More"])
     assert three.len() == 3 && stakes[three[0].0..three[0].1] == "Stakes and More" && stakes[three[2].0..three[2].1] == "Stakes&More" && name_places("AT&T", ["AT&T"]).len() == 1
+    assert name_places("fairy tales and other stories", ["& Other Stories"]).len() == 0 && name_places("Go to & Other Stories.", ["& Other Stories"]).len() == 1 && name_places("design and tradition by &Tradition", ["&Tradition"]).len() == 1
     let van = "Van-Helsing Supplies and Van Helsing\u{2011}Supplies"
     let four = name_places(van, ["Van Helsing Supplies"])
     assert four.len() == 2 && van[four[0].0..four[0].1] == "Van-Helsing Supplies" && name_places("a my-acme.com b", ["acme.com"]).len() == 0 && name_places("acme.com-pany", ["acme.com"]).len() == 0 && name_places("Go to acme.com.", ["acme.com"]) == [(6, 14)]
