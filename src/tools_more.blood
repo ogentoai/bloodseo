@@ -46,7 +46,7 @@ pub fn tool_local_serp(mut c: Call) -> str needs { Vault, Source, std.sys.Clock 
 
 pub fn tool_questions(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
     let (key, place) = c.business()?
-    let list = read_questions(c.ask(questions_question(key, place))?)
+    let list = read_questions(c.ask(questions_question(key, place, std.num.clamp(c.count("depth", 20), 1, 100)))?)
     if list.len() == 0 { return "Nobody asked anything on this profile. Google takes no new questions since late 2025." }
     std.text.join(["Q (${day_of(q.at)}): ${q.text}${if q.answers.len() > 0 { std.text.join(["\n  A: $a" for a in q.answers], "") } else { "\n  nobody answered" }}" for q in list], "\n\n")
 }
@@ -130,11 +130,14 @@ pub fn tool_grid(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, std.t
     "$word, $size by $size points, ${digits(km, 2)} km apart. The first row is the north, the first column the west. A dash is not among the first 20.\n\n${std.text.join(lines, "\n")}\n\ninTop3: ${show_num(three.round())}% of the points\naverageRank where found: ${if mean > 0.0 { digits(mean, 1) } else { "none" }}\n\n${sheet("row | column | latitude | longitude | rank | first here", rows)}"
 }
 
-pub fn tool_local_tracker(c: Call) -> str needs { Vault } {
+pub fn tool_local_tracker(c: Call) -> str needs { Vault } fails { NoAnswer } {
     let plan = map_plan(c.p)
+    if c.text("trackerId").len() > 0 && c.text("trackerId") != "${c.p.id}" { fail no("There is no local tracker with that ID. Every project follows one business, and get_local_rank_tracker without an ID shows it.") }
     if plan.place.name.len() == 0 || plan.words.len() == 0 { return "This project follows no business on Google Maps yet. A person sets that up on ${c.home}/${c.p.id}/local. get_local_rank_grid looks once without following." }
     let rows: Vec<Vec<str>> = []
-    for w in plan.words {
+    let (from, most) = (c.count("offset", 0), std.num.max(c.count("limit", 50), 1))
+    for k in std.num.min(from, plan.words.len())..std.num.min(from + most, plan.words.len()) {
+        let w = plan.words[k].clone()
         let all = map_checks(c.p, w.id)
         if all.len() == 0 {
             rows.push(["${w.id}", w.word.clone(), "never", "", "", ""])
@@ -144,7 +147,7 @@ pub fn tool_local_tracker(c: Call) -> str needs { Vault } {
         let was: (f64, f64) = if all.len() > 1 { all[all.len() - 2].sum() } else { (0.0, 0.0) }
         rows.push(["${w.id}", w.word.clone(), iso_time(all[all.len() - 1].at), "${show_num(now.0.round())}%", digits(now.1, 1), if all.len() > 1 { "${show_num(was.0.round())}%" } else { "none" }])
     }
-    "Tracker ${c.p.id}: ${plan.place.name} (cid ${plan.place.cid}), ${plan.size} by ${plan.size} points, ${digits(plan.km, 2)} km apart. ${plan.rhythm.name()}.\n${sheet("keywordId | keyword | lastCheckedAt | inTop3 | averageRank | previousInTop3", rows)}"
+    "Tracker ${c.p.id}: ${plan.place.name} (cid ${plan.place.cid}), ${plan.size} by ${plan.size} points, ${digits(plan.km, 2)} km apart. ${plan.rhythm.name()}.\n${sheet("keywordId | keyword | lastCheckedAt | inTop3 | averageRank | previousInTop3", rows)}${if from + most < plan.words.len() { "\n(${plan.words.len() - from - most} more, use offset ${from + most})" } else { "" }}"
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -214,7 +217,7 @@ pub fn tool_inspect(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } f
     let rows: Vec<Vec<str>> = []
     let urls = c.a.texts(0, "urls")
     for k in 0..std.num.min(urls.len(), 10) {
-        let r: Result<Json, NoAnswer> = try c.google(inspect_question(site, urls[k]))
+        let r: Result<Json, NoAnswer> = try c.google(inspect_question(site, urls[k], c.text("languageCode")))
         match r {
             .Ok(j) => {
                 let i = read_inspected(j)
@@ -383,15 +386,36 @@ pub fn tool_opportunities(mut c: Call) -> str needs { Vault, Source, std.sys.Clo
 
 pub fn tool_search_web(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
     let q = c.text("query")
-    for d in c.a.texts(0, "includeDomains") { q = "$q site:$d" }
+    if q.len() == 0 { fail no("Give a query.") }
+    for d in c.a.texts(0, "includeDomains") { q = "$q ${if c.a.texts(0, "includeDomains").len() > 1 { "" } else { "site:$d" }}".trim().clone() }
+    if c.a.texts(0, "includeDomains").len() > 1 { q = "$q (${std.text.join(["site:$d" for d in c.a.texts(0, "includeDomains")], " OR ")})" }
     for d in c.a.texts(0, "excludeDomains") { q = "$q -site:$d" }
     let n = std.num.clamp(c.count("numResults", 10), 1, 10)
+    // Only Google itself can look in one country, or at what is new.
+    if c.text("freshness").len() > 0 || c.text("country").len() == 2 { return c.search_google(q, n)? }
     let j = c.ask(Question { path: "treg.web.search", price: .Some(0.004), keep: 6 * HOUR_MS, why: "Web search: ${clip(q, 60)}", body: "{\"q\":${std.json.encode(q)},\"limit\":$n${if c.yes("includeContent", false) { ",\"contents\":true" } else { "" }}}" })?
     let list = rows_in(j)
     let rows: Vec<Vec<str>> = []
     for i in list { if rows.len() < n { rows.push([first_text(j, i, ["title", "name"]), first_text(j, i, ["url", "link", "href"]), clip(first_text(j, i, ["snippet", "description", "text", "content", "passages.0", "highlights.0", "markdown"]), if c.yes("includeContent", false) { 3000 } else { 300 })]) } }
     if rows.len() == 0 { return "Nothing was found." }
     sheet("title | url | text", rows)
+}
+
+priv fn Call.search_google(mut c: Call, q: str, n: u64) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let m = Market { country: 2840, lang: "en" }
+    if c.text("country").len() == 2 {
+        let list = [x.clone() for x in countries() if x.short == c.text("country").lower() || (x.short == "gb" && c.text("country").lower() == "uk")]
+        if list.len() == 0 { fail no("There is no country with the letters ${c.text("country")}.") }
+        m = Market { country: list[0].code, lang: list[0].lang.clone() }
+    }
+    let ask_for = search_question(q, m, "desktop", 10)
+    ask_for.price = .Some(word_price(q, 10, false))
+    let since = match c.text("freshness") { "last_24_hours" => "d", "last_week" => "w", "last_month" => "m", "last_year" => "y", _ => "" }
+    ask_for.body = ask_for.body.replace(",\"load_async_ai_overview\":true", if since.len() > 0 { ",\"search_param\":\"&tbs=qdr:$since\"" } else { "" })
+    let rows: Vec<Vec<str>> = [[h.title.clone(), h.url.clone(), clip(h.text, 300)] for h in read_hits(c.ask(ask_for)?) if h.kind == "organic"]
+    if rows.len() > n { rows.truncate(n) }
+    if rows.len() == 0 { return "Nothing was found." }
+    "${sheet("title | url | text", rows)}${if c.yes("includeContent", false) { "\n\nWith freshness or country there is no longer text. scrape_page reads a page for free." } else { "" }}"
 }
 
 /// The rows in an answer of one of treg's own routes, whichever provider they came from.
@@ -495,14 +519,37 @@ pub fn tool_map_site(c: Call) -> str needs { Web, http.Client, std.sys.Clock } f
     let (p, _) = look_at(start, start, 30)
     if p.to.len() > 0 { start = p.to.clone() }
     let all = site_urls(start)
-    let has = c.text("search").lower()
     let like = c.text("urlRegex")
     if !c.yes("includeSubdomains", true) { all.retain({ u => same_site(u, start) }) }
-    let list = [u.clone() for u in all if (has.len() == 0 || has.split(" ").any({ w => w.len() > 2 && u.lower().contains(w) })) && (like.len() == 0 || like_url(like, u))]
+    let hits: Vec<(u64, str)> = [(about_topic(u, c.text("search")), u.clone()) for u in all if like.len() == 0 || like_url(like, u)]
+    if c.text("search").len() > 0 {
+        hits.retain({ x => x.0 > 0 })
+        hits.sort_by({ a, b => b.0.cmp(a.0) })
+    }
+    let list = [x.1.clone() for x in hits]
     let most = std.num.clamp(c.count("maxLinks", 500), 1, 500)
     let shown = list.clone()
     if shown.len() > most { shown.truncate(most) }
     "${all.len()} addresses known from the sitemaps and the first page of ${bare_site(start)}${if list.len() < all.len() { ", ${list.len()} fit" } else { "" }}.\n${std.text.join(shown, "\n")}"
+}
+
+/// How well an address fits what somebody looks for, and 0 if it doesn't. With commas it is a list, and one of them is
+/// enough. Words count when they are whole, so that `team` isn't in `steam`.
+priv fn about_topic(url: str, search: str) -> u64 {
+    let path = " "
+    for c in path_of(url).lower().chars() { if std.text.is_alphanumeric(c) { std.text.push_char(mut path, c) } else { path.push(" ") } }
+    path.push(" ")
+    path = " ${tidy(path)} "
+    let best: u64 = 0
+    for topic in search.lower().split(",") {
+        let words: Vec<str> = tidy(topic.replace("-", " ").replace("/", " ")).split(" ")
+        // Small words say nothing, unless there are only small words.
+        let some: Vec<str> = [w.clone() for w in words if w.len() > 3 || (w.len() == 3 && !is_one_of(["for", "and", "the", "you", "our"], w))]
+        if some.len() == 0 { some = [w.clone() for w in words if w.len() > 0] }
+        if some.len() == 0 || !some.all({ w => path.contains(" $w ") || path.contains(" ${w}s ") || (w.ends_with("s") && path.contains(" ${w[0..w.len() - 1]} ")) }) { continue }
+        best = std.num.max(best, some.len() * 2 + (if path.contains(" ${tidy(topic.replace("-", " ").replace("/", " "))} ") { 1 } else { 0 }))
+    }
+    best
 }
 
 /// A simple reading of a pattern for addresses: the text has to be in there, `.*` is anything, `^` is the start and `$` the end.
@@ -590,17 +637,22 @@ pub fn tool_news(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fail
     if q.len() == 0 { fail no("Give a query, a companyName or a domain.") }
     if c.text("from").len() > 0 { q = "$q after:${c.text("from")}" }
     if c.text("to").len() > 0 { q = "$q before:${c.text("to")}" }
-    let n = std.num.clamp(c.count("limit", 20), 1, 100)
-    let j = c.ask(Question { path: "dataforseo/serp/google/news/live/advanced", price: .Some(0.002 * ((n + 9) / 10).to_f64()), keep: HOUR_MS, why: "News: ${clip(q, 60)}", body: "[{\"keyword\":${std.json.encode(coded(q))},${c.p.market.country_json()},\"depth\":${(n + 9) / 10 * 10}}]" })?
+    let from: u64 = std.num.min(std.num.parse_u64(c.text("cursor")) ?? 0, 190)
+    let n = std.num.clamp(c.count("limit", 10), 1, 100)
+    // Google gives a list from the top, so a later part of it is a longer list.
+    let deep = std.num.min((from + n + 9) / 10 * 10, 200)
+    let j = c.ask(Question { path: "dataforseo/serp/google/news/live/advanced", price: .Some(0.002 * (deep / 10).to_f64()), keep: HOUR_MS, why: "News: ${clip(q, 60)}", body: "[{\"keyword\":${std.json.encode(coded(q))},${c.p.market.country_json()},\"depth\":$deep}]" })?
     let rows: Vec<(str, Vec<str>)> = []
     for i in j.items(0, "$RESULT.items") {
         if j.text(i, "type") == "news_search" { rows.push((j.text(i, "timestamp"), [day_of(j.text(i, "timestamp")), j.text(i, "title"), if j.text(i, "source").len() > 0 { j.text(i, "source") } else { j.text(i, "domain") }, j.text(i, "url"), clip(j.text(i, "snippet"), 240)])) }
         for k in j.items(i, "items") { if j.text(k, "url").len() > 0 { rows.push((j.text(k, "timestamp"), [day_of(j.text(k, "timestamp")), j.text(k, "title"), j.text(k, "source"), j.text(k, "url"), ""])) } }
     }
     if c.text("sortBy") == "newest" || (c.text("sortBy").len() == 0 && c.text("query").len() == 0) { rows.sort_by({ a, b => b.0.cmp(a.0) }) }
-    if rows.len() > n { rows.truncate(n) }
-    if rows.len() == 0 { return "There is no news about this." }
-    sheet("date | title | source | url | text", [r.1.clone() for r in rows])
+    let page: Vec<Vec<str>> = [rows[i].1.clone() for i in std.num.min(from, rows.len())..std.num.min(from + n, rows.len())]
+    if page.len() == 0 { return if from == 0 { "There is no news about this." } else { "There is no more news about this." } }
+    // A list that is full can go on.
+    let more = rows.len() > from + n || (rows.len() >= deep * 8 / 10 && deep < 200)
+    "${sheet("date | title | source | url | text", page)}${if more { "\nnextCursor: ${from + n}" } else { "" }}"
 }
 
 pub fn tool_jobs(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { NoAnswer } {
@@ -650,8 +702,16 @@ pub fn tool_people(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fa
     let levels = c.a.texts(0, "seniorities")
     let words = c.text("query")
     if levels.len() > 0 { words = tidy("$words ${std.text.join([l.replace("_", " ") for l in levels], " or ")}") }
+    let (low, high) = (c.a.maybe(0, "yearsOfExperienceMin"), c.a.maybe(0, "yearsOfExperienceMax"))
+    if low is .Some(n) { words = tidy("$words with at least ${show_num(n)} years of experience") }
+    if high is .Some(n) { words = tidy("$words with at most ${show_num(n)} years of experience") }
     let body = body_of([("q", std.json.encode(words)), ("company_domain", if sites.len() > 0 { std.json.encode(sites[0]) } else { "" }), ("title", if titles.len() > 0 { words_json(titles) } else { "" }), ("country", if lands.len() > 0 { std.json.encode(lands[0]) } else { "" }), ("keywords", if c.a.texts(0, "skills").len() > 0 { words_json(c.a.texts(0, "skills")) } else { "" }), ("cursor", std.json.encode(c.text("cursor"))), ("limit", "10")])
-    as_it_is(c.ask(Question { path: "treg.people.search", price: .Some(if c.text("mode") == "ultra" { 0.08 } else { 0.05 }), keep: 7 * DAY_MS, secs: 170, why: "People search", body })?)
+    let j = c.ask(Question { path: "treg.people.search", price: .Some(if c.text("mode") == "ultra" { 0.08 } else { 0.05 }), keep: 7 * DAY_MS, secs: 170, why: "People search", body })?
+    let off: Vec<str> = [bare_site(x) for x in c.a.texts(0, "excludedCompanyDomains")]
+    let rows: Vec<Vec<str>> = [[j.text(i, "name"), j.text(i, "title"), j.text(i, "company"), j.text(i, "company_domain"), j.text(i, "location"), first_text(j, i, ["profile_url", "page_url"]), j.text(i, "email"), clip(j.text(i, "summary"), 300)] for i in rows_in(j) if !off.contains(bare_site(j.text(i, "company_domain")))]
+    if rows.len() == 0 { return "Nobody was found." }
+    let next = first_text(j, 0, ["output.next_cursor", "next_cursor"])
+    "${sheet("name | title | company | companyDomain | location | profileUrl | email | summary", rows)}${if next.len() > 0 { "\nnextCursor: $next" } else { "" }}"
 }
 
 pub fn tool_person(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
@@ -660,6 +720,12 @@ pub fn tool_person(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fa
     if links.len() == 0 && c.text("email").len() == 0 && (name.len() == 0 || (c.text("companyDomain").len() == 0 && c.text("companyName").len() == 0)) { fail no("Give a profile address, a work email, or a name with a company.") }
     let body = body_of([("linkedin_url", if links.len() > 0 { std.json.encode(links[0]) } else { "" }), ("email", std.json.encode(c.text("email"))), ("full_name", std.json.encode(name)), ("domain", std.json.encode(bare_site(if c.text("companyDomain").len() > 0 { c.text("companyDomain") } else { "" })))])
     as_it_is(c.ask(Question { path: "treg.people.enrich", price: .Some(0.02), keep: 7 * DAY_MS, secs: 170, why: "One person's work", body })?)
+}
+
+test "addresses about something" {
+    let what = "contact, about, team, write for us"
+    assert about_topic("https://a.example/contact", what) > 0 && about_topic("https://a.example/our-team/", what) > 0 && about_topic("https://a.example/write-for-us", what) == 3 && about_topic("https://a.example/teams", what) > 0
+    assert about_topic("https://a.example/steam-cleaning", what) == 0 && about_topic("https://a.example/for-sale", what) == 0 && about_topic("https://contact.example/", what) == 0 && about_topic("https://a.example/holy-water", "water") == 3
 }
 
 test "addresses that fit a pattern" {

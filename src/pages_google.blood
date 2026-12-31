@@ -164,7 +164,7 @@ priv fn check_part(v: View) -> str needs { Vault, Source, std.sys.Clock } fails 
     if url.starts_with("/") { url = "https://${v.p.site}$url" }
     let out = "<form class=\"line\">${hidden("tab", "check")}<input class=\"grow\" name=\"url\" value=\"${esc(url)}\" placeholder=\"https://${v.p.site}/a-page\" aria-label=\"The address of a page\" required><button>Is it in Google?</button></form>"
     if url.len() == 0 { return out }
-    let a = ask(inspect_question(v.p.console, clean_url(url, "")))?
+    let a = ask(inspect_question(v.p.console, clean_url(url, ""), ""))?
     let i = read_inspected(a.json)
     let told = v.ask.get("told")
     out.push("<p class=\"say\">${if i.good { "Yes, this page is in Google." } else { "<span class=\"down\">No, this page isn't in Google.</span>" }}</p><dl><dt>Google says</dt><dd>${esc(i.state)}</dd><dt>Last read</dt><dd>${if read_time(i.crawled) is .Some(t) { ago(v.ask.now - t) } else { "never" }}</dd><dt>The page that counts</dt><dd>${esc(if i.google.len() > 0 { i.google } else { "unknown" })}</dd><dt>What you say counts</dt><dd>${esc(if i.own.len() > 0 { i.own } else { "nothing" })}</dd><dt>robots.txt</dt><dd>${if i.robots == "ALLOWED" { "Lets Google in" } else { esc(i.robots.lower().replace("_", " ")) }}</dd></dl>")

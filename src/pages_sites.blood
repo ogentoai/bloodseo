@@ -6,16 +6,23 @@ const SITE_TABS: [(str, str); 5] = [("", "Overview"), ("words", "Keywords"), ("p
 /// How many rows we ask for.
 const ROWS: u64 = 100
 
-/// The questions behind a part of the page.
-priv fn site_questions(tab: str, q: str, m: Market, v: View) -> Vec<Question> {
+/// The questions behind a part of the page. DataForSEO sums up whole websites only, so of a folder there is only the list.
+priv fn site_questions(tab: str, a: Area, m: Market, v: View) -> Vec<Question> {
     match tab {
-        "words" => [ranked_question(q, m, wanted(v))]
-        "pages" => [pages_question(q, m, ROWS)]
-        "rivals" => [rivals_question(q, m, 30)]
-        "compare" => [gap_question(bare_site(q), v.p.site, m, v.ask.get("both") == "1", ROWS)]
-        "past" => [past_question(q, m, v.ask.now)]
-        _ => [standing_question(q, m), ranked_question(q, m, Wanted { rows: ROWS })]
+        "words" => [ranked_question(a, m, wanted(v))]
+        "pages" => [pages_question(a, m, ROWS)]
+        "rivals" => [rivals_question(a.site, m, 30)]
+        "compare" => [gap_question(a.site, v.p.site, m, v.ask.get("both") == "1", ROWS)]
+        "past" => [past_question(a.site, m, v.ask.now)]
+        _ => if a.is_part() { [ranked_question(a, m, Wanted { rows: ROWS })] } else { [standing_question(a.site, m), ranked_question(a, m, Wanted { rows: ROWS })] }
     }
+}
+
+/// For an address with a path: the folder, that page only, or the whole website.
+pub fn choose_scope(a: Area, here: str, q: str) -> str {
+    if !a.is_part() { return "" }
+    let list: Vec<(str, str)> = [("$here?q=${encode(q)}", "With everything in it"), ("$here?q=${encode(q)}&scope=exact_url", "Only this page"), ("$here?q=${encode(a.site)}", "All of ${a.site}")]
+    "<div style=\"margin-bottom:12px\">${tabs(list, if a.scope == "exact_url" { "Only this page" } else { "With everything in it" })}</div>"
 }
 
 priv fn wanted(v: View) -> Wanted {
@@ -42,40 +49,42 @@ pub fn ask_all(list: Vec<Question>, again: bool) -> Option<str> needs { Vault, S
 }
 
 pub fn sites_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
-    let q = target_of(v.ask.get("q"))
+    let q = v.ask.get("q").trim().clone()
     let m = v.market()
     let tab = v.ask.get("tab")
     if q.len() == 0 { return start_sites(v, m) }
-    let site = bare_site(q)
+    let a = area_of(q, v.ask.get("scope"))
+    let site = a.site.clone()
     let mine = is_on(site, v.p.site)
     if tab == "compare" && mine { tab = "" }
-    let list = site_questions(tab, q, m, v)
-    let query = "q=${encode(q)}${market_query(m)}&tab=$tab&by=${v.ask.get("by")}&has=${encode(v.ask.get("has"))}&best=${v.ask.get("best")}&worst=${v.ask.get("worst")}&least=${v.ask.get("least")}&both=${v.ask.get("both")}"
+    let list = site_questions(tab, a, m, v)
+    let query = "q=${encode(q)}&scope=${encode(v.ask.get("scope"))}${market_query(m)}&tab=$tab&by=${v.ask.get("by")}&has=${encode(v.ask.get("has"))}&best=${v.ask.get("best")}&worst=${v.ask.get("worst")}&least=${v.ask.get("least")}&both=${v.ask.get("both")}"
     let bad: Option<str> = .None
     if v.ask.post {
         if v.ask.get("do") == "keep" {
             let _: Option<bool> = try change_project(v.p.id, { mut p => if !p.rivals.any({ r => r.site == site }) { p.rivals.push(Known { site: site.clone() }) } })
             return see_other("${v.to("/sites")}?$query")
         }
-        bad = ask_together(v, if v.ask.get("do") == "past" { site_questions("past", q, m, v) } else { list })
+        bad = ask_together(v, if v.ask.get("do") == "past" { site_questions("past", a, m, v) } else { list })
         if bad is .None { return see_other("${v.to("/sites")}?$query") }
     }
-    let here = "${v.to("/sites")}?q=${encode(q)}${market_query(m)}"
+    let here = "${v.to("/sites")}?q=${encode(q)}&scope=${encode(v.ask.get("scope"))}${market_query(m)}"
     let links: Vec<(str, str)> = [("$here&tab=${t.0}", t.1.clone()) for t in SITE_TABS if !(t.0 == "compare" && mine)]
     let name = "Overview"
     for (k, n) in SITE_TABS { if k == tab { name = n.clone() } }
     let kept = mine || v.p.rivals.any({ r => r.site == site })
-    let out = "<div class=\"top\"><h1>${esc(clip(if is_page(q) { q } else { site }, 80))}</h1>${if kept { "" } else { "<form method=\"post\" action=\"${esc("${v.to("/sites")}?$query")}\">${hidden("do", "keep")}<button class=\"quiet\">Keep as a competitor</button></form>" }}<form class=\"line\"><input name=\"q\" placeholder=\"Another website\" aria-label=\"Another website\" required><button class=\"quiet\">Look</button></form></div><div style=\"margin-bottom:22px\">${tabs(links, name)}</div>${no_answer(bad)}"
+    let out = "<div class=\"top\"><h1>${esc(clip(a.name(), 80))}</h1>${if kept { "" } else { "<form method=\"post\" action=\"${esc("${v.to("/sites")}?$query")}\">${hidden("do", "keep")}<button class=\"quiet\">Keep as a competitor</button></form>" }}<form class=\"line\"><input name=\"q\" placeholder=\"Another website\" aria-label=\"Another website\" required><button class=\"quiet\">Look</button></form></div>${choose_scope(a, v.to("/sites"), q)}<div style=\"margin-bottom:22px\">${tabs(links, name)}</div>${no_answer(bad)}"
+    if a.is_part() && (tab == "rivals" || tab == "compare") { out.push("<p class=\"soft\" style=\"margin-bottom:16px\">This is about all of ${esc(site)}.</p>") }
     let answers: Vec<Answered> = []
     for x in list { if known(x) is .Some(a) { answers.push(a) } }
     let ready = answers.len() == list.len()
     if ready {
         out.push(match tab {
-            "words" => ranked_part(v, q, m, read_ranked(answers[0].json), here)
+            "words" => ranked_part(v, m, read_ranked(answers[0].json), here)
             "pages" => pages_part(v, m, read_pages(answers[0].json))
             "rivals" => rivals_part(v, m, read_rivals(answers[0].json, site))
             "compare" => compare_part(v, site, m, read_gap(answers[0].json), here)
-            _ => standing_part(v, q, m, read_standing(answers[0].json), read_ranked(answers[1].json), here)
+            _ => if a.is_part() { folder_part(v, a, m, read_ranked(answers[0].json), here) } else { standing_part(v, a, m, read_standing(answers[0].json), read_ranked(answers[1].json), here) }
         })
     }
     let old = if ready { v.ask.now - answers[0].at } else { 0 }
@@ -104,10 +113,17 @@ priv fn start_sites(v: View, m: Market) -> http.Response needs { Vault } {
     v.page("Competitors", "/sites", out)
 }
 
-priv fn standing_part(v: View, q: str, m: Market, s: Standing, r: Found<Ranked>, here: str) -> str needs { Vault } {
+priv fn folder_part(v: View, a: Area, m: Market, r: Found<Ranked>, here: str) -> str {
+    if r.rows.len() == 0 { return "<p class=\"say\">${esc(a.name())} isn't found for anything in ${esc(m.name())} that DataForSEO knows of.</p>" }
+    let visits: f64 = 0.0
+    for x in r.rows { visits += x.visits }
+    "<div class=\"stack\"><div class=\"figures\">${figure(short(visits.round()), if r.total > r.rows.len() { "visits a month from the best ${r.rows.len()} keywords" } else { "visits a month from Google" })}${figure(short(r.total.to_f64()), "keywords it is found for")}</div><section><header><h2>Best keywords</h2><a href=\"${esc("$here&tab=words")}\">All ${with_commas(r.total)}</a></header>${ranked_table(v, m, r.rows, 12)}</section></div>"
+}
+
+priv fn standing_part(v: View, a: Area, m: Market, s: Standing, r: Found<Ranked>, here: str) -> str needs { Vault } {
     if s.words == 0.0 { return "<p class=\"say\">This website isn't found for anything in ${esc(m.name())} that DataForSEO knows of.</p>" }
     let out = "<div class=\"stack\"><div class=\"figures\">${figure(short(s.visits.round()), "visits a month from Google")}${figure(short(s.words), "keywords it is found for")}${figure(dollars(s.worth), "is what those visits cost as ads")}${figure("<span class=\"up\" style=\"font-size:inherit\">+${short(s.up)}</span> <span class=\"down\" style=\"font-size:inherit\">-${short(s.down)}</span>", "keywords went up and down")}</div>${places_bar(s)}"
-    let past = known(past_question(q, m, v.ask.now))
+    let past = known(past_question(a.site, m, v.ask.now))
     if past is .Some(a) {
         let months = read_past(a.json)
         let line = Series { unit: "visits a month" }
@@ -118,7 +134,7 @@ priv fn standing_part(v: View, q: str, m: Market, s: Standing, r: Found<Ranked>,
             if i % 3 == 0 || i + 1 == months.len() { line.marks.push((i, month_name(mo.to_i64()))) }
         }
         out.push("<section><header><h2>The past year</h2></header>${line_chart(line)}</section>")
-    } else { out.push("<form method=\"post\" action=\"${esc(here)}\" class=\"line\">${hidden("do", "past")}${pay("See the past year", past_question(q, m, v.ask.now).cost())}</form>") }
+    } else { out.push("<form method=\"post\" action=\"${esc(here)}\" class=\"line\">${hidden("do", "past")}${pay("See the past year", past_question(a.site, m, v.ask.now).cost())}</form>") }
     out.push("<section><header><h2>Best keywords</h2><a href=\"${esc("$here&tab=words")}\">All ${with_commas(r.total)}</a></header>${ranked_table(v, m, r.rows, 12)}</section></div>")
     out
 }
@@ -134,10 +150,10 @@ pub fn ranked_table(v: View, m: Market, rows: Vec<Ranked>, most: u64) -> str {
     out
 }
 
-priv fn ranked_part(v: View, q: str, m: Market, r: Found<Ranked>, here: str) -> str {
+priv fn ranked_part(v: View, m: Market, r: Found<Ranked>, here: str) -> str {
     let w = wanted(v)
     let choices: Vec<(str, str)> = [("visits", "Most visits"), ("volume", "Most searches"), ("place", "Best place"), ("easy", "Easiest")]
-    let out = "<form class=\"line\" style=\"margin-bottom:16px\">${hidden("q", q)}${hidden("country", "${m.country}")}${hidden("lang", m.lang)}${hidden("tab", "words")}${choose("by", "Order", choices, w.by)}<input name=\"has\" value=\"${esc(w.has)}\" placeholder=\"With this word\" aria-label=\"With this word\" size=\"14\"><input name=\"best\" type=\"number\" min=\"1\" value=\"${if w.best > 0 { "${w.best}" } else { "" }}\" placeholder=\"Place from\" aria-label=\"Place from\" style=\"width:110px\"><input name=\"worst\" type=\"number\" min=\"1\" value=\"${if w.worst > 0 { "${w.worst}" } else { "" }}\" placeholder=\"Place to\" aria-label=\"Place to\" style=\"width:100px\"><button class=\"quiet\">Choose</button></form>"
+    let out = "<form class=\"line\" style=\"margin-bottom:16px\">${hidden("q", v.ask.get("q"))}${hidden("scope", v.ask.get("scope"))}${hidden("country", "${m.country}")}${hidden("lang", m.lang)}${hidden("tab", "words")}${choose("by", "Order", choices, w.by)}<input name=\"has\" value=\"${esc(w.has)}\" placeholder=\"With this word\" aria-label=\"With this word\" size=\"14\"><input name=\"best\" type=\"number\" min=\"1\" value=\"${if w.best > 0 { "${w.best}" } else { "" }}\" placeholder=\"Place from\" aria-label=\"Place from\" style=\"width:110px\"><input name=\"worst\" type=\"number\" min=\"1\" value=\"${if w.worst > 0 { "${w.worst}" } else { "" }}\" placeholder=\"Place to\" aria-label=\"Place to\" style=\"width:100px\"><button class=\"quiet\">Choose</button></form>"
     if r.rows.len() == 0 { return "$out<p class=\"say\">There are no keywords like that.</p>" }
     out.push(ranked_table(v, m, r.rows, 1000))
     out.push("<p class=\"soft\" style=\"margin-top:12px\">${count_of(r.rows.len(), "keyword", "keywords")} of ${with_commas(r.total)}</p>")
@@ -149,7 +165,7 @@ priv fn pages_part(v: View, m: Market, r: Found<SitePage>) -> str {
     let out = "<div class=\"scroll\"><table class=\"table\"><thead><tr><th>Page</th><th class=\"n\">Visits a month</th><th class=\"n\">Keywords</th><th class=\"n wide\">First ten</th><th></th></tr></thead><tbody>"
     for p in r.rows {
         let top = if p.s.places.len() == 5 { p.s.places[0] + p.s.places[1] + p.s.places[2] } else { 0.0 }
-        out.push("<tr><td>${link_out(p.url, clip(path_of(p.url), 90))}</td><td class=\"n\">${short(p.s.visits.round())}</td><td class=\"n\">${short(p.s.words)}</td><td class=\"n wide\">${short(top)}</td><td><a class=\"more\" href=\"${esc("${v.to("/sites")}?q=${encode(p.url)}${market_query(m)}&tab=words")}\">Its keywords</a></td></tr>")
+        out.push("<tr><td>${link_out(p.url, clip(path_of(p.url), 90))}</td><td class=\"n\">${short(p.s.visits.round())}</td><td class=\"n\">${short(p.s.words)}</td><td class=\"n wide\">${short(top)}</td><td><a class=\"more\" href=\"${esc("${v.to("/sites")}?q=${encode(p.url)}&scope=exact_url${market_query(m)}&tab=words")}\">Its keywords</a></td></tr>")
     }
     out.push("</tbody></table></div>")
     out

@@ -3,16 +3,44 @@ namespace bloodseo
 
 priv fn Call.id(c: Call, key: str) -> u64 { std.num.parse_u64(c.a.text(0, key)) ?? 0 }
 
-/// The rhythm in a call: `scheduleInterval` and `scheduleTime`.
-priv fn Call.rhythm(c: Call, usual: str) -> Rhythm needs { std.sys.Clock } {
-    let r = Rhythm {}
-    let every = c.text("scheduleInterval")
-    if every.len() == 0 { every = usual.clone() }
-    let hour = if c.a.maybe(0, "scheduleTime.hour") is .Some(h) { h.to_i64() } else { 6 }
+/// The rhythm in a call: `scheduleInterval` and `scheduleTime`. That time is in UTC, unless it names a time zone, and it
+/// stays in UTC when the clocks change. With only the same interval again, everything stays as it was in `old`.
+priv fn Call.rhythm(c: Call, usual: str, old: Rhythm) -> Rhythm needs { Vault, std.sys.Clock } fails { NoAnswer } {
+    let every = if c.text("scheduleInterval").len() > 0 { c.text("scheduleInterval") } else { usual.clone() }
+    if !is_one_of(["daily", "weekly", "monthly"], every) {
+        if c.has("scheduleTime") { fail no("Only a daily, weekly or monthly schedule has a time. Give scheduleInterval too.") }
+        return Rhythm {}
+    }
+    let r = Rhythm { utc: true }
+    if !c.has("scheduleTime") {
+        if old.every == every { return old.clone() }
+        // Not everybody at the same moment, and when it is quiet.
+        r.minute = c.now / 60_000 % 60
+        set_rhythm(mut r, every, 4 + c.now / 1000 % 6, 0, 31, c.now)
+        return r
+    }
+    let zone = c.a.text(0, "scheduleTime.timeZone").trim().clone()
+    let ahead = if zone.len() == 0 || zone == "UTC" { 0 } else { zone_ahead(Vault.zone(zone), c.now) ?? fail no("The computer that Blood SEO runs on doesn't know the time zone $zone. Use a name such as Europe/Amsterdam, or give the time in UTC.") }
+    let (at, days) = to_utc(c.a.num(0, "scheduleTime.hour").to_i64() * 60 + c.a.num(0, "scheduleTime.minute").to_i64(), ahead)
+    r.minute = at % 60
     // Agents count from Sunday, which is 0. Here Monday is 1 and Sunday is 7.
-    let day = if c.a.maybe(0, "scheduleTime.weekday") is .Some(d) { if d == 0.0 { 7 } else { d.to_i64() } } else { 0 }
-    set_rhythm(mut r, every, hour, day, 0, c.now)
+    let day = if c.a.maybe(0, "scheduleTime.weekday") is .Some(d) { floor_mod(d.to_i64() - 1 + days, 7) + 1 } else { 0 }
+    set_rhythm(mut r, every, at / 60, day, 31, c.now)
     r
+}
+
+/// A time of day in minutes on a clock that is `ahead` of UTC, as the time in UTC, and whether that is on another day.
+priv fn to_utc(minutes: i64, ahead: i64) -> (i64, i64) {
+    let m = minutes - floor_div(ahead, 60_000)
+    (floor_mod(m, 1440), floor_div(m, 1440))
+}
+
+priv fn floor_mod(a: i64, b: i64) -> i64 { a - floor_div(a, b) * b }
+
+test "a time on another clock" {
+    // Half past seven in India is two in the night in UTC, and three in the night there is still the day before.
+    assert to_utc(450, 19_800_000) == (120, 0) && to_utc(180, 19_800_000) == (1290, -1) && to_utc(1380, -28_800_000) == (420, 1) && to_utc(60, 0) == (60, 0)
+    assert floor_mod(-1, 7) == 6 && floor_mod(7, 7) == 0
 }
 
 priv fn credits(usd: f64) -> str { show_num(std.f64.max((usd * 1000.0 * 10.0).ceil() / 10.0, 0.0)) }
@@ -25,7 +53,7 @@ priv fn Call.tracker(c: Call) -> Tracker needs { Vault } fails { NoAnswer } { tr
 pub fn tool_make_tracker(c: Call) -> str needs { Vault, std.sys.Clock } fails { NoAnswer } {
     let site = bare_site(if c.text("domain").len() > 0 { c.text("domain") } else { c.p.site.clone() })
     if site.len() == 0 { fail no("Give a domain, or set the one of the project first.") }
-    let t = Tracker { site, market: c.market(""), devices: if c.text("devices").len() > 0 { c.text("devices") } else { "mobile" }, depth: std.num.clamp(c.count("serpDepth", 30), 10, 100), rhythm: c.rhythm("manual") }
+    let t = Tracker { site, market: c.market(""), devices: if c.text("devices").len() > 0 { c.text("devices") } else { "mobile" }, depth: std.num.clamp(c.count("serpDepth", 30), 10, 100), rhythm: c.rhythm("manual", Rhythm {})? }
     let id: Option<u64> = try make_tracker(c.p, t.clone(), c.now)
     "Made rank tracker ${kept(id)?} for ${t.site} in ${t.market.name()} (${t.devices}, first ${t.depth}, ${t.rhythm.name()}). It has no keywords yet: add them with add_rank_tracking_keywords. Nothing was spent."
 }
@@ -101,33 +129,50 @@ pub fn tool_history(c: Call) -> str needs { Vault } fails { NoAnswer } {
     "Positions on ${if phone { "mobile" } else { "desktop" }}, the newest check first.\n${sheet(head, rows)}"
 }
 
-/// What a check costs with some more keywords. A keyword that is gone all of a sudden is asked twice.
-priv fn check_cost(t: Tracker, more: u64) -> (f64, f64) {
-    let each = search_price(t.depth, true) * t.phones().len().to_f64()
-    let n = (t.words.len() + more).to_f64()
-    (each * n, each * n * 2.0)
+/// What a check costs with some more keywords, and `count` more that nobody named yet. A keyword that is gone all of a
+/// sudden is asked twice.
+priv fn check_cost(t: Tracker, more: Vec<str>, count: u64) -> (f64, f64) {
+    let sum = t.price()
+    let phones = t.phones().len().to_f64()
+    for w in more { sum += word_price(w, t.depth, true) * phones }
+    sum += search_price(t.depth, true) * phones * count.to_f64()
+    (sum, sum * 2.0)
+}
+
+/// The keywords in a call that aren't followed yet, each of them once.
+priv fn Call.fresh_words(c: Call, t: Tracker, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in c.a.texts(0, key) {
+        let w = plain_word(x)
+        if w.len() > 0 && w.len() <= 200 && !out.contains(w) && !t.words.any({ y => y.w.word == w }) { out.push(w) }
+    }
+    out
 }
 
 pub fn tool_rank_cost(c: Call) -> str needs { Vault } fails { NoAnswer } {
     let t = c.tracker()?
-    let extra = c.a.texts(0, "additionalKeywords")
-    let more = if extra.len() > 0 { extra.count({ x => !t.words.any({ w => w.w.word == plain_word(x) }) }) } else { c.count("additionalKeywordCount", 0) }
-    let (low, high) = check_cost(t, more)
-    "A check of ${t.words.len() + more} keywords costs about ${dollars(low)}, and at most ${dollars(high)} if every keyword has to be asked twice.\nestimatedCredits: ${credits(high)}\nestimatedCostUsd: ${digits(high, 4)}\nschedule: ${t.rhythm.every}, about ${dollars(a_month(low, t.rhythm.every))} a month\nPass estimatedCredits as maxCostCredits once the person agrees."
+    let extra = c.fresh_words(t, "additionalKeywords")
+    let count = if c.a.texts(0, "additionalKeywords").len() > 0 { 0 } else { c.count("additionalKeywordCount", 0) }
+    let (low, high) = check_cost(t, extra, count)
+    "A check of ${t.words.len() + extra.len() + count} keywords costs about ${dollars(low)}, and at most ${dollars(high)} if every keyword has to be asked twice.\nestimatedCredits: ${credits(high)}\nestimatedCostUsd: ${digits(high, 4)}\nschedule: ${t.rhythm.every}, about ${dollars(a_month(low, t.rhythm.every))} a month${if extra.len() > 0 { "\nAdding the new keywords also asks how often they are searched, for ${dollars(numbers_price(extra, t.market))}." } else { "" }}\nPass estimatedCredits as maxCostCredits once the person agrees."
 }
 
-pub fn tool_follow(c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+pub fn tool_follow(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
     let t = c.tracker()?
     let words = c.a.texts(0, "keywords")
-    if t.rhythm.every != "manual" {
-        let (low, high) = check_cost(t, words.len())
+    let new = c.fresh_words(t, "keywords")
+    if new.len() > 0 && t.rhythm.every != "manual" {
+        let (low, high) = check_cost(t, new, 0)
         let most = c.count("maxEstimatedScheduledCheckCredits", 0)
         if most == 0 || high * 1000.0 > most.to_f64() + 0.5 { fail no("This tracker checks ${t.rhythm.name().lower()}. With these keywords a check costs about ${dollars(low)}, at most ${credits(high)} credits, and about ${dollars(a_month(low, t.rhythm.every))} a month. Ask the person, and call again with maxEstimatedScheduledCheckCredits: ${credits(high)}. Nothing was added.") }
     }
     let n: Option<u64> = try follow(c.p, t.id, words, c.now)
     let fresh = kept(n)?
+    let before = spent_today(c.now)
     let r: Result<(), NoAnswer> = try ask_tracked(c.p, t.id)
-    "Added ${count_of(fresh, "keyword", "keywords")}, and ${words.len() - std.num.min(fresh, words.len())} were there already.${if r is .Err(e) { " Their search volume isn't known: ${e.say()}" } else { "" }} No check was started: run_rank_tracker does that."
+    c.cost += std.f64.max(spent_today(c.now) - before, 0.0)
+    let known = words.count({ w => t.words.any({ y => y.w.word == plain_word(w) }) })
+    "Added ${count_of(fresh, "keyword", "keywords")}${if known > 0 { ", and $known were there already" } else { "" }}${if words.len() > fresh + known { ". ${words.len() - fresh - known} were left out: empty, twice in the list, longer than 200 characters, or more than a tracker holds" } else { "" }}.${if r is .Err(e) { " Their search volume isn't known: ${e.say()}" } else { "" }} No check was started: run_rank_tracker does that."
 }
 
 pub fn tool_unfollow(c: Call) -> str needs { Vault } fails { NoAnswer } {
@@ -150,7 +195,7 @@ pub fn tool_pin(c: Call) -> str needs { Vault } fails { NoAnswer } {
 pub fn tool_run_ranks(c: Call) -> str needs { Vault } fails { NoAnswer } {
     let t = c.tracker()?
     if t.words.len() == 0 { fail no("This tracker has no keywords yet.") }
-    let (_, high) = check_cost(t, 0)
+    let (_, high) = check_cost(t, [], 0)
     if high * 1000.0 > c.count("maxCostCredits", 0).to_f64() + 0.5 { fail no("This check can cost ${credits(high)} credits, which is more than you allow. Ask the person, and pass maxCostCredits: ${credits(high)}.") }
     let r: Option<bool> = try start_check(c.p, t.id)
     if kept(r)? { "The check started. It goes through the queue of DataForSEO and takes a few minutes. get_rank_tracker shows the new positions when it is done." } else { "A check is going on already." }
@@ -158,9 +203,9 @@ pub fn tool_run_ranks(c: Call) -> str needs { Vault } fails { NoAnswer } {
 
 pub fn tool_rank_schedule(c: Call) -> str needs { Vault, std.sys.Clock } fails { NoAnswer } {
     let t = c.tracker()?
-    let r = c.rhythm("manual")
+    let r = c.rhythm("manual", t.rhythm)?
     if r.every != "manual" && t.words.len() > 0 {
-        let (low, high) = check_cost(t, 0)
+        let (low, high) = check_cost(t, [], 0)
         let most = c.count("maxEstimatedScheduledCheckCredits", 0)
         if most == 0 || high * 1000.0 > most.to_f64() + 0.5 { fail no("A check costs about ${dollars(low)}, at most ${credits(high)} credits, and ${r.every} is about ${dollars(a_month(low, r.every))} a month. Ask the person, and call again with maxEstimatedScheduledCheckCredits: ${credits(high)}. Nothing was changed.") }
     }
@@ -323,9 +368,6 @@ pub fn tool_explore(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, st
     out
 }
 
-/// Whether a question names the brand itself.
-priv fn is_branded(text: str, p: Project) -> bool { name_places(text, names_of(p.called(), p.site)).len() > 0 }
-
 pub fn tool_ai_plan(c: Call) -> str needs { Vault } {
     let a = ai_plan(c.p)
     if a.prompts.len() == 0 { return "configured: false. There are no prompts yet. save_ai_visibility_tracker adds them." }
@@ -386,7 +428,12 @@ pub fn tool_save_ai(c: Call) -> str needs { Vault, std.sys.Clock } fails { NoAns
 pub fn tool_ai_cost(c: Call) -> str needs { Vault } {
     let a = ai_plan(c.p)
     if c.a.items(0, "patch.engines").len() > 0 { a.minds = c.a.texts(0, "patch.engines") }
-    for i in c.a.items(0, "patch.prompts") { if c.a.text(i, "id").len() == 0 { a.prompts.push(Prompt { text: c.a.text(i, "text") }) } }
+    for i in c.a.items(0, "patch.prompts") {
+        let (id, text) = (c.a.text(i, "id"), tidy(c.a.text(i, "text")))
+        let at: Option<u64> = .None
+        for k in 0..a.prompts.len() { if "${a.prompts[k].id}" == id || (text.len() > 0 && a.prompts[k].text.lower() == text.lower()) { at = .Some(k) } }
+        if at is .Some(k) { if c.a.kind(i, "paused") != .Nothing { a.prompts[k].paused = c.a.yes(i, "paused") } } else if text.len() > 2 { a.prompts.push(Prompt { text, paused: c.a.yes(i, "paused") }) }
+    }
     let gone = c.a.texts(0, "patch.archivePromptIds")
     a.prompts.retain({ x => !gone.contains("${x.id}") })
     let ids = c.a.texts(0, "promptIds")
@@ -400,7 +447,7 @@ pub fn tool_ai_cost(c: Call) -> str needs { Vault } {
 pub fn tool_ai_schedule(c: Call) -> str needs { Vault, std.sys.Clock } fails { NoAnswer } {
     let on = c.yes("enabled", true)
     let a = ai_plan(c.p)
-    let r = if on { c.rhythm(if a.rhythm.every != "manual" { a.rhythm.every.clone() } else { "weekly" }) } else { Rhythm {} }
+    let r = if on { c.rhythm(if a.rhythm.every != "manual" { a.rhythm.every.clone() } else { "weekly" }, a.rhythm)? } else { Rhythm {} }
     let done: Option<()> = try change_plan(c.p, { mut x => x.rhythm = r.clone() })
     kept(done)?
     if on { "${r.name()}, for about ${dollars(a.price(true))} each time. The next check is at ${iso_time(r.next)}. No check was started now." } else { "Paused. No more checks start by themselves." }
@@ -458,6 +505,13 @@ priv fn Call.said(c: Call, r: AiRun) -> Vec<Said> needs { Vault } {
     out
 }
 
+/// The same, with the number of each answer. With `includeHistory` it is about every run that is done.
+priv fn Call.said_ever(c: Call, r: AiRun) -> Vec<(str, Said)> needs { Vault } {
+    let out: Vec<(str, Said)> = []
+    for x in ai_runs(c.p) { if x.id == r.id || (c.yes("includeHistory", false) && x.state == "done") { for s in c.said(x) { out.push((said_id(x, s), s.clone())) } } }
+    out
+}
+
 /// The number of an answer for agents: the run and its place in it.
 priv fn said_id(r: AiRun, s: Said) -> str { "${r.id}-${s.id}" }
 
@@ -500,17 +554,17 @@ pub fn tool_ai_answer(c: Call) -> str needs { Vault } fails { NoAnswer } {
 
 pub fn tool_ai_sources(c: Call) -> str needs { Vault } fails { NoAnswer } {
     let r = c.run()?
-    let said = c.said(r)
+    let said = c.said_ever(r)
     let by_site = c.text("groupBy") == "domain"
     let want = c.text("ownership")
     let from: u64 = std.num.parse_u64(c.text("cursor")) ?? 0
     let most = std.num.clamp(c.count("limit", 25), 1, 50)
     let rows: Vec<(u64, Vec<str>)> = []
     let all: std.OrderedMap<str, (Vec<str>, Vec<str>, Vec<str>)> = std.OrderedMap.new()
-    for s in said { for x in s.cites {
+    for (id, s) in said { for x in s.cites {
         let key = if by_site { bare_site(x.url) } else { x.url.clone() }
         let (ids, prompts, engines) = all.get_cloned(key) ?? ([], [], [])
-        if !ids.contains(said_id(r, s)) { ids.push(said_id(r, s)) }
+        if !ids.contains(id) { ids.push(id.clone()) }
         if !prompts.contains("${s.prompt}") { prompts.push("${s.prompt}") }
         if !engines.contains(s.mind) { engines.push(s.mind.clone()) }
         all.insert(key, (ids, prompts, engines))
@@ -546,17 +600,20 @@ priv fn cited_share(l: Vec<Said>) -> f64 {
 
 pub fn tool_ai_export(c: Call) -> str needs { Vault, std.sys.Random } fails { NoAnswer } {
     let r = c.run()?
-    let said = c.said(r)
+    let all = c.said_ever(r)
+    let from: u64 = std.num.parse_u64(c.text("cursor")) ?? 0
+    let to = std.num.min(from + std.num.max(c.count("limit", all.len()), 1), all.len())
+    let said = [all[i].clone() for i in std.num.min(from, all.len())..to]
     let csv = c.text("format") == "csv"
     let text = if csv {
         let out = "observationId,prompt,engine,askedAt,mentioned,cited,competitors,answer,citations"
-        for s in said { out.push("\n${std.text.join([csv_cell(x) for x in [said_id(r, s), s.ask.clone(), s.mind.clone(), iso_time(s.at), "${s.named}", "${s.cited}", std.text.join([t.site.clone() for t in s.them if t.named], " "), s.text.clone(), std.text.join([x.url.clone() for x in s.cites], " ")]], ",")}") }
+        for (id, s) in said { out.push("\n${std.text.join([csv_cell(x) for x in [id.clone(), s.ask.clone(), s.mind.clone(), iso_time(s.at), "${s.named}", "${s.cited}", std.text.join([t.site.clone() for t in s.them if t.named], " "), s.text.clone(), std.text.join([x.url.clone() for x in s.cites], " ")]], ",")}") }
         out
-    } else { std.json.format_pretty(std.json.encode(said)) ?? "" }
+    } else { std.json.format_pretty(std.json.encode([s.1.clone() for s in said])) ?? "" }
     let name = "answers-${r.id}-${random_name(16)}.${if csv { "csv" } else { "json" }}"
     let done: Option<()> = try Vault.write("downloads/$name", text)
     kept(done)?
-    "${count_of(said.len(), "answer", "answers")}, ready for a day: ${c.home}/download/$name\nThe person has to be signed in to open it."
+    "${count_of(said.len(), "answer", "answers")}, ready for a day: ${c.home}/download/$name${if to < all.len() { "\nnextCursor: $to" } else { "" }}\nThe person has to be signed in to open it."
 }
 
 /// A value in a file for a spreadsheet. One that starts with a sign for a formula gets a quote, so that it stays text.

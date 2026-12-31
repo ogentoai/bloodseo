@@ -22,9 +22,10 @@ pub struct LinkSum {
 }
 
 /// Every question about links starts with this. Links inside a website don't count.
-priv fn links_body(target: str) -> str { "\"target\":${std.json.encode(target)},\"include_subdomains\":true,\"exclude_internal_backlinks\":true,\"backlinks_status_type\":\"live\",\"rank_scale\":\"one_hundred\"" }
+priv fn links_body(a: Area) -> str { "\"target\":${std.json.encode(if a.page.len() > 0 { a.page } else { a.site })},\"include_subdomains\":${a.scope != "domain"},\"exclude_internal_backlinks\":true,\"backlinks_status_type\":\"live\",\"rank_scale\":\"one_hundred\"" }
 
-pub fn links_question(target: str) -> Question { Question { path: "dataforseo/backlinks/summary/live", rows: 1, why: "Links to $target", body: "[{${links_body(target)},\"internal_list_limit\":10}]" } }
+/// Everything about them together. For a folder DataForSEO can't do that: count those with `link_list_question`.
+pub fn links_question(a: Area) -> Question { Question { path: "dataforseo/backlinks/summary/live", rows: 1, why: "Links to ${a.name()}", body: "[{${links_body(a)},\"internal_list_limit\":10}]" } }
 
 priv fn counts_at(j: Json, path: str) -> Vec<(str, f64)> {
     let out: Vec<(str, f64)> = [(j.key(i), j.num(i, "")) for i in j.items(0, "$RESULT.$path") if j.key(i).len() > 0]
@@ -41,7 +42,7 @@ pub fn read_links(j: Json) -> LinkSum {
     }
 }
 
-/// The past year of its links.
+/// The past year of the links to a whole website.
 pub fn links_past_question(target: str, now: i64) -> Question {
     let c = Civil.of(now)
     Question { path: "dataforseo/backlinks/history/live", keep: 25 * DAY_MS, why: "The past year of links to $target", body: "[{\"target\":${std.json.encode(target)},\"date_from\":\"${c.year - 1}-${two(c.month)}-01\",\"rank_scale\":\"one_hundred\"}]" }
@@ -63,8 +64,8 @@ pub fn read_links_past(j: Json) -> Vec<LinkMonth> {
 @derive(std.Json, Eq)
 pub struct LinkSite { pub site: str = "", pub rank: f64 = 0.0, pub links: f64 = 0.0, pub spam: f64 = 0.0, pub first: str = "", pub broken: f64 = 0.0 }
 
-pub fn link_sites_question(target: str, rows: u64, from: u64) -> Question {
-    Question { path: "dataforseo/backlinks/referring_domains/live", rows, why: "Websites that link to $target", body: "[{${links_body(target)},\"limit\":$rows,\"offset\":$from,\"order_by\":[\"rank,desc\"]}]" }
+pub fn link_sites_question(a: Area, rows: u64, from: u64) -> Question {
+    Question { path: "dataforseo/backlinks/referring_domains/live", rows, why: "Websites that link to ${a.name()}", body: "[{${links_body(a)},\"limit\":$rows,\"offset\":$from,\"order_by\":[\"rank,desc\"]}]" }
 }
 
 pub fn read_link_sites(j: Json) -> Found<LinkSite> {
@@ -89,13 +90,17 @@ pub struct Link {
     pub broken: bool = false
 }
 
-/// The links themselves. With `each`, one from every website.
-pub fn link_list_question(target: str, rows: u64, from: u64, each: bool, broken: bool) -> Question {
+/// The links themselves. With `each`, one from every website. `more` are conditions for them.
+pub fn link_list_question(a: Area, rows: u64, from: u64, each: bool, more: Vec<str>) -> Question {
+    let f = a.in_links("url_to")
+    for x in more { f.push(x.clone()) }
     Question {
-        path: "dataforseo/backlinks/backlinks/live", rows, why: "Links to $target, one by one",
-        body: "[{${links_body(target)},\"limit\":$rows,\"offset\":$from,\"mode\":\"${if each { "one_per_domain" } else { "as_is" }}\",\"order_by\":[\"rank,desc\"]${if broken { ",\"filters\":[\"is_broken\",\"=\",true]" } else { "" }}}]",
+        path: "dataforseo/backlinks/backlinks/live", rows, why: "Links to ${a.name()}, one by one",
+        body: "[{${links_body(a)},\"limit\":$rows,\"offset\":$from,\"mode\":\"${if each { "one_per_domain" } else { "as_is" }}\",\"order_by\":[\"rank,desc\"]${filters_of(f)}}]",
     }
 }
+
+pub const IS_BROKEN: str = "[\"is_broken\",\"=\",true]"
 
 pub fn read_link_list(j: Json) -> Found<Link> {
     Found<Link> { total: j.count(0, "$RESULT.total_count"), rows: [Link {
@@ -108,9 +113,9 @@ pub fn read_link_list(j: Json) -> Found<Link> {
 /// The words of links, or the pages they go to: a name with links, websites and rank.
 pub struct LinkGroup { pub name: str, pub links: f64, pub sites: f64, pub rank: f64, pub broken: f64 }
 
-pub fn anchors_question(target: str, rows: u64) -> Question { Question { path: "dataforseo/backlinks/anchors/live", rows, why: "Words of links to $target", body: "[{${links_body(target)},\"limit\":$rows,\"order_by\":[\"referring_domains,desc\"]}]" } }
+pub fn anchors_question(a: Area, rows: u64) -> Question { Question { path: "dataforseo/backlinks/anchors/live", rows, why: "Words of links to ${a.name()}", body: "[{${links_body(a)},\"limit\":$rows,\"order_by\":[\"referring_domains,desc\"]}]" } }
 
-pub fn linked_pages_question(target: str, rows: u64) -> Question { Question { path: "dataforseo/backlinks/domain_pages_summary/live", rows, why: "Pages of $target with links", body: "[{${links_body(target)},\"limit\":$rows,\"order_by\":[\"referring_domains,desc\"]}]" } }
+pub fn linked_pages_question(a: Area, rows: u64) -> Question { Question { path: "dataforseo/backlinks/domain_pages_summary/live", rows, why: "Pages of ${a.name()} with links", body: "[{${links_body(a)},\"limit\":$rows,\"order_by\":[\"referring_domains,desc\"]${filters_of(a.in_links("url"))}}]" } }
 
 pub fn read_link_groups(j: Json) -> Found<LinkGroup> {
     Found<LinkGroup> { total: j.count(0, "$RESULT.total_count"), rows: [LinkGroup { name: if j.text(i, "url").len() > 0 { j.text(i, "url") } else { j.text(i, "anchor") }, links: j.num(i, "backlinks"), sites: j.num(i, "referring_domains"), rank: j.num(i, "rank"), broken: j.num(i, "broken_backlinks") } for i in j.items(0, "$RESULT.items")] }

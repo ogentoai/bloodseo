@@ -235,7 +235,8 @@ pub fn read_reviews(j: Json) -> Vec<Review> {
 @derive(std.Json, Eq)
 pub struct Posted { pub text: str = "", pub at: str = "", pub url: str = "", pub answers: Vec<str> = [] }
 
-pub fn questions_question(key: str, place: str) -> Question { Question { path: "dataforseo/business_data/google/questions_and_answers/live", secs: 130, why: "Questions on Google Maps: ${clip(key, 50)}", body: "[{\"keyword\":${std.json.encode(coded(key))},$place,\"depth\":20}]" } }
+/// At most `n` of them, 100 at the most. Twenty cost what one call costs.
+pub fn questions_question(key: str, place: str, n: u64) -> Question { Question { path: "dataforseo/business_data/google/questions_and_answers/live", price: .Some(((n + 19) / 20).to_f64() * 0.0054), secs: 130, why: "Questions on Google Maps: ${clip(key, 50)}", body: "[{\"keyword\":${std.json.encode(coded(key))},$place,\"depth\":$n}]" } }
 
 pub fn read_questions(j: Json) -> Vec<Posted> {
     let out: Vec<Posted> = []

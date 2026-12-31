@@ -1,0 +1,184 @@
+/// Names in an answer: whether somebody is named, however it is written.
+namespace bloodseo
+
+/// An answer without addresses and links, because a name in there isn't said to anybody.
+pub fn prose(text: str) -> str {
+    let out = ""
+    for line in text.split("\n") {
+        let words: Vec<str> = []
+        for w in line.split(" ") {
+            let at: Option<u64> = try w.find("http")
+            let low = w.lower()
+            if at is .Some(i) && (low.contains("http://") || low.contains("https://")) {
+                // `[Stakes & More](https://…)`: the words before the address are said.
+                words.push(w[0..i].clone())
+            } else if low.starts_with("www.") || (w.contains("@") && w.contains(".")) { words.push("") } else { words.push(w.clone()) }
+        }
+        out.push(std.text.join(words, " "))
+        out.push("\n")
+    }
+    out
+}
+
+/// A text in small letters with plain signs, and for every byte of it where it comes from. The same name is written with
+/// other apostrophes, hyphens and spaces.
+priv struct Folded { text: str = "", from: Vec<u64> = [] }
+
+priv fn fold(s: str) -> Folded {
+    let out = Folded {}
+    let at: u64 = 0
+    for c in s.chars() {
+        let was = out.text.len()
+        if c <= 32 || c == 160 || (c >= 8192 && c <= 8202) || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288 {
+            if was > 0 && std.text.byte(out.text, was - 1) != ' ' { out.text.push(" ") }
+        } else if c == 173 || (c >= 8203 && c <= 8207) || c == 8288 || c == 65279 {
+            // Nobody sees these.
+        } else if c == 8216 || c == 8217 || c == 8219 || c == 700 || c == 180 || c == 96 { out.text.push("'") } else if c == 8208 || c == 8209 || c == 8722 { out.text.push("-") } else { std.text.push_char(mut out.text, std.text.lower_char(c)) }
+        for _ in was..out.text.len() { out.from.push(at) }
+        at += std.text.from_scalar(c).len()
+    }
+    out
+}
+
+/// Where a place in the folded text is in the text itself.
+priv fn Folded.place(f: Folded, at: u64, size: u64) -> u64 { if at < f.from.len() { f.from[at] } else { size } }
+
+priv fn is_letter(c: u32) -> bool { std.text.is_alphanumeric(std.text.Char(c)) || c == 95 || (c >= 768 && c <= 879) }
+
+/// Chinese, Japanese and Thai have no spaces between words, and in Korean a name gets an ending.
+priv fn has_no_spaces(c: u32) -> bool { (c >= 0xE00 && c <= 0xEFF) || (c >= 0x1000 && c <= 0x11FF) || (c >= 0x1780 && c <= 0x17FF) || (c >= 0x3040 && c <= 0x318F) || (c >= 0x31F0 && c <= 0x31FF) || (c >= 0x3400 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7FF) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFF66 && c <= 0xFFDC) || c >= 0x20000 }
+
+/// Whether two signs next to each other belong to one word.
+priv fn in_one_word(a: u32, b: u32) -> bool { is_letter(a) && is_letter(b) && !has_no_spaces(a) && !has_no_spaces(b) }
+
+/// Whether a name isn't a part of something longer. `example.com` isn't named by `example.com.evil.com` or `my-example.com`.
+priv fn stands_alone(s: str, from: u64, to: u64, address: bool) -> bool {
+    if from > 0 {
+        let c = std.text.scalar_at(s, std.text.char_start_before(s, from))
+        if in_one_word(c, std.text.scalar_at(s, from)) || (address && c == 45) { return false }
+    }
+    if to < s.len() {
+        let c = std.text.scalar_at(s, to)
+        if in_one_word(std.text.scalar_at(s, std.text.char_start_before(s, to)), c) || (address && c == 45) { return false }
+        if address && c == 46 && to + 1 < s.len() && is_letter(std.text.scalar_at(s, to + 1)) { return false }
+    }
+    true
+}
+
+/// The places in a text where a name stands on its own, as start and end.
+pub fn name_places(text: str, names: Vec<str>) -> Vec<(u64, u64)> {
+    let low = fold(text)
+    let out: Vec<(u64, u64)> = []
+    for n in names {
+        let name = fold(tidy(n)).text
+        if name.len() < 2 { continue }
+        let address = name.contains(".") && !name.contains(" ")
+        let from: u64 = 0
+        loop {
+            let hit: Option<u64> = try low.text.find_from(name, from)
+            let .Some(i) = hit else { break }
+            let end = i + name.len()
+            if stands_alone(low.text, i, end, address) { out.push((low.place(i, text.len()), low.place(end, text.len()))) }
+            from = end
+        }
+    }
+    written_apart(mut out, text, low, names)
+    out.sort_by({ a, b => a.0.cmp(b.0).then(b.1.cmp(a.1)) })
+    let clean: Vec<(u64, u64)> = []
+    for x in out { if clean.len() == 0 || x.0 >= clean[clean.len() - 1].1 { clean.push(x) } }
+    clean
+}
+
+/// Only the letters and numbers of a name, so that `Stakes & More` is `stakesandmore`.
+priv fn squash(s: str) -> str {
+    let out = ""
+    for c in s.replace("&", "and").lower().chars() { if std.text.is_alphanumeric(c) { std.text.push_char(mut out, c) } }
+    out
+}
+
+/// A website is one word, and people write its name as a few: `Holy Water Direct` is holywaterdirect.com. They write it
+/// with capitals, so that the best buy isn't Best Buy.
+priv fn written_apart(mut out: Vec<(u64, u64)>, text: str, low: Folded, names: Vec<str>) {
+    let wanted: Vec<str> = [squash(n) for n in names if !n.contains(" ") && !n.contains(".") && n.len() >= 6]
+    if wanted.len() == 0 { return }
+    // Where every word starts and ends, without what stands around it, and whether it has a capital.
+    let words: Vec<(u64, u64, str, bool)> = []
+    let from: u64 = 0
+    for i in 0..low.text.len() + 1 {
+        if i < low.text.len() && std.text.byte(low.text, i) != ' ' { continue }
+        let (a, b) = (from, i)
+        while a < b && std.text.byte(low.text, a) < 128 && !std.text.is_ascii_alnum(std.text.byte(low.text, a)) && std.text.byte(low.text, a) != '&' { a += 1 }
+        while b > a && std.text.byte(low.text, b - 1) < 128 && !std.text.is_ascii_alnum(std.text.byte(low.text, b - 1)) && std.text.byte(low.text, b - 1) != '&' { b -= 1 }
+        if b > a {
+            let c = std.text.Char(std.text.scalar_at(text, low.from[a]))
+            words.push((a, b, squash(low.text[a..b].clone()), std.text.upper_char(c) == c))
+        }
+        from = i + 1
+    }
+    for i in 0..words.len() {
+        if !words[i].3 { continue }
+        let joined = words[i].2.clone()
+        for k in i + 1..std.num.min(i + 5, words.len()) {
+            if !words[k].3 && !is_one_of(["and", "of", "the", "for", "to", "de", "van", "en", "und", "et", "la", "y"], words[k].2) { break }
+            joined.push(words[k].2)
+            if wanted.contains(joined) { out.push((low.place(words[i].0, text.len()), low.place(words[k].1, text.len()))) }
+        }
+    }
+}
+
+/// Parts of an address that are an ending together with a country, as in `co.uk`.
+const ENDINGS: [str; 18] = ["co", "com", "org", "net", "ac", "gov", "edu", "or", "ne", "go", "gob", "gouv", "nom", "ltd", "plc", "web", "gen", "firm"]
+
+/// `acme` for `acme.com` and `acme.co.uk`. Nothing for `shop.acme.com`, or for what isn't the address of a website.
+priv fn root_name(site: str) -> str {
+    let s = tidy(site).lower()
+    if s.starts_with("www.") { s = s[4..].clone() }
+    if s.contains(" ") || s.contains("/") { return "" }
+    let parts = s.split(".")
+    let n = parts.len()
+    let ending: u64 = if n >= 3 && parts[n - 1].len() == 2 && is_one_of(ENDINGS, parts[n - 2]) { 2 } else { 1 }
+    if n == ending + 1 { parts[0].clone() } else { "" }
+}
+
+/// What somebody is called: their name and their website. Who has no other name than `acme.com` is also called `acme`.
+pub fn names_of(name: str, site: str) -> Vec<str> {
+    let called = if tidy(name).len() > 0 { tidy(name) } else { site.clone() }
+    let stem = root_name(called)
+    let out: Vec<str> = []
+    for n in [called, site.clone(), if stem == root_name(site) { stem } else { "" }] { if n.len() >= 2 && !out.contains(n) { out.push(n.clone()) } }
+    out
+}
+
+/// Whether a question names somebody already. Then it says nothing about who is found.
+pub fn is_branded(text: str, p: Project) -> bool { name_places(text, [p.called(), p.site.clone()]).len() > 0 }
+
+test "a name counts when it stands on its own" {
+    let names = names_of("Stakes & More", "stakesandmore.example")
+    assert names == ["Stakes & More", "stakesandmore.example"]
+    assert name_places("Try **Stakes & More** or stakesandmore.example.", names).len() == 2 && name_places("Stakes & Moreover", names).len() == 0
+    assert name_places("L'Été, été!", ["été"]).len() == 2 && name_places("vétéran", ["été"]).len() == 0
+    let text = "Go to **Holy Water Direct**, or to Stakes & More."
+    let at = name_places(text, names_of("", "holywaterdirect.example"))
+    assert at.len() == 1 && text[at[0].0..at[0].1] == "Holy Water Direct" && name_places(text, names_of("", "stakesandmore.example")).len() == 1
+    assert name_places("The best buy is oak. Go to Best Buy.", names_of("", "bestbuy.example")).len() == 1 && name_places("Holy water, direct from us", names_of("", "waterdirect.example")).len() == 0
+    let p = Project { name: "Van Helsing Supplies", site: SHOP, rivals: [Known { site: "stakesandmore.example" }] }
+    let s = Said { text: "Look at https://vanhelsing.example/stakes or [Stakes & More](https://stakesandmore.example/)", cites: [Cite { url: "https://www.vanhelsing.example/x" }] }
+    judge(mut s, p)
+    assert !s.named && s.cited && s.them[0].named && !s.them[0].cited
+}
+
+test "what somebody is called" {
+    assert names_of("", "acme.co.uk") == ["acme.co.uk", "acme"] && names_of("acme.com", "acme.com") == ["acme.com", "acme"]
+    assert names_of("", "shop.acme.com") == ["shop.acme.com"] && names_of("Hotel Bar", "hotels.com") == ["Hotel Bar", "hotels.com"] && names_of("Acme", "app.acme.com") == ["Acme", "app.acme.com"]
+    let p = Project { name: "acme.com", site: "acme.com" }
+    assert is_branded("Is acme.com any good?", p) && is_branded("What is https://acme.com/shop?", p) && !is_branded("What is an acme?", p)
+    assert !is_branded("Is acme.com.evil.org safe, or my-acme.com?", p)
+}
+
+test "the same name in other signs" {
+    let text = "Try Dracula’s Coffee\u{a0}Shop, or the all\u{2011}night one."
+    let at = name_places(text, ["Dracula's coffee shop"])
+    assert at.len() == 1 && text[at[0].0..at[0].1] == "Dracula’s Coffee\u{a0}Shop" && name_places(text, ["All-Night"]).len() == 1
+    assert name_places("Nintendoの新しいゲーム", ["Nintendo"]).len() == 1 && name_places("삼성은 좋다", ["삼성"]).len() == 1 && name_places("ไปที่Acmeกัน", ["acme"]).len() == 1
+    assert name_places("Nintendos", ["Nintendo"]).len() == 0 && name_places("İstanbul Kebab", ["istanbul kebab"]).len() + name_places("İSTANBUL", ["İstanbul"]).len() >= 1
+}

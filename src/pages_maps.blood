@@ -47,7 +47,7 @@ priv fn change_maps(v: View) -> Result<str, str> needs { Vault, Source, std.sys.
             }
         }
         "set" => {
-            let words = lines_of(q.get("words"), 20)
+            let words = lines_of(q.get("words").lower(), 20)
             if words.len() == 0 { return .Err("Type at least one word that people look for.") }
             let first: Option<u64> = try next_id()
             done = try change_map(v.p, { mut m =>
@@ -74,7 +74,7 @@ priv fn change_maps(v: View) -> Result<str, str> needs { Vault, Source, std.sys.
             here = "$here?tab=talk"
         }
         "questions" => {
-            let r: Result<Answered, NoAnswer> = try ask(questions_question(place_key(plan), v.p.market.json()))
+            let r: Result<Answered, NoAnswer> = try ask(questions_question(place_key(plan), v.p.market.json(), 20))
             if r is .Err(e) { return .Err(e.say()) }
             here = "$here?tab=talk"
         }
@@ -97,7 +97,7 @@ priv fn change_maps(v: View) -> Result<str, str> needs { Vault, Source, std.sys.
 priv fn map_cost(what: str, plan: MapPlan) -> f64 {
     match what {
         "find" | "profile" => business_question("x", "").cost()
-        "questions" => questions_question("x", "").cost()
+        "questions" => questions_question("x", "", 20).cost()
         "look" => plan.price()
         "reviews" => reviews_price(REVIEWS_AT_ONCE) * 2.0
         "posts" => posts_price(20)
@@ -108,7 +108,7 @@ priv fn map_cost(what: str, plan: MapPlan) -> f64 {
 /// The plan as somebody filled it in.
 priv fn filled_map(v: View, plan: MapPlan) -> MapPlan needs { std.sys.Clock } {
     let (q, w) = (v.ask.clone(), plan.clone())
-    w.words = [MapWord { word: plain_word(x) } for x in lines_of(q.get("words"), 20)]
+    w.words = [MapWord { word: plain_word(x) } for x in lines_of(q.get("words").lower(), 20)]
     w.size = if is_one_of(["3", "5", "7"], q.get("size")) { q.num("size", 5) } else { 5 }
     w.km = std.f64.clamp(std.num.parse_f64(q.get("km").replace(",", ".").trim()) ?? 1.0, 0.1, 50.0)
     w.phone = q.get("device") != "desktop"
@@ -215,7 +215,7 @@ priv fn reviews_part(v: View, plan: MapPlan) -> str needs { Vault } {
 }
 
 priv fn talk_part(v: View, plan: MapPlan) -> str needs { Vault } {
-    let q = known(questions_question(place_key(plan), v.p.market.json()))
+    let q = known(questions_question(place_key(plan), v.p.market.json(), 20))
     let f = kept_posts(v.p)
     let busy = has_job("posts", v.p.id, 0)
     let out = "<div class=\"halves\"><section><header><h2>Questions</h2>${if q is .Some(a) { asked_at(a.at, v.ask.now) } else { "" }}</header>"

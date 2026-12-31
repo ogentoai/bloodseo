@@ -50,7 +50,7 @@ pub fn read_console(j: Json) -> Vec<ConsoleRow> { [ConsoleRow { keys: j.texts(i,
 
 pub fn ConsoleRow.rate(r: ConsoleRow) -> f64 { if r.shown > 0.0 { r.clicks / r.shown } else { 0.0 } }
 
-pub fn inspect_question(site: str, url: str) -> Question { free_question("google-search-console/v1/urlInspection/index:inspect", "{\"inspectionUrl\":${std.json.encode(url)},\"siteUrl\":${std.json.encode(site)}}", HOUR_MS) }
+pub fn inspect_question(site: str, url: str, lang: str) -> Question { free_question("google-search-console/v1/urlInspection/index:inspect", "{\"inspectionUrl\":${std.json.encode(url)},\"siteUrl\":${std.json.encode(site)}${if lang.len() > 0 { ",\"languageCode\":${std.json.encode(lang)}" } else { "" }}}", HOUR_MS) }
 
 /// What Google says about one page: a verdict, and why.
 pub struct Inspected { pub good: bool, pub state: str, pub crawled: str, pub google: str, pub own: str, pub robots: str, pub fetch: str }

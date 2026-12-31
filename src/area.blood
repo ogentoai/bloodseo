@@ -1,0 +1,173 @@
+/// The part of the web that a question is about: a website with or without its subdomains, one folder of it, or one page.
+namespace bloodseo
+
+@derive(Eq)
+pub struct Area {
+    /// The website, without www.
+    pub site: str = ""
+    /// `/shop`, without a slash at the end, or nothing for all of it.
+    pub path: str = ""
+    /// `subdomains` is with them, and `domain` without. `subfolder` is a folder and everything in it, and `exact_url` one page.
+    pub scope: str = "subdomains"
+    /// The address of one page, the way somebody typed it.
+    pub page: str = ""
+}
+
+pub const SCOPES: [str; 4] = ["exact_url", "subfolder", "domain", "subdomains"]
+
+/// Reads what somebody typed. Without a scope, an address with a path is that folder, and a website is all of it.
+pub fn area_of(typed: str, scope: str) -> Area {
+    let t = typed.trim().clone()
+    let (door, rest): (str, str) = if t.contains("://") { (t.split("://")[0].lower(), t[t.split("://")[0].len() + 3..].clone()) } else { ("https", t.clone()) }
+    // Before the first slash is the website. What comes after a question mark is no path anymore.
+    let whole = rest.split("#")[0].clone()
+    let cut: Option<u64> = try whole.split("?")[0].find("/")
+    let at = cut ?? whole.split("?")[0].len()
+    let (host, tail): (str, str) = (whole[0..at].lower(), whole[at..].clone())
+    let path = tail.split("?")[0].clone()
+    while path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    let s = if is_one_of(SCOPES, scope) && !(scope == "subfolder" && path.len() == 0) { scope.clone() } else if path.len() > 0 { "subfolder" } else { "subdomains" }
+    let a = Area { site: bare_site(t), scope: s.clone() }
+    if s == "subfolder" { a.path = path.clone() }
+    if s == "exact_url" {
+        a.path = if path.len() > 0 { path } else { "/" }
+        a.page = "$door://$host${if tail.starts_with("/") { "" } else { "/" }}$tail"
+    }
+    a
+}
+
+/// `example.com/shop`
+pub fn Area.name(a: Area) -> str { "${a.site}${a.path}" }
+
+/// Whether it is only a part of a website.
+pub fn Area.is_part(a: Area) -> bool { a.path.len() > 0 }
+
+/// What DataForSEO reads as itself, and not as a sign for anything.
+priv fn plainly(s: str) -> str { s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") }
+
+priv fn is_like(field: str, pattern: str) -> str { "[\"$field\",\"like\",${std.json.encode(pattern)}]" }
+
+/// Conditions for a field with a whole address in it, on the website with and without www.
+priv fn Area.address_is(a: Area, field: str, ends: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for host in [a.site.clone(), "www.${a.site}"] { for end in ends { out.push(is_like(field, "%://${plainly(host)}$end")) } }
+    "[${std.text.join(out, ",\"or\",")}]"
+}
+
+/// The conditions for a list of keywords that this part is found for. DataForSEO itself only knows whole websites.
+pub fn Area.in_rankings(a: Area) -> Vec<str> {
+    if a.scope == "subdomains" { return [] }
+    let (site, at) = ("ranked_serp_element.serp_item.domain", "ranked_serp_element.serp_item.relative_url")
+    let out: Vec<str> = ["[\"$site\",\"in\",${words_json([a.site.clone(), "www.${a.site}"])}]"]
+    let p = plainly(a.path)
+    if a.scope == "subfolder" { out.push("[[\"$at\",\"=\",${std.json.encode(a.path)}],\"or\",${is_like(at, "$p/%")},\"or\",${is_like(at, "$p?%")}]") }
+    if a.scope == "exact_url" { out.push("[[\"$at\",\"in\",${words_json([a.path.clone(), "${a.path}/"])}],\"or\",${is_like(at, "$p?%")},\"or\",${is_like(at, "$p/?%")}]") }
+    out
+}
+
+/// The same for a list of pages.
+pub fn Area.in_pages(a: Area) -> Vec<str> {
+    let p = plainly(a.path)
+    match a.scope {
+        "domain" => [a.address_is("page_address", ["/%"])]
+        "subfolder" => [a.address_is("page_address", [p.clone(), "$p/%"])]
+        "exact_url" => [a.address_is("page_address", [p.clone(), "$p/"])]
+        _ => []
+    }
+}
+
+/// The same for links, where `field` is the address that they go to. Only a folder needs it.
+pub fn Area.in_links(a: Area, field: str) -> Vec<str> {
+    let p = plainly(a.path)
+    if a.scope == "subfolder" { [a.address_is(field, [p.clone(), "$p/%"])] } else { [] }
+}
+
+/// Conditions that all have to be true, as a part of a question.
+pub fn filters_of(list: Vec<str>) -> str { if list.len() == 0 { "" } else if list.len() == 1 { ",\"filters\":[${list[0]}]" } else { ",\"filters\":[${std.text.join(list, ",\"and\",")}]" } }
+
+/// How many conditions there are in a list of them. DataForSEO takes eight.
+pub fn count_filters(list: Vec<str>) -> u64 {
+    let n: u64 = 0
+    for x in list { n += x.count("\",\"like\",") + x.count("\",\"not_like\",") + x.count("\",\"in\",") + x.count("\",\"=\",") + x.count("\",\">=\",") + x.count("\",\"<=\",") + x.count("\",\"<\",") }
+    n
+}
+
+/// Whether something fits the filters of a question. The demo answers with this the way DataForSEO does. `get` gives the
+/// value of a field.
+pub fn fits_filters(j: Json, at: u64, get: str -> str) -> bool {
+    let parts = j.items(at, "")
+    if parts.len() == 0 { return true }
+    if j.items(parts[0], "").len() == 0 { return fits_filter(j, at, get(j.text(at, "0"))) }
+    let out = fits_filters(j, parts[0], get)
+    let i: u64 = 1
+    while i + 1 < parts.len() {
+        let next = fits_filters(j, parts[i + 1], get)
+        out = if j.text(parts[i], "") == "or" { out || next } else { out && next }
+        i += 2
+    }
+    out
+}
+
+priv fn fits_filter(j: Json, at: u64, has: str) -> bool {
+    let want = if j.kind(at, "2") == .Yes { "true" } else if j.text(at, "2").len() > 0 { j.text(at, "2") } else if j.maybe(at, "2") is .Some(n) { show_num(n) } else { "false" }
+    let (x, y): (f64, f64) = (std.num.parse_f64(has) ?? 0.0, j.num(at, "2"))
+    match j.text(at, "1") {
+        "=" => has == want
+        "<>" => has != want
+        "in" => j.texts(at, "2").contains(has)
+        "like" | "ilike" => is_alike(has.lower(), want.lower())
+        "not_like" => !is_alike(has.lower(), want.lower())
+        ">=" => x >= y
+        "<=" => x <= y
+        ">" => x > y
+        "<" => x < y
+        _ => true
+    }
+}
+
+/// A pattern in which `%` is anything, and `\%` is that sign itself.
+priv fn is_alike(text: str, pattern: str) -> bool {
+    let parts: Vec<str> = [""]
+    let quoted = false
+    for c in pattern.chars() {
+        if quoted || (c != 37 && c != 92) {
+            let last = parts.len() - 1
+            std.text.push_char(mut parts[last], c)
+            quoted = false
+        } else if c == 92 { quoted = true } else { parts.push("") }
+    }
+    if parts.len() == 1 { return text == parts[0] }
+    let last = parts[parts.len() - 1].clone()
+    if !text.starts_with(parts[0]) || !text.ends_with(last) || text.len() < parts[0].len() + last.len() { return false }
+    let from = parts[0].len()
+    for i in 1..parts.len() - 1 {
+        let hit: Option<u64> = try text.find_from(parts[i], from)
+        let .Some(k) = hit else { return false }
+        from = k + parts[i].len()
+    }
+    from + last.len() <= text.len()
+}
+
+test "a part of a website" {
+    assert area_of("https://www.Example.com/", "") == (Area { site: "example.com" })
+    let a = area_of("example.com/Shop/?x=1#top", "")
+    assert a.name() == "example.com/Shop" && a.scope == "subfolder" && a.is_part()
+    assert area_of("example.com/shop", "subdomains") == (Area { site: "example.com" }) && area_of("example.com", "subfolder").scope == "subdomains"
+    let p = area_of("http://www.example.com/shop/?x=1#top", "exact_url")
+    assert p.page == "http://www.example.com/shop/?x=1" && p.path == "/shop" && p.site == "example.com" && area_of("example.com", "exact_url").page == "https://example.com/"
+    assert area_of("example.com?x=/y", "").site == "example.com" && !area_of("example.com?x=1", "").is_part()
+}
+
+test "filters for a part of a website" {
+    let on: fn(Vec<str>, str, str) -> bool = { list, field, value =>
+        let j = Json.read("{\"x\":1${filters_of(list)}}") ?? Json {}
+        fits_filters(j, j.find(0, "filters") ?? 0, { f => if f.ends_with(field) { value.clone() } else if f.ends_with("domain") { "www.example.com" } else { "" } })
+    }
+    let a = area_of("example.com/a_b", "")
+    for (x, yes) in [("/a_b", true), ("/a_b/c", true), ("/a_b?x=1", true), ("/a_bc", false), ("/axb/c", false), ("/x/a_b/", false)] { assert on(a.in_rankings(), "relative_url", x) == yes }
+    for (x, yes) in [("https://www.example.com/a_b", true), ("http://example.com/a_b/c", true), ("https://shop.example.com/a_b/c", false), ("https://example.com/a_bc", false)] { assert on(a.in_links("url_to"), "url_to", x) == yes && on(a.in_pages(), "page_address", x) == yes }
+    let p = area_of("example.com/a", "exact_url")
+    for (x, yes) in [("/a", true), ("/a/", true), ("/a/?x", true), ("/a?x", true), ("/a/b", false)] { assert on(p.in_rankings(), "relative_url", x) == yes }
+    assert count_filters(a.in_rankings()) == 4 && count_filters(a.in_links("url_to")) == 4 && area_of("example.com", "").in_rankings().len() == 0 && count_filters(area_of("example.com", "domain").in_rankings()) == 1
+    assert is_alike("100% ash", "100\\%%") && !is_alike("1000 ash", "100\\%%") && is_alike("abcabc", "%abc") && !is_alike("abc", "%abc%c")
+}

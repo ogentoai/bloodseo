@@ -267,6 +267,13 @@ pub fn tool_save_keywords(c: Call) -> str needs { Vault } fails { NoAnswer } {
             w.ads = c.a.maybe(i, "competition")
             w.hard = c.a.maybe(i, "keywordDifficulty")
             w.intent = c.a.text(i, "intent").replace("unknown", "")
+            let past = [(c.a.count(k, "year") * 12 + c.a.count(k, "month"), c.a.num(k, "searchVolume")) for k in c.a.items(i, "monthlySearches")]
+            past.sort_by({ a, b => a.0.cmp(b.0) })
+            if past.len() > 12 { past = [past[k] for k in past.len() - 12..past.len()] }
+            if past.len() > 0 && past[0].0 > 0 {
+                w.months = [x.1 for x in past]
+                w.month = (past[0].0 - 1) % 12
+            }
         } }
     }
     let tags: Vec<str> = [clip(tidy(t), 40) for t in c.a.texts(0, "tags")]
@@ -275,9 +282,12 @@ pub fn tool_save_keywords(c: Call) -> str needs { Vault } fails { NoAnswer } {
         let names: Vec<str> = [w.word.clone() for w in words]
         let _: Option<()> = try change<Vec<Saved>, ()>(c.p.file("words.json"), [], { mut all => for i in 0..all.len() { if names.contains(all[i].w.word) && all[i].market == m { all[i].tags = [] } } })
     }
+    let was: Vec<str> = [s.w.word.clone() for s in saved_words(c.p) if s.market == m]
     let n: Option<u64> = try save_words(c.p, words, tags, m, c.now)
     let fresh = kept(n)?
-    "${count_of(fresh, "keyword is", "keywords are")} new, and ${words.len() - fresh} were saved already. They are on ${c.home}/${c.p.id}/saved."
+    let old = words.count({ w => was.contains(w.word) })
+    let left = words.len() - std.num.min(fresh + old, words.len())
+    "${count_of(fresh, "keyword is", "keywords are")} new${if old > 0 { ", and $old were saved already" } else { "" }}${if left > 0 { ". $left were left out: empty, twice in the list, or longer than 200 characters" } else { "" }}. They are on ${c.home}/${c.p.id}/saved."
 }
 
 pub fn tool_metrics(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
@@ -285,21 +295,19 @@ pub fn tool_metrics(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } f
     for x in c.a.texts(0, "keywords") { if !words.contains(plain_word(x)) && words.len() < 700 { words.push(plain_word(x)) } }
     if words.len() == 0 { fail no("Give at least one keyword.") }
     let m = c.market("")
-    let q = overview_question(words, m)
-    if c.yes("includeClickstreamData", false) {
-        q.body = q.body.replace("\"include_serp_info\":true", "\"include_serp_info\":true,\"include_clickstream_data\":true")
-        q.price = .Some(q.cost() * 2.0)
+    let answers: Vec<Json> = []
+    let have: Vec<str> = []
+    for x in numbers_questions(words, m) {
+        let q = x.clone()
+        if c.yes("includeClickstreamData", false) && q.body.contains("\"include_serp_info\":true") {
+            q.body = q.body.replace("\"include_serp_info\":true", "\"include_serp_info\":true,\"include_clickstream_data\":true")
+            q.price = .Some(q.cost() * 2.0)
+        }
+        let j = c.ask(q)?
+        for w in if q.path.contains("google_ads") { read_volumes(j) } else { read_overview(j) } { if !have.contains(w.word) { have.push(w.word.clone()) } }
+        answers.push(j)
     }
-    let list = read_overview(c.ask(q)?)
-    if m.place.len() > 0 {
-        let local = read_volumes(c.ask(volume_question(words, m))?)
-        for w in mut list { for l in local { if l.word == w.word {
-            w.volume = l.volume
-            w.cpc = l.cpc
-            w.ads = l.ads
-            w.months = l.months.clone()
-        } } }
-    }
+    let list = [w.clone() for w in read_numbers(answers, words, m) if have.contains(w.word)]
     let by = c.text("sortBy")
     list.sort_by({ a, b =>
         let (x, y) = match by { "keyword_difficulty" => (b.hard ?? 101.0, a.hard ?? 101.0), "cpc" => (a.cpc ?? -1.0, b.cpc ?? -1.0), "competition" => (a.ads ?? -1.0, b.ads ?? -1.0), _ => (a.volume ?? -1.0, b.volume ?? -1.0) }
@@ -313,7 +321,7 @@ pub fn tool_metrics(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } f
         if months { r.push(std.text.join([show_num(x) for x in w.months], ",")) }
         rows.push(r)
     }
-    "${sheet("$WORD_HEAD${if months { " | monthlySearches, the oldest first" } else { "" }}", rows)}${if missing.len() > 0 { "\n\nNothing is known about: ${std.text.join(missing, ", ")}" } else { "" }}"
+    "${if country(m.country).full { "" } else { "About ${country(m.country).name} DataForSEO only knows how often something is searched and what a click costs. There is no difficulty, no intent, and research_keywords doesn't work there.\n\n" }}${sheet("$WORD_HEAD${if months { " | monthlySearches, the oldest first" } else { "" }}", rows)}${if missing.len() > 0 { "\n\nNothing is known about: ${std.text.join(missing, ", ")}" } else { "" }}"
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -382,22 +390,26 @@ pub fn tool_locations(mut c: Call) -> str needs { Vault, Source, std.sys.Clock }
 // ---------------------------------------------------------------------------------------------------------
 // Websites
 
-/// A website or a page, as the scope of a call wants it.
-priv fn Call.target(c: Call, key: str) -> str fails { NoAnswer } {
-    let t = target_of(c.text(key))
-    if t.len() == 0 { fail no("$key is missing.") }
-    if c.text("scope") == "domain" || c.text("scope") == "subdomains" { bare_site(t) } else { t }
+/// The part of the web that a call is about.
+priv fn Call.area(c: Call, key: str) -> Area fails { NoAnswer } {
+    let scope = c.text("scope")
+    // An older name for the same.
+    if scope.len() == 0 && c.has("includeSubdomains") { scope = if c.yes("includeSubdomains", true) { "subdomains" } else { "domain" } }
+    let a = area_of(c.text(key), scope)
+    if a.site.len() == 0 { fail no("$key is missing.") }
+    if scope == "subfolder" && !a.is_part() { fail no("The scope subfolder needs a path, such as example.com/blog.") }
+    a
 }
 
 pub fn tool_domain(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
-    let t = c.target("domain")?
+    let a = c.area("domain")?
     let m = c.market("")
-    let s = read_standing(c.ask(standing_question(t, m))?)
-    let r = read_ranked(c.ask(ranked_question(t, m, Wanted { rows: 100 }))?)
-    if s.words == 0.0 { return "$t isn't found for anything in ${m.name()} that DataForSEO knows of." }
+    let s = read_standing(c.ask(standing_question(a.site, m))?)
+    let r = read_ranked(c.ask(ranked_question(a, m, Wanted { rows: 100 }))?)
+    if s.words == 0.0 { return "${a.site} isn't found for anything in ${m.name()} that DataForSEO knows of." }
     let rows: Vec<Vec<str>> = [["${x.place}", x.w.word.clone(), maybe_text(x.w.volume), show_num(x.visits.round()), x.url.clone()] for x in r.rows]
     if rows.len() > 25 { rows.truncate(25) }
-    "$t in ${m.name()}, estimates:\norganicTraffic: ${show_num(s.visits.round())} visits a month\norganicKeywords: ${show_num(s.words)}\ntrafficValue: ${show_num(s.worth.round())} dollars a month as ads\npositions: ${show_num(s.places[0])} first, ${show_num(s.places[1])} in 2-3, ${show_num(s.places[2])} in 4-10, ${show_num(s.places[3])} in 11-20, ${show_num(s.places[4])} lower\nchanges: ${show_num(s.fresh)} new, ${show_num(s.up)} up, ${show_num(s.down)} down, ${show_num(s.lost)} lost\n\nThe keywords that bring most:\n${sheet("position | keyword | searchVolume | trafficEstimate | url", rows)}"
+    "target: ${a.name()}, scope: ${a.scope}, in ${m.name()}. Estimates${if a.scope == "subdomains" { "" } else { " of all of ${a.site} with its subdomains, because DataForSEO sums up nothing smaller" }}:\norganicTraffic: ${show_num(s.visits.round())} visits a month\norganicKeywords: ${show_num(s.words)}\ntrafficValue: ${show_num(s.worth.round())} dollars a month as ads\npositions: ${show_num(s.places[0])} first, ${show_num(s.places[1])} in 2-3, ${show_num(s.places[2])} in 4-10, ${show_num(s.places[3])} in 11-20, ${show_num(s.places[4])} lower\nchanges: ${show_num(s.fresh)} new, ${show_num(s.up)} up, ${show_num(s.down)} down, ${show_num(s.lost)} lost\n\nBest keywords${if a.scope == "subdomains" { "" } else { " of ${a.name()} only, of ${with_commas(r.total)}" }}:\n${sheet("position | keyword | searchVolume | trafficEstimate | url", rows)}"
 }
 
 const RANKED_HEAD: str = "position | keyword | searchVolume | keywordDifficulty | cpc | intent | trafficEstimate | previousPosition | url"
@@ -405,22 +417,22 @@ const RANKED_HEAD: str = "position | keyword | searchVolume | keywordDifficulty 
 priv fn ranked_row(x: Ranked) -> Vec<str> { ["${x.place}", x.w.word.clone(), maybe_text(x.w.volume), maybe_text(x.w.hard), if x.w.cpc is .Some(p) { digits(p, 2) } else { "unknown" }, x.w.intent.clone(), show_num(x.visits.round()), if x.was > 0 { "${x.was}" } else { "none" }, x.url.clone()] }
 
 pub fn tool_domain_words(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
-    let t = c.target("domain")?
-    let r = read_ranked(c.ask(ranked_question(t, c.market(""), Wanted { rows: 200, by: "volume" }))?)
-    "$t is found for ${with_commas(r.total)} keywords. The most searched ones:\n${sheet(RANKED_HEAD, [ranked_row(x) for x in r.rows])}"
+    let a = c.area("domain")?
+    let r = read_ranked(c.ask(ranked_question(a, c.market(""), Wanted { rows: 200, by: "volume" }))?)
+    "${a.name()} (scope: ${a.scope}) is found for ${with_commas(r.total)} keywords. The most searched ones:\n${sheet(RANKED_HEAD, [ranked_row(x) for x in r.rows])}"
 }
 
 pub fn tool_ranked(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
-    let t = c.target("target")?
+    let a = c.area("target")?
     let by = match c.text("sortBy") { "rank" => "place", "search_volume" => "volume", _ => "visits" }
-    let q = ranked_question(t, c.market(""), Wanted { rows: std.num.clamp(c.count("limit", 50), 1, 100), from: c.count("offset", 0), by, worst: c.count("maxRank", 0), least: c.count("minSearchVolume", 0) })
+    let q = ranked_question(a, c.market(""), Wanted { rows: std.num.clamp(c.count("limit", 50), 1, 100), from: c.count("offset", 0), by, worst: c.count("maxRank", 0), least: c.count("minSearchVolume", 0) })
     let kinds = c.a.texts(0, "resultTypes")
     if kinds.len() > 0 { q.body = q.body.replace("\"item_types\":[\"organic\"]", "\"item_types\":${words_json(kinds)}") }
     if c.text("sortBy") == "cpc" { q.body = q.body.replace("ranked_serp_element.serp_item.etv,desc", "keyword_data.keyword_info.cpc,desc") }
     let r = read_ranked(c.ask(q)?)
     let not: Vec<str> = [x.lower() for x in c.a.texts(0, "excludeBrandTerms")]
     let rows: Vec<Vec<str>> = [ranked_row(x) for x in r.rows if !not.any({ n => x.w.word.contains(n) })]
-    "$t is found for ${with_commas(r.total)} keywords like this.\n${sheet(RANKED_HEAD, rows)}"
+    "${a.name()} (scope: ${a.scope}) is found for ${with_commas(r.total)} keywords like this.\n${sheet(RANKED_HEAD, rows)}"
 }
 
 pub fn tool_serp_competitors(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
@@ -428,7 +440,11 @@ pub fn tool_serp_competitors(mut c: Call) -> str needs { Vault, Source, std.sys.
     if words.len() == 0 { fail no("Give at least one keyword.") }
     if words.len() > 100 { words.truncate(100) }
     let not: Vec<str> = [bare_site(x) for x in c.a.texts(0, "excludeDomains")]
-    let list = read_found_for(c.ask(found_for_question(words, c.market(""), std.num.clamp(c.count("limit", 20), 1, 100)))?)
+    let q = found_for_question(words, c.market(""), std.num.clamp(c.count("limit", 50), 1, 100))
+    let kinds = c.a.texts(0, "resultTypes")
+    if kinds.len() == 0 { kinds = ["organic", "local_pack"] }
+    q.body = q.body.replace("\"item_types\":[\"organic\"]", "\"item_types\":${words_json(kinds)}${if c.has("includeSubdomains") { ",\"include_subdomains\":${c.yes("includeSubdomains", true)}" } else { "" }}${if c.count("offset", 0) > 0 { ",\"offset\":${c.count("offset", 0)}" } else { "" }}")
+    let list = read_found_for(c.ask(q)?)
     list.retain({ x => !not.any({ n => is_on(x.0, n) }) })
     let by = c.text("sortBy")
     list.sort_by({ a, b =>
@@ -442,25 +458,36 @@ pub fn tool_serp_competitors(mut c: Call) -> str needs { Vault, Source, std.sys.
 // Links
 
 pub fn tool_links(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
-    let t = c.target("target")?
-    let s = read_links(c.ask(links_question(t))?)
+    let a = c.area("target")?
+    let t = if a.page.len() > 0 { a.page.clone() } else { a.name() }
+    if a.scope == "subfolder" {
+        // DataForSEO sums up websites and pages, and no folders. So these are counted.
+        let sites = read_link_list(c.ask(link_list_question(a, 50, 0, true, []))?)
+        let all = read_link_list(c.ask(link_list_question(a, 1, 0, false, []))?)
+        return "target: $t, scope: subfolder. For a folder there are counts only.\nbacklinks: ${with_commas(all.total)}\nreferringDomains: ${with_commas(sites.total)}\n\nThe best link of each of the first websites:\n${sheet("domain | urlFrom | urlTo | anchor | rank | firstSeen", [[l.site.clone(), l.from.clone(), l.to.clone(), clip(l.anchor, 90), show_num(l.rank), day_of(l.first)] for l in sites.rows])}"
+    }
+    let s = read_links(c.ask(links_question(a))?)
     if s.links == 0.0 { return "Nobody links to $t yet, as far as DataForSEO knows." }
-    let sites = read_link_sites(c.ask(link_sites_question(t, 50, 0))?)
-    let past: Option<Json> = try c.ask(links_past_question(t, c.now))
+    let sites = read_link_sites(c.ask(link_sites_question(a, 50, 0))?)
     let line = ""
-    if past is .Some(j) { for m in read_links_past(j) { line.push("\n${iso_day(m.at)} | ${show_num(m.links)} | ${show_num(m.sites)} | ${show_num(m.rank)}") } }
+    if a.scope != "exact_url" {
+        let past: Option<Json> = try c.ask(links_past_question(a.site, c.now))
+        if past is .Some(j) { for m in read_links_past(j) { line.push("\n${iso_day(m.at)} | ${show_num(m.links)} | ${show_num(m.sites)} | ${show_num(m.rank)}") } }
+    }
     let spam = c.yes("hideSpam", false)
     let rows: Vec<Vec<str>> = [[x.site.clone(), show_num(x.rank), show_num(x.links), show_num(x.spam), day_of(x.first)] for x in sites.rows if !spam || x.spam < 50.0]
-    "$t\nrank: ${show_num(s.rank)} of 100\nbacklinks: ${show_num(s.links)}\nreferringDomains: ${show_num(s.sites)}, of which nofollow only: ${show_num(s.nofollow_sites)}\nspamScore: ${show_num(s.spam)} of 100\nbrokenBacklinks: ${show_num(s.broken)}, to ${show_num(s.broken_pages)} pages that are gone\n\nReferring domains by rank:\n${sheet("domain | rank | backlinks | spamScore | firstSeen", rows)}${if line.len() > 0 { "\n\nThe past year:\ndate | backlinks | referringDomains | rank$line" } else { "" }}"
+    "target: $t, scope: ${a.scope}\nrank: ${show_num(s.rank)} of 100\nbacklinks: ${show_num(s.links)}\nreferringDomains: ${show_num(s.sites)}\nreferringDomainsWithNofollow: ${show_num(s.nofollow_sites)}, which have at least one nofollow link to it\nspamScore: ${show_num(s.spam)} of 100\nbrokenBacklinks: ${show_num(s.broken)}, to ${show_num(s.broken_pages)} pages that are gone\n\nReferring domains by rank:\n${sheet("domain | rank | backlinks | spamScore | firstSeen", rows)}${if line.len() > 0 { "\n\nThe past year of all of ${a.site}:\ndate | backlinks | referringDomains | rank$line" } else { "" }}"
 }
 
 pub fn tool_link_list(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
-    let t = c.target("target")?
+    let a = c.area("target")?
     let size = std.num.clamp(c.count("pageSize", 100), 1, 1000)
     let from: u64 = std.num.parse_u64(c.text("cursor")) ?? (std.num.max(c.count("page", 1), 1) - 1) * size
-    let q = link_list_question(t, size, from, c.text("mode") != "as_is", false)
     let status = c.text("status")
-    if status == "lost" || status == "all" { q.body = q.body.replace("\"backlinks_status_type\":\"live\"", "\"backlinks_status_type\":\"$status\"") }
+    if c.a.yes(0, "filters.hideLost") {
+        if status == "lost" { fail no("Leave hideLost out to see links that are lost.") }
+        status = "live"
+    }
     let f: Vec<str> = []
     for (key, field, how) in LINK_FILTERS { if c.a.maybe(0, "filters.$key") is .Some(x) { f.push("[\"$field\",\"$how\",${show_num(x)}]") } }
     if c.a.text(0, "filters.include").len() > 0 { f.push("[\"url_from\",\"like\",${std.json.encode("%${c.a.text(0, "filters.include")}%")}]") }
@@ -469,12 +496,15 @@ pub fn tool_link_list(mut c: Call) -> str needs { Vault, Source, std.sys.Clock }
     match c.a.text(0, "filters.linkType") { "dofollow" => f.push("[\"dofollow\",\"=\",true]"), "nofollow" => f.push("[\"dofollow\",\"=\",false]"), _ => {} }
     if c.a.yes(0, "filters.hideBroken") { f.push("[\"is_broken\",\"=\",false]") }
     if c.yes("hideSpam", false) { f.push("[\"backlink_spam_score\",\"<\",50]") }
-    if f.len() > 0 { q.body = q.body.replace("\"order_by\"", "\"filters\":[${std.text.join(f, ",\"and\",")}],\"order_by\"") }
+    let mine = count_filters(a.in_links("url_to"))
+    if f.len() + mine > 8 { fail no("DataForSEO takes eight filters at a time${if mine > 0 { ", and a folder needs $mine of them" } else { "" }}. Use fewer.") }
+    let q = link_list_question(a, size, from, c.text("mode") != "as_is", f)
+    if status == "lost" || status == "all" { q.body = q.body.replace("\"backlinks_status_type\":\"live\"", "\"backlinks_status_type\":\"$status\"") }
     let order = match c.text("sortField") { "domainRank" => "domain_from_rank", "pageAuthority" => "page_from_rank", "spamScore" => "backlink_spam_score", "firstSeen" => "first_seen", _ => "rank" }
     q.body = q.body.replace("\"order_by\":[\"rank,desc\"]", "\"order_by\":[\"$order,${if c.text("sortOrder") == "asc" { "asc" } else { "desc" }}\"]")
     let r = read_link_list(c.ask(q)?)
     let more = from + r.rows.len() < r.total
-    "${with_commas(r.total)} backlinks fit. backlinks.hasMore: $more${if more { ", cursor: ${from + r.rows.len()}" } else { "" }}\n${sheet("domainFrom | urlFrom | title | anchor | urlTo | rank | spamScore | dofollow | broken | new | firstSeen", [[l.site.clone(), l.from.clone(), clip(l.title, 90), clip(l.anchor, 90), l.to.clone(), show_num(l.rank), show_num(l.spam), "${l.follow}", "${l.broken}", "${l.fresh}", day_of(l.first)] for l in r.rows])}"
+    "target: ${if a.page.len() > 0 { a.page } else { a.name() }}, scope: ${a.scope}. ${with_commas(r.total)} backlinks fit. backlinks.hasMore: $more${if more { ", cursor: ${from + r.rows.len()}" } else { "" }}\n${sheet("domainFrom | urlFrom | title | anchor | urlTo | rank | spamScore | dofollow | broken | new | lost | firstSeen", [[l.site.clone(), l.from.clone(), clip(l.title, 90), clip(l.anchor, 90), l.to.clone(), show_num(l.rank), show_num(l.spam), "${l.follow}", "${l.broken}", "${l.fresh}", "${l.lost}", day_of(l.first)] for l in r.rows])}"
 }
 
 const LINK_FILTERS: [(str, str, str); 8] = [

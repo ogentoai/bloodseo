@@ -125,101 +125,7 @@ priv fn add_cite(mut s: Said, url: str, title: str) {
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// Names in an answer
-
-/// An answer without addresses and links, because a name in there isn't said to anybody.
-priv fn prose(text: str) -> str {
-    let out = ""
-    for line in text.split("\n") {
-        let words: Vec<str> = []
-        for w in line.split(" ") {
-            let at: Option<u64> = try w.find("http")
-            let low = w.lower()
-            if at is .Some(i) && (low.contains("http://") || low.contains("https://")) {
-                // `[Stakes & More](https://…)`: the words before the address are said.
-                words.push(w[0..i].clone())
-            } else if low.starts_with("www.") || (w.contains("@") && w.contains(".")) { words.push("") } else { words.push(w.clone()) }
-        }
-        out.push(std.text.join(words, " "))
-        out.push("\n")
-    }
-    out
-}
-
-priv fn is_letter(s: str, at: u64) -> bool {
-    for c in s[at..].chars() { return std.text.is_alphanumeric(c) || c == 95 }
-    false
-}
-
-/// The places in a text where a name stands on its own, as start and end.
-pub fn name_places(text: str, names: Vec<str>) -> Vec<(u64, u64)> {
-    let low = text.lower()
-    let out: Vec<(u64, u64)> = []
-    // Small letters can take another number of bytes. Then the places don't fit, but a yes or no still does.
-    for n in names {
-        let name = tidy(n).lower()
-        if name.len() < 2 { continue }
-        let from: u64 = 0
-        loop {
-            let hit: Option<u64> = try low.find_from(name, from)
-            let .Some(i) = hit else { break }
-            let end = i + name.len()
-            let before = if i == 0 { false } else {
-                let k = i - 1
-                while k > 0 && !low.is_char_boundary(k) { k -= 1 }
-                is_letter(low, k)
-            }
-            if !before && !(end < low.len() && is_letter(low, end)) { out.push((i, end)) }
-            from = end
-        }
-    }
-    written_apart(mut out, text, names)
-    out.sort_by({ a, b => a.0.cmp(b.0).then(b.1.cmp(a.1)) })
-    let clean: Vec<(u64, u64)> = []
-    for x in out { if clean.len() == 0 || x.0 >= clean[clean.len() - 1].1 { clean.push(x) } }
-    clean
-}
-
-/// Only the letters and numbers of a name, so that `Stakes & More` is `stakesandmore`.
-priv fn squash(s: str) -> str {
-    let out = ""
-    for c in s.replace("&", "and").lower().chars() { if std.text.is_alphanumeric(c) { std.text.push_char(mut out, c) } }
-    out
-}
-
-/// A website is one word, and people write its name as a few: `Holy Water Direct` is holywaterdirect.com.
-priv fn written_apart(mut out: Vec<(u64, u64)>, text: str, names: Vec<str>) {
-    let wanted: Vec<str> = [squash(n) for n in names if !n.contains(" ") && !n.contains(".") && n.len() >= 6]
-    if wanted.len() == 0 { return }
-    // Where every word starts and ends, without what stands around it.
-    let words: Vec<(u64, u64, str)> = []
-    let from: u64 = 0
-    for i in 0..text.len() + 1 {
-        if i < text.len() && !std.text.is_ascii_space(std.text.byte(text, i)) { continue }
-        if i > from {
-            let (a, b) = (from, i)
-            while a < b && std.text.byte(text, a) < 128 && !std.text.is_ascii_alnum(std.text.byte(text, a)) && std.text.byte(text, a) != '&' { a += 1 }
-            while b > a && std.text.byte(text, b - 1) < 128 && !std.text.is_ascii_alnum(std.text.byte(text, b - 1)) && std.text.byte(text, b - 1) != '&' { b -= 1 }
-            if b > a { words.push((a, b, squash(text[a..b].clone()))) }
-        }
-        from = i + 1
-    }
-    for i in 0..words.len() {
-        let joined = ""
-        for k in i..std.num.min(i + 5, words.len()) {
-            joined.push(words[k].2)
-            if k > i && wanted.contains(joined) { out.push((words[i].0, words[k].1)) }
-        }
-    }
-}
-
-/// What somebody is called: their name, their website, and the first part of it.
-pub fn names_of(name: str, site: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let stem = site.split(".")[0].clone()
-    for n in [name.clone(), site.clone(), if site.split(".").len() <= 3 { stem } else { "" }] { if n.len() >= 2 && !out.contains(n) { out.push(n.clone()) } }
-    out
-}
+// Who is in an answer
 
 /// Marks in an answer who is named and who is a source.
 pub fn judge(mut s: Said, p: Project) {
@@ -556,20 +462,6 @@ pub fn named_share(list: Vec<Said>, site: str) -> f64 {
         if if site.len() == 0 { s.named } else { s.them.any({ t => t.site == site && t.named }) } { hit += 1.0 }
     }
     if n == 0.0 { 0.0 } else { hit / n * 100.0 }
-}
-
-test "a name counts when it stands on its own" {
-    let names = names_of("Stakes & More", "stakesandmore.example")
-    assert names == ["Stakes & More", "stakesandmore.example", "stakesandmore"]
-    assert name_places("Try **Stakes & More** or stakesandmore.example.", names).len() == 2 && name_places("Stakes & Moreover", names).len() == 0
-    assert name_places("L'Été, été!", ["été"]).len() == 2 && name_places("vétéran", ["été"]).len() == 0
-    let text = "Go to **Holy Water Direct**, or to Stakes & More."
-    let at = name_places(text, names_of("", "holy-water-direct.example"))
-    assert at.len() == 1 && text[at[0].0..at[0].1] == "Holy Water Direct" && name_places(text, names_of("", "stakesandmore.example")).len() == 1 && name_places("Holy water, direct from us", names_of("", "waterdirect.example")).len() == 1
-    let p = Project { name: "Van Helsing Supplies", site: SHOP, rivals: [Known { site: "stakesandmore.example" }] }
-    let s = Said { text: "Look at https://vanhelsing.example/stakes or [Stakes & More](https://stakesandmore.example/)", cites: [Cite { url: "https://www.vanhelsing.example/x" }] }
-    judge(mut s, p)
-    assert !s.named && s.cited && s.them[0].named && !s.them[0].cited
 }
 
 test "the answers of all engines are read" {

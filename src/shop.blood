@@ -11,7 +11,7 @@ pub fn set_up_demo(port: u64, now: i64) needs { Vault, Source, std.sys.Clock, st
     let v = View { ask: Ask { now, home: "http://localhost:$port" }, p: q.clone(), demo: true }
     let list = first_look(v)
     list.push(links_past_question(SHOP, now))
-    list.push(link_list_question(SHOP, ROWS, 0, true, false))
+    list.push(link_list_question(area_of(SHOP, ""), ROWS, 0, true, []))
     for r in q.rivals { list.push(standing_question(r.site, q.market)) }
     let _ = ask_all(list, false)
     let r: Option<(Vec<Idea>, f64)> = try ask_ideas("wooden stake", q.market, IDEAS, false, IdeaWish {})

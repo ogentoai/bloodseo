@@ -258,10 +258,22 @@ pub fn let_go(q: Question) needs { Vault } {
     if Vault.read(OPEN).contains(name) { let _: Option<()> = try change<Vec<Open>, ()>(OPEN, [], { mut all => all.retain({ x => x.name != name }) }) }
 }
 
+/// The country of a question, if DataForSEO has no answers about it. It has ideas for keywords and rankings of whole
+/// websites for the larger countries only.
+priv fn too_small(q: Question) -> Option<str> {
+    if !q.path.contains("dataforseo_labs/") { return .None }
+    let at: Option<u64> = try q.body.find("\"location_code\":")
+    let .Some(i) = at else { return .None }
+    let rest = q.body[i + 16..].clone()
+    let code: u64 = std.num.parse_u64(rest.split(",")[0].split("}")[0]) ?? 0
+    if country(code).full { .None } else { .Some(country(code).name) }
+}
+
 /// Asks, unless there is a good answer already.
 pub fn ask(q: Question) -> Answered needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
     let now = now_ms()
     if fresh(q, now) is .Some(a) { return a }
+    if too_small(q) is .Some(name) { fail NoAnswer.Refused { why: "DataForSEO doesn't follow $name for this, so nothing was asked. What does work there: how often a keyword is searched, rankings of your own keywords, links, audits, AI answers and Google Maps." } }
     let price = q.cost()
     let label = ""
     let before = false

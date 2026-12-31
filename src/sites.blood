@@ -33,18 +33,6 @@ priv fn standing_in(j: Json, at: u64, path: str) -> Standing {
     standing_at(j, i)
 }
 
-/// A website or one page, as people type it: `example.com`, or the whole address of a page.
-pub fn target_of(s: str) -> str {
-    let t = s.trim().clone()
-    let site = bare_site(t)
-    let rest = if t.contains("://") { t.split("://")[1].clone() } else { t.clone() }
-    let cut: Option<u64> = try rest.find("/")
-    let path = if cut is .Some(i) { rest[i..].clone() } else { "" }
-    if path.len() > 1 { "https://${rest}" } else { site }
-}
-
-pub fn is_page(target: str) -> bool { target.starts_with("http") }
-
 pub fn standing_question(target: str, m: Market) -> Question {
     Question { path: "dataforseo/dataforseo_labs/google/domain_rank_overview/live", why: "How $target does", body: "[{\"target\":${std.json.encode(target)},${m.country_json()},\"limit\":1}]" }
 }
@@ -96,18 +84,18 @@ pub struct Wanted {
     pub least: u64 = 0
 }
 
-pub fn ranked_question(target: str, m: Market, w: Wanted) -> Question {
+/// The keywords that a website, or a part of it, is found for.
+pub fn ranked_question(a: Area, m: Market, w: Wanted) -> Question {
     let order = RANKED_BY[0].1.clone()
     for (k, v) in RANKED_BY { if k == w.by { order = v.clone() } }
-    let f: Vec<str> = []
+    let f = a.in_rankings()
     if w.has.len() > 0 { f.push("[\"keyword_data.keyword\",\"like\",${std.json.encode("%${plain_word(w.has)}%")}]") }
     if w.best > 1 { f.push("[\"ranked_serp_element.serp_item.rank_group\",\">=\",${w.best}]") }
     if w.worst > 0 { f.push("[\"ranked_serp_element.serp_item.rank_group\",\"<=\",${w.worst}]") }
     if w.least > 0 { f.push("[\"keyword_data.keyword_info.search_volume\",\">=\",${w.least}]") }
-    let filters = if f.len() == 0 { "" } else if f.len() == 1 { ",\"filters\":[${f[0]}]" } else { ",\"filters\":[${std.text.join(f, ",\"and\",")}]" }
     Question {
-        path: "dataforseo/dataforseo_labs/google/ranked_keywords/live", rows: w.rows, why: "Keywords of $target",
-        body: "[{\"target\":${std.json.encode(target)},${m.country_json()},\"limit\":${w.rows},\"offset\":${w.from},\"item_types\":[\"organic\"],\"order_by\":[\"$order\"]$filters}]",
+        path: "dataforseo/dataforseo_labs/google/ranked_keywords/live", rows: w.rows, why: "Keywords of ${a.name()}",
+        body: "[{\"target\":${std.json.encode(a.site)},${m.country_json()},\"limit\":${w.rows},\"offset\":${w.from},\"item_types\":[\"organic\"],\"order_by\":[\"$order\"]${filters_of(f)}}]",
     }
 }
 
@@ -122,16 +110,25 @@ pub fn read_ranked(j: Json) -> Found<Ranked> {
 
 priv fn ranked_from(j: Json, move w: Word, at: u64, path: str) -> Ranked {
     Ranked {
-        w, place: j.count(at, "$path.rank_group"), was: j.count(at, "$path.rank_changes.previous_rank_absolute"), fresh: j.yes(at, "$path.rank_changes.is_new"),
+        w, place: j.count(at, "$path.rank_group"), was: place_before(j, at, path), fresh: j.yes(at, "$path.rank_changes.is_new"),
         url: j.text(at, "$path.url"), title: j.text(at, "$path.title"), visits: j.num(at, "$path.etv"), kind: j.text(at, "$path.type"),
     }
+}
+
+/// The place before. DataForSEO counts that one among everything on the page, and the place itself among the links only. So
+/// this is as many places up or down as it went among everything.
+priv fn place_before(j: Json, at: u64, path: str) -> u64 {
+    let (was, now) = (j.count(at, "$path.rank_changes.previous_rank_absolute").to_i64(), j.count(at, "$path.rank_absolute").to_i64())
+    if was == 0 { return 0 }
+    if now == 0 { return was.to_u64() }
+    std.num.max(j.count(at, "$path.rank_group").to_i64() + was - now, 1).to_u64()
 }
 
 @derive(std.Json, Eq)
 pub struct SitePage { pub url: str = "", pub s: Standing = Standing {} }
 
-pub fn pages_question(target: str, m: Market, rows: u64) -> Question {
-    Question { path: "dataforseo/dataforseo_labs/google/relevant_pages/live", rows, why: "Pages of $target", body: "[{\"target\":${std.json.encode(target)},${m.country_json()},\"limit\":$rows,\"order_by\":[\"metrics.organic.etv,desc\"]}]" }
+pub fn pages_question(a: Area, m: Market, rows: u64) -> Question {
+    Question { path: "dataforseo/dataforseo_labs/google/relevant_pages/live", rows, why: "Pages of ${a.name()}", body: "[{\"target\":${std.json.encode(a.site)},${m.country_json()},\"limit\":$rows,\"order_by\":[\"metrics.organic.etv,desc\"]${filters_of(a.in_pages())}}]" }
 }
 
 pub fn read_pages(j: Json) -> Found<SitePage> {
@@ -190,14 +187,13 @@ pub fn read_gap(j: Json) -> Found<Gap> {
     out
 }
 
-test "what people type as a website" {
-    assert target_of(" https://www.Stakes.example/ ") == "stakes.example" && target_of("stakes.example") == "stakes.example"
-    assert target_of("https://stakes.example/shop/ash?x=1") == "https://stakes.example/shop/ash?x=1" && target_of("stakes.example/shop") == "https://stakes.example/shop"
-    assert is_page(target_of("stakes.example/shop")) && !is_page(target_of("http://stakes.example"))
+test "a place that was counted among everything on the page" {
+    let j = Json.read(r#"{"a":{"rank_group":3,"rank_absolute":6,"rank_changes":{"previous_rank_absolute":8}},"b":{"rank_group":1,"rank_absolute":4,"rank_changes":{"previous_rank_absolute":1}},"c":{"rank_group":2,"rank_absolute":2,"rank_changes":{"previous_rank_absolute":null}}}"#) ?? Json {}
+    assert place_before(j, 0, "a") == 5 && place_before(j, 0, "b") == 1 && place_before(j, 0, "c") == 0
 }
 
 test "questions about a list of keywords" {
-    let q = ranked_question("stakes.example", Market {}, Wanted { has: "Holy  Water", best: 4, worst: 20, by: "volume" })
+    let q = ranked_question(area_of("stakes.example", ""), Market {}, Wanted { has: "Holy  Water", best: 4, worst: 20, by: "volume" })
     assert q.body.contains(r#""filters":[["keyword_data.keyword","like","%holy water%"],"and",["ranked_serp_element.serp_item.rank_group",">=",4],"and",["ranked_serp_element.serp_item.rank_group","<=",20]]"#)
     assert q.body.contains("search_volume,desc") && dollars(q.cost()) == "$$0.024"
 }

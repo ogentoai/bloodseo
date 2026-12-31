@@ -4,7 +4,7 @@ namespace bloodseo
 /// Everything that a first look asks.
 priv fn first_look(v: View) -> Vec<Question> {
     let (s, m) = (v.p.site.clone(), v.p.market.clone())
-    [standing_question(s, m), ranked_question(s, m, Wanted { rows: ROWS }), rivals_question(s, m, 30), links_question(s)]
+    [standing_question(s, m), ranked_question(area_of(s, ""), m, Wanted { rows: ROWS }), rivals_question(s, m, 30), links_question(area_of(s, ""))]
 }
 
 pub fn overview(v: View) -> http.Response needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {

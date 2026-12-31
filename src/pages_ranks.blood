@@ -34,7 +34,7 @@ priv fn change_rankings(v: View, id: u64) -> Result<str, str> needs { Vault, Sou
     let what = a.get("do")
     if what == "make" {
         let site = bare_site(a.get("site"))
-        let words = lines_of(a.get("words"), TRACKED_MAX)
+        let words = lines_of(a.get("words").lower(), TRACKED_MAX)
         if !site.contains(".") { return .Err("Type the address of a website, such as example.com.") }
         if words.len() == 0 { return .Err("Type at least one keyword.") }
         let where_ = v.market()
@@ -69,7 +69,7 @@ priv fn change_rankings(v: View, id: u64) -> Result<str, str> needs { Vault, Sou
     if tracker(v.p, id) is .Some(t) {
         let no: Option<str> = match what {
             "check" => v.fine("", t.price(), "$$")
-            "add" => v.fine("add", t.more(lines_of(a.get("words"), TRACKED_MAX)), "$$ a month")
+            "add" => v.fine("add", t.more(lines_of(a.get("words").lower(), TRACKED_MAX)), "$$ a month")
             "set" => v.fine("set", filled_in(v, t).month(), "$$ a month")
             "numbers" => v.fine("numbers", numbers_price(t.unknown(), t.market), "$$")
             _ => .None
@@ -79,7 +79,7 @@ priv fn change_rankings(v: View, id: u64) -> Result<str, str> needs { Vault, Sou
     let done: Option<()> = try {
         match what {
             "check" => { let _ = start_check(v.p, id)? }
-            "add" => { let _ = follow(v.p, id, lines_of(a.get("words"), TRACKED_MAX), a.now)? }
+            "add" => { let _ = follow(v.p, id, lines_of(a.get("words").lower(), TRACKED_MAX), a.now)? }
             "drop" => { let _ = change_tracker(v.p, id, { mut t => t.words.retain({ w => !ids.contains(w.id) }) })? }
             "pin" => { let _ = change_tracker(v.p, id, { mut t => for i in 0..t.words.len() { if ids.contains(t.words[i].id) { t.words[i].pinned = !t.words[i].pinned } } })? }
             "archive" => { let _ = change_tracker(v.p, id, { mut t => t.archived = true })? }
@@ -141,7 +141,7 @@ priv fn new_tracker(v: View, bad: Option<str>) -> http.Response needs { Vault, s
         t = filled_in(v, t)
         t.site = v.ask.get("site")
         t.market = v.market()
-        saved = lines_of(v.ask.get("words"), TRACKED_MAX)
+        saved = lines_of(v.ask.get("words").lower(), TRACKED_MAX)
     }
     for x in saved { t.words.push(Tracked { w: Word { word: x.clone() } }) }
     let m = t.market.clone()
@@ -176,7 +176,7 @@ priv fn one_tracker(v: View, t: Tracker, all: Vec<Tracker>, bad: Option<str>) ->
     // Its settings
     let doing = if bad is .Some(_) { v.ask.get("do") } else { "" }
     let w = if doing == "set" { filled_in(v, t) } else { t.clone() }
-    let typed = if doing == "add" { lines_of(v.ask.get("words"), TRACKED_MAX) } else { [] }
+    let typed = if doing == "add" { lines_of(v.ask.get("words").lower(), TRACKED_MAX) } else { [] }
     let each = a_month(search_price(t.depth, true) * t.phones().len().to_f64(), t.rhythm.every)
     let sum: Vec<str> = [digits(t.words.len().to_f64(), 0), per_choice("devices", [("mobile", 1.0), ("desktop", 1.0), ("both", 2.0)]), per_choice("depth", [(d.0.clone(), search_price(std.num.parse_u64(d.0) ?? 10, true)) for d in DEPTHS]), per_rhythm()]
     out.push("<details class=\"aside\"${if doing == "set" || doing == "add" { " open" } else { "" }}><summary>Change what is followed. ${t.rhythm.name()}${if t.rhythm.next > 0 { ", next ${ago(v.ask.now - t.rhythm.next)}, about ${dollars(t.month())} a month" } else { "" }}.</summary><div class=\"halves\"><form method=\"post\" class=\"make\">${hidden("id", "${t.id}")}<label class=\"field\">More keywords, one on every line<textarea name=\"words\" required>${esc(std.text.join(typed, "\n"))}</textarea></label><div>${pay_for("add", "Add them", t.more(typed), [per_line("words"), digits(each, 7)], "$$ a month more")}</div></form><form method=\"post\" class=\"make\">${hidden("id", "${t.id}")}<div class=\"field\">How often<div class=\"line\">${choose_rhythm(w.rhythm)}</div></div><div class=\"field\">How<div class=\"line\">${choose("devices", "Device", list_options(DEVICES), w.devices)}${choose("depth", "How far down", list_options(DEPTHS), "${w.depth}")}</div></div><div class=\"line\">${pay_for("set", "Save", w.month(), sum, "$$ a month")}<button class=\"quiet\" name=\"do\" value=\"archive\">Stop following</button><a class=\"button quiet\" href=\"${v.to("/rankings")}?new=1\">Follow something else</a></div></form></div></details></div>")

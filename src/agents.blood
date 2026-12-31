@@ -170,7 +170,7 @@ priv fn use_tool(name: str, mut c: Call) -> str needs { Vault, Source, Web, http
         "create_rank_tracker" => tool_make_tracker(c)?
         "get_rank_tracker" => tool_trackers(c)?
         "get_rank_history" => tool_history(c)?
-        "add_rank_tracking_keywords" => tool_follow(c)?
+        "add_rank_tracking_keywords" => tool_follow(mut c)?
         "remove_rank_tracking_keywords" => tool_unfollow(c)?
         "pin_rank_tracking_keywords" => tool_pin(c)?
         "estimate_rank_tracker_cost" => tool_rank_cost(c)?
@@ -208,7 +208,7 @@ priv fn use_tool(name: str, mut c: Call) -> str needs { Vault, Source, Web, http
         "get_business_updates" => tool_updates(mut c)?
         "list_business_categories" => tool_categories(mut c)?
         "get_local_rank_grid" => tool_grid(mut c)?
-        "get_local_rank_tracker" => tool_local_tracker(c)
+        "get_local_rank_tracker" => tool_local_tracker(c)?
         "list_search_console_sites" => tool_console_sites(mut c)?
         "set_search_console_site" => tool_set_console(c)?
         "get_search_console_performance" => tool_console(mut c)?
