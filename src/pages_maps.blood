@@ -198,7 +198,7 @@ priv fn talk_part(v: View, plan: MapPlan) -> str needs { Vault } {
         out.push("</ul>")
     } else { out.push("<form method=\"post\">${hidden("do", "questions")}${pay("Fetch the questions", 0.0054)}</form>") }
     out.push("</section><section><header><h2>Your posts</h2>${if f.at > 0 { asked_at(f.at, v.ask.now) } else { "" }}</header>")
-    if busy { out.push("<p>Fetching them. This takes a minute.</p>") } else if f.at == 0 { out.push("<form method=\"post\">${hidden("do", "posts")}${pay("Fetch your posts", POSTS_PRICE * 2.0)}</form>") }
+    if busy { out.push("<p>Fetching them. This takes a minute.</p>") } else if f.at == 0 { out.push("<form method=\"post\">${hidden("do", "posts")}${pay("Fetch your posts", posts_price(20))}</form>") }
     if f.at > 0 && f.rows.len() == 0 { out.push("<p class=\"none\">There are none. A post every few weeks shows that you are open.</p>") }
     out.push("<ul class=\"letters\">")
     for x in f.rows { out.push("<li><p>${esc(x.text)}</p><p class=\"soft\">${if read_time(x.at) is .Some(t) { ago(v.ask.now - t) } else { "" }}</p></li>") }

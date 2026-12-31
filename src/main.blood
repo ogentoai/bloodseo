@@ -118,8 +118,8 @@ priv fn serve(o: Options) needs { std.sys.Host, std.tasks.Tasks } fails { std.sy
         change<Settings, ()>("settings.json", Settings {}, { mut s => if s.key.len() == 0 { s.key = "key_${random_name(32)}" } })?
         if std.sys.Env.var("BLOODSEO_KEY") is .Some(key) && key.len() > 0 { change<Settings, ()>("settings.json", Settings {}, { mut s => s.key = key.clone() })? }
         let token = std.sys.Env.var("TREG_API_TOKEN") ?? std.sys.Env.var("TREG_TOKEN") ?? ""
-        let curl = has_curl()
-        if curl { provide { Web.Curl } { choose_source(o, token)? } } else {
+        let curl = find_curl()
+        if curl is .Some(zips) { provide { Web.Curl(zips) } { choose_source(o, token)? } } else {
             std.sys.Stdio.eprintln("There is no curl here, so Blood SEO talks to treg with Blood's own TLS, which is new and unchecked.")
             provide { Web.Own } { choose_source(o, token)? }
         }
@@ -135,7 +135,13 @@ priv fn choose_source(o: Options, token: str) needs { Vault, Claims, Browser, We
             }
             listen(o)?
         }
-    } else { provide { Source.Treg(token.trim()) } { listen(o)? } }
+    } else {
+        // treg can run on your own server too. Its own tools read the same name.
+        let door = (std.sys.Env.var("TREG_URL") ?? "").trim()
+        if door.ends_with("/") { door = door[0..door.len() - 1].clone() }
+        if door.len() == 0 { door = TREG }
+        provide { Source.Treg(token.trim(), door) } { listen(o)? }
+    }
 }
 
 priv fn listen(o: Options) needs { Vault, Claims, Browser, Source, Web, http.Client, std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, http.WorkerLimitExceeded } {
@@ -181,27 +187,19 @@ priv fn do_jobs(stop: std.sync.Atomic<bool>) needs { Vault, Claims, Browser, Sou
             found = true
             // Somebody else may have finished it between looking and taking.
             if Vault.read("todo/$name").len() > 0 {
-                match j.kind {
-                    "audit" => run_audit(j.project, j.what)
-                    "ranks" => if !run_check(j.project, j.what, stop) {
-                        // It isn't finished. Somebody goes on with it in a while, or after a restart.
-                        std.tasks.sleep(std.time.millis(500)) ?? ()
-                        Claims.give_back(name)
-                        continue
-                    }
-                    "map" => if !run_map(j.project, stop) {
-                        Claims.give_back(name)
-                        return
-                    }
-                    "reviews" | "posts" => fetch_letters(j.project, j.kind == "reviews", stop)
-                    "ai" => if !run_round(j.project, j.what, stop) {
-                        std.tasks.sleep(std.time.millis(500)) ?? ()
-                        Claims.give_back(name)
-                        continue
-                    }
-                    _ => {}
+                let left: Left = match j.kind {
+                    "audit" => run_audit(j.project, j.what, stop)
+                    "ranks" => run_check(j.project, j.what, stop)
+                    "map" => run_map(j.project, j.id, stop)
+                    "reviews" | "posts" => fetch_letters(j, stop)
+                    "ai" => run_round(j.project, j.what, stop)
+                    _ => .Done
                 }
-                Vault.remove("todo/$name")
+                match left {
+                    .Done => Vault.remove("todo/$name")
+                    .Later => put_off(j, now_ms())
+                    .Stopped => {}
+                }
             }
             Claims.give_back(name)
         }
@@ -224,6 +222,7 @@ priv fn keep_time(stop: std.sync.Atomic<bool>) needs { Vault, Source, std.sys.Cl
 priv fn throw_away(now: i64) needs { Vault } {
     for name in Vault.list("downloads") { if now - Vault.written("downloads/$name") > DAY_MS { Vault.remove("downloads/$name") } }
     for name in Vault.list("answers") { if now - Vault.written("answers/$name") > 180 * DAY_MS { Vault.remove("answers/$name") } }
+    for name in Vault.list("queue") { if now - Vault.written("queue/$name") > 2 * DAY_MS { Vault.remove("queue/$name") } }
 }
 
 pub fn start_what_is_due(now: i64) needs { Vault, std.sys.Clock } {
@@ -252,17 +251,32 @@ pub fn start_what_is_due(now: i64) needs { Vault, std.sys.Clock } {
 }
 
 /// Fetches reviews or posts, and keeps them with the project.
-priv fn fetch_letters(id: u64, reviews: bool, stop: std.sync.Atomic<bool>) needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
-    let .Some(p) = project(id) else { return }
+priv fn fetch_letters(j: Job, stop: std.sync.Atomic<bool>) -> Left needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
+    let .Some(p) = project(j.project) else { return .Done }
     let key = place_key(map_plan(p))
-    let r: Result<(), NoAnswer> = try {
-        if reviews {
-            let rows = fetch_reviews(key, p.market.json(), REVIEWS_AT_ONCE, "newest", false, p.file("maps/reviews.now.json"), stop)?
-            Vault.write(p.file("maps/reviews.json"), std.json.encode(Fetch<Review> { at: now_ms(), rows })) ?? ()
+    let r: Result<bool, NoAnswer> = try {
+        if j.kind == "reviews" {
+            let rows = fetch_reviews(key, p.market.json(), REVIEWS_AT_ONCE, "newest", false, "${j.id}", 3 * HOUR_MS, stop)?
+            if rows is .Some(all) { Vault.write(p.file("maps/reviews.json"), std.json.encode(Fetch<Review> { at: now_ms(), rows: all.clone() })) ?? () }
+            rows is .Some(_)
         } else {
-            let rows = fetch_posts(key, p.market.json(), 20, p.file("maps/posts.now.json"), stop)?
-            Vault.write(p.file("maps/posts.json"), std.json.encode(Fetch<Posted> { at: now_ms(), rows })) ?? ()
+            let rows = fetch_posts(key, p.market.json(), 20, "${j.id}", 3 * HOUR_MS, stop)?
+            if rows is .Some(all) { Vault.write(p.file("maps/posts.json"), std.json.encode(Fetch<Posted> { at: now_ms(), rows: all.clone() })) ?? () }
+            rows is .Some(_)
         }
     }
-    if r is .Err(e) { let _: Option<()> = try change_map(p, { mut m => m.why = e.say() }) }
+    match r {
+        .Ok(true) => {
+            say_map(p, "")
+            .Done
+        }
+        .Ok(false) => if stop.load(.Relaxed) { .Stopped } else {
+            say_map(p, "The answers never came.")
+            .Done
+        }
+        .Err(e) => {
+            say_map(p, e.say())
+            if e is .Down { .. } { .Later } else { .Done }
+        }
+    }
 }

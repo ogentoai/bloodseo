@@ -17,7 +17,8 @@ pub struct Back {
     pub body: str = ""
 }
 
-pub struct Unreachable { pub why: str }
+/// `late` is when it took too long, so that it may be done after all.
+pub struct Unreachable { pub why: str, pub late: bool = false }
 
 pub fn Back.header(b: Back, name: str) -> str {
     for (k, v) in b.headers { if k == name { return v.clone() } }
@@ -30,8 +31,9 @@ pub shareable service Web { fn send(l: Letter) -> Back fails { Unreachable } }
 priv fn curl_quote(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")}\"" }
 
 /// Everything goes to curl through a pipe, so that no other user of this computer can see it in the list of programs.
-priv fn curl_settings(l: Letter) -> str {
+priv fn curl_settings(l: Letter, zips: bool) -> str {
     let out = "url = ${curl_quote(l.url)}\nrequest = ${curl_quote(l.method)}\nsilent\nshow-error\ninclude\nmax-time = ${l.secs}\nconnect-timeout = 15\nproto = \"=https,http\"\n"
+    if zips { out.push("compressed\n") }
     for (k, v) in l.headers { out.push("header = ${curl_quote("$k: $v")}\n") }
     if l.body.len() > 0 { out.push("header = \"Expect:\"\ndata-binary = ${curl_quote(l.body)}\n") }
     out
@@ -62,25 +64,27 @@ priv fn read_back(text: str) -> Option<Back> {
     }
 }
 
-pub fn has_curl() -> bool needs { std.sys.Process } {
+/// Whether there is a curl here, and if so whether it can unpack an answer.
+pub fn find_curl() -> Option<bool> needs { std.sys.Process } {
     let cmd = std.sys.command("curl")
     cmd.args = ["--version"]
     let r: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
-    if r is .Some(o) { o.status == .Code { code: 0 } } else { false }
+    if r is .Some(o) && o.status == (.Code { code: 0 }) { .Some(o.stdout.contains("libz")) } else { .None }
 }
 
-pub layer Web.Curl: Web needs { std.sys.Process } {
+pub layer Web.Curl(zips: bool): Web needs { std.sys.Process } {
     fn send(l: Letter) -> Back fails { Unreachable } {
         let cmd = std.sys.command("curl")
         cmd.args = ["-q", "-K", "-"]
         let out: std.sys.Output = try {
             let c = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
-            c.write_all(std.bytes.of_str(curl_settings(l))) ?? ()
+            c.write_all(std.bytes.of_str(curl_settings(l, zips))) ?? ()
             c.close_stdin()
             c.close()?
         } catch { std.sys.IoError { .. } => fail Unreachable { why: "curl didn't start" } }
         let b: Option<Back> = read_back(out.stdout)
-        b ?? fail Unreachable { why: if out.stderr.trim().len() > 0 { out.stderr.trim().replace("curl: ", "") } else { "There was no answer" } }
+        // 28 is when the time is up.
+        b ?? fail Unreachable { why: if out.stderr.trim().len() > 0 { out.stderr.trim().replace("curl: ", "") } else { "There was no answer" }, late: out.status == .Code { code: 28 } }
     }
 }
 
@@ -99,12 +103,12 @@ pub layer Web.Own: Web needs { http.Client } {
         match got {
             .Ok(x) => {
                 let b = Back { status: x.status.to_u64(), body: std.text.from_utf8_lossy(x.body) }
-                for name in ["content-type", "x-treg-cost-micro", "x-treg-call-id", "x-treg-error", "x-treg-cache", "x-treg-result-state", "retry-after"] {
+                for name in ["content-type", "x-treg-cost-micro", "x-treg-original-cost-micro", "x-treg-idempotent-replay", "x-treg-call-id", "x-treg-error", "x-treg-error-code", "retry-after"] {
                     if x.header(name) is .Some(v) { b.headers.push((name.clone(), v)) }
                 }
                 b
             }
-            .Err(e) => fail Unreachable { why: e.describe() }
+            .Err(e) => fail Unreachable { why: e.describe(), late: e.describe().lower().contains("timed out") || e.describe().lower().contains("timeout") }
         }
     }
 }

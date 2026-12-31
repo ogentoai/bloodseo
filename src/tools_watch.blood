@@ -308,7 +308,7 @@ pub fn tool_explore(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, st
     c.paid = true
     let land = c.text("webSearchCountryCode")
     let blind = !c.yes("webSearch", true)
-    let all = std.tasks.run_workers(picks.len(), { i => ask_mind_so(picks[i], text, p.market, p, false, land, blind) })
+    let all = std.tasks.run_workers(picks.len(), { i => ask_mind_so(picks[i], text, p.market, p, 0, land, blind) })
     let out = ""
     for s in all {
         c.cost += s.cost
@@ -574,7 +574,7 @@ pub fn tool_ai_ideas(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } 
     let not = c.a.texts(0, "excludePrompts")
     if not.len() > 0 { ask_for = "$ask_for Leave these out: ${clip(std.text.join(not, " / "), 600)}" }
     c.paid = true
-    let s = ask_mind(minds()[0], clip(ask_for, 1900), p.market, p, false)
+    let s = ask_mind(minds()[0], clip(ask_for, 1900), p.market, p, 0)
     c.cost += s.cost
     if s.text.len() == 0 { fail NoAnswer.Down { why: s.why } }
     let have: Vec<str> = [x.text.lower() for x in ai_plan(c.p).prompts]
@@ -590,11 +590,11 @@ pub fn tool_ai_research(mut c: Call) -> str needs { Vault, Source, std.sys.Clock
     p.market = Market {}
     let first = "Write 10 questions in English that people in the United States ask an AI assistant about: $topic. ${if p.note("business_overview").len() > 0 { "They matter to this business: ${clip(p.note("business_overview"), 700)}" } else { "" }} Each on a line of its own, without numbers, headings or anything else. Never name a business."
     c.paid = true
-    let s = ask_mind(minds()[0], first, p.market, p, false)
+    let s = ask_mind(minds()[0], first, p.market, p, 0)
     c.cost += s.cost
     let list = questions_in(s.text)
     if list.len() == 0 { fail NoAnswer.Down { why: "ChatGPT didn't come up with questions this time. Try again in a while." } }
-    let all = std.tasks.run_workers(list.len(), { i => ask_mind(minds()[0], list[i], p.market, p, false) })
+    let all = std.tasks.run_workers(list.len(), { i => ask_mind(minds()[0], list[i], p.market, p, 0) })
     let have: Vec<str> = [x.text.lower() for x in ai_plan(c.p).prompts]
     let rows: Vec<Vec<str>> = []
     for x in all {

@@ -32,12 +32,12 @@ priv fn change_ai(v: View) -> Result<str, str> needs { Vault, Source, std.sys.Cl
             let picks = [m.clone() for m in minds() if q.all("mind").contains(m.id)]
             if text.len() < 3 { return .Err("Type a question.") }
             if picks.len() == 0 { return .Err("Choose at least one of them.") }
-            let _ = std.tasks.run_workers(picks.len(), { i => ask_mind(picks[i], text, v.p.market, v.p, q.get("again") == "1") })
+            let _ = std.tasks.run_workers(picks.len(), { i => ask_mind(picks[i], text, v.p.market, v.p, if q.get("again") == "1" { v.ask.now } else { 0 }) })
             .Ok("$here?tab=ask&prompt=${encode(text)}${std.text.join(["&mind=${m.id}" for m in picks], "")}")
         }
         "suggest" => {
             // ChatGPT thinks of questions. They only go in the box, so nothing is followed that nobody read.
-            let s = ask_mind(minds()[0], suggest_prompt(v.p), Market { country: v.p.market.country, lang: v.p.market.lang.clone() }, v.p, false)
+            let s = ask_mind(minds()[0], suggest_prompt(v.p), Market { country: v.p.market.country, lang: v.p.market.lang.clone() }, v.p, 0)
             if s.text.len() == 0 { return .Err(s.why) }
             .Ok("$here?tab=set&ideas=1")
         }

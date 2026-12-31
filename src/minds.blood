@@ -55,6 +55,8 @@ pub struct Said {
     pub named: bool = false
     pub cited: bool = false
     pub them: Vec<Seen> = []
+    /// treg didn't answer, so it can be asked again.
+    pub later: bool = false
 }
 
 /// The names of the language that some of the engines use.
@@ -77,7 +79,7 @@ pub fn mind_question(m: Mind, prompt: str, k: Market, live: bool) -> Question {
         _ => "[{\"keyword\":$words,$at}]"
     }
     let door = if !live { "/task_post" } else if m.queued > 0.0 { "/live/advanced" } else { "/live" }
-    Question { path: "dataforseo/${m.path}$door", body, keep: if live { DAY_MS } else { 0 }, price: .Some(if live { m.price } else { m.queued }), secs: 190, why: "${m.name}: ${clip(prompt, 70)}" }
+    Question { path: "dataforseo/${m.path}$door", body, keep: if live { DAY_MS } else { 0 }, price: .Some((if live { m.price } else { m.queued }) + (if m.id == "google_ai_overview" { word_price(prompt, 10, !live) - search_price(10, !live) } else { 0.0 })), secs: 190, why: "${m.name}: ${clip(prompt, 70)}" }
 }
 
 /// Reads the answer of any of them.
@@ -224,13 +226,13 @@ pub fn judge(mut s: Said, p: Project) {
     for r in p.rivals { s.them.push(Seen { site: r.site.clone(), named: name_places(text, names_of(r.name, r.site)).len() > 0, cited: s.cites.any({ c => is_on(bare_site(c.url), r.site) }) }) }
 }
 
-/// Asks one of them right now.
-pub fn ask_mind(m: Mind, prompt: str, k: Market, p: Project, again: bool) -> Said needs { Vault, Source, std.sys.Clock } { ask_mind_so(m, prompt, k, p, again, "", false) }
+/// Asks one of them right now, unless there is an answer from after `since`.
+pub fn ask_mind(m: Mind, prompt: str, k: Market, p: Project, since: i64) -> Said needs { Vault, Source, std.sys.Clock } { ask_mind_so(m, prompt, k, p, since, "", false) }
 
 /// The same, as if from a country, and without looking on the web if it is `blind`. Only Perplexity and Claude can do that.
-pub fn ask_mind_so(m: Mind, prompt: str, k: Market, p: Project, again: bool, land: str, blind: bool) -> Said needs { Vault, Source, std.sys.Clock } {
+pub fn ask_mind_so(m: Mind, prompt: str, k: Market, p: Project, since: i64, land: str, blind: bool) -> Said needs { Vault, Source, std.sys.Clock } {
     let q = mind_question(m, prompt, k, true)
-    q.again = again
+    q.since = since
     if m.queued == 0.0 {
         if blind { q.body = q.body.replace("\"web_search\":true", "\"web_search\":false").replace(",\"force_web_search\":true", "") } else if land.len() == 2 { q.body = q.body.replace("\"web_search\":true", "\"web_search\":true,\"web_search_country_iso_code\":${std.json.encode(land.upper())}") }
     }
@@ -242,7 +244,7 @@ pub fn ask_mind_so(m: Mind, prompt: str, k: Market, p: Project, again: bool, lan
             x.at = a.at
             x
         }
-        .Err(e) => Said { mind: m.id.clone(), why: e.say(), at: now_ms() }
+        .Err(e) => Said { mind: m.id.clone(), why: e.say(), at: now_ms(), later: e is .Down { .. } }
     }
     s.ask = prompt.clone()
     judge(mut s, p)
@@ -341,90 +343,103 @@ pub fn start_some(p: Project, slow: bool, only: Vec<str>, now: i64) -> Option<u6
 }
 
 /// Asks everything of one round, or goes on where it was broken off.
-pub fn run_round(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> bool needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
-    let .Some(p) = project(project_id) else { return true }
+pub fn run_round(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
+    let .Some(p) = project(project_id) else { return .Done }
     let a = ai_plan(p)
     let mine = [r.clone() for r in ai_runs(p) if r.id == id]
-    if mine.len() == 0 { return true }
+    if mine.len() == 0 { return .Done }
     let run = mine[0].clone()
     let said = answers_of(p, id)
-    let all: Vec<(Prompt, Mind)> = []
-    for x in a.prompts { if !x.paused && (run.only.len() == 0 || run.only.contains("${x.id}")) { for m in minds() { if a.minds.contains(m.id) && !said.any({ s => s.prompt == x.id && s.mind == m.id }) { all.push((x.clone(), m.clone())) } } } }
-    let now_list = [x.clone() for x in all if !run.slow || x.1.queued == 0.0]
-    let later = [x.clone() for x in all if run.slow && x.1.queued > 0.0]
-    let cost = run.cost
-    let why = ""
-
-    // First the ones that wait in the queue already, or go in it now.
     let file = p.file("ai/$id.now.json")
     let queue: Vec<Waiting> = read_json<Vec<Waiting>>(Vault.read(file)) ?? []
-    if later.len() > 0 && queue.len() == 0 {
-        for m in minds() {
-            let some = [x.0.clone() for x in later if x.1.id == m.id]
-            let at: u64 = 0
-            while at < some.len() {
-                let part = [some[i].clone() for i in at..std.num.min(at + BATCH, some.len())]
-                at += part.len()
-                let bodies: Vec<str> = []
-                for x in part {
-                    let b = mind_question(m, x.text, a.market, false).body
-                    bodies.push(b[1..b.len() - 1].clone())
-                }
-                let q = Question { path: "dataforseo/${m.path}/task_post", body: "[${std.text.join(bodies, ",")}]", price: .Some(part.len().to_f64() * m.queued), keep: 0, why: "${m.name}: ${count_of(part.len(), "question", "questions")}" }
-                let r: Result<Answered, NoAnswer> = try ask(q)
-                match r {
-                    .Err(e) => why = e.say()
-                    .Ok(x) => {
-                        cost += x.cost
-                        let made = x.json.items(0, "tasks")
-                        for i in 0..part.len() { queue.push(Waiting { prompt: part[i].id, mind: m.id.clone(), task: if i < made.len() && x.json.count(made[i], "status_code") == 20100 { x.json.text(made[i], "id") } else { "" } }) }
-                    }
-                }
-                Vault.write(file, std.json.encode(queue)) ?? ()
+    let all: Vec<(Prompt, Mind)> = []
+    for x in a.prompts { if !x.paused && (run.only.len() == 0 || run.only.contains("${x.id}")) { for m in minds() { if a.minds.contains(m.id) && !said.any({ s => s.prompt == x.id && s.mind == m.id }) && !queue.any({ w => w.prompt == x.id && w.mind == m.id }) { all.push((x.clone(), m.clone())) } } } }
+    let now_list = [x.clone() for x in all if !run.slow || x.1.queued == 0.0]
+    let cost = run.cost
+    // Why treg doesn't answer right now.
+    let down = ""
+
+    // First the ones that go in the queue.
+    for m in minds() {
+        let some = [x.0.clone() for x in all if run.slow && x.1.id == m.id && m.queued > 0.0]
+        let at: u64 = 0
+        while at < some.len() && down.len() == 0 {
+            let part = [some[i].clone() for i in at..std.num.min(at + BATCH, some.len())]
+            at += part.len()
+            let bodies: Vec<str> = []
+            let price: f64 = 0.0
+            for x in part {
+                let one = mind_question(m, x.text, a.market, false)
+                price += one.cost()
+                bodies.push(one.body[1..one.body.len() - 1].clone())
             }
+            let q = Question { path: "dataforseo/${m.path}/task_post", body: "[${std.text.join(bodies, ",")}]", price: .Some(price), keep: 0, hold: true, why: "${m.name}: ${count_of(part.len(), "question", "questions")}" }
+            let r: Result<Answered, NoAnswer> = try ask(q)
+            match r {
+                .Err(NoAnswer.Down { why }) => down = why.clone()
+                // This one says no, and the others may say yes.
+                .Err(e) => for x in part { said.push(numbered(Said { prompt: x.id, mind: m.id.clone(), ask: x.text.clone(), at: now_ms(), why: e.say() }, said.len())) }
+                .Ok(x) => {
+                    cost += x.cost
+                    let ids = task_ids(x.json, part.len())
+                    for i in 0..part.len() { queue.push(Waiting { prompt: part[i].id, mind: m.id.clone(), task: ids[i].clone() }) }
+                    Vault.write(file, std.json.encode(queue)) ?? ()
+                }
+            }
+            keep_round(p, id, said, cost)
+            if down.len() == 0 { let_go(q) }
         }
     }
     let at: u64 = 0
-    while at < now_list.len() {
-        if stop.load(.Relaxed) { return false }
+    while at < now_list.len() && down.len() == 0 {
+        if stop.load(.Relaxed) { return .Stopped }
         let some = [now_list[i].clone() for i in at..std.num.min(at + 6, now_list.len())]
         at += some.len()
         let found = std.tasks.run_workers(some.len(), { i =>
-            let s = ask_mind(some[i].1, some[i].0.text, a.market, p, true)
+            let s = ask_mind(some[i].1, some[i].0.text, a.market, p, run.at)
             s.prompt = some[i].0.id
             s
         })
         for s in found {
-            cost += s.cost
-            said.push(numbered(s, said.len()))
+            // With `later` it isn't an answer yet, and it is asked again.
+            if s.later { down = s.why.clone() } else {
+                cost += s.cost
+                said.push(numbered(s, said.len()))
+            }
         }
         keep_round(p, id, said, cost)
     }
+    let looks: u64 = 0
+    let why = ""
     loop {
         let wait: Vec<u64> = [i for i in 0..queue.len() if !queue[i].done]
         if wait.len() == 0 { break }
-        let k: u64 = 0
-        while k < wait.len() {
-            if stop.load(.Relaxed) { return false }
-            let some: Vec<u64> = [wait[i] for i in k..std.num.min(k + 8, wait.len())]
-            k += some.len()
-            let found = std.tasks.run_workers(some.len(), { i => fetch_said(queue[some[i]], a, p) })
-            for i in 0..found.len() { if found[i] is .Some(s) {
-                queue[some[i]].done = true
-                said.push(numbered(s, said.len()))
-            } }
-            keep_round(p, id, said, cost)
-            Vault.write(file, std.json.encode(queue)) ?? ()
-        }
-        if !queue.any({ w => !w.done }) { break }
         if now_ms() - run.at > 6 * HOUR_MS {
             why = "Some answers never came."
             break
         }
-        for _ in 0..(if Source.is_demo() { 1u64 } else { 40u64 }) {
-            if stop.load(.Relaxed) { return false }
-            std.tasks.sleep(std.time.millis(500)) ?? ()
+        let news = false
+        for part in parts_of(wait, looks) {
+            if stop.load(.Relaxed) { break }
+            let found = std.tasks.run_workers(part.len(), { i => fetch_said(queue[part[i]], a, p) })
+            let some = false
+            for i in 0..found.len() { if found[i] is .Some(s) {
+                queue[part[i]].done = true
+                said.push(numbered(s, said.len()))
+                some = true
+            } }
+            if !some { break }
+            news = true
+            keep_round(p, id, said, cost)
+            Vault.write(file, std.json.encode(queue)) ?? ()
         }
+        if news { looks = 0 } else { looks += 1 }
+        if stop.load(.Relaxed) || (!news && rest(if Source.is_demo() { 1 } else { pause_after(looks) }, stop)) { return .Stopped }
+    }
+    if down.len() > 0 {
+        change_run(p, id, { mut r => r.why = down.clone() })
+        if now_ms() - run.at < 3 * HOUR_MS { return .Later }
+        why = down
     }
     Vault.remove(file)
     keep_round(p, id, said, cost)
@@ -435,7 +450,7 @@ pub fn run_round(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> bool 
         r.ended = now_ms()
         r.why = why.clone()
     })
-    true
+    .Done
 }
 
 priv fn numbered(s: Said, n: u64) -> Said {
@@ -466,8 +481,7 @@ priv fn fetch_said(w: Waiting, a: AiPlan, p: Project) -> Option<Said> needs { Va
     let r: Result<Answered, NoAnswer> = try ask(Question { path: "dataforseo/${m.path}/task_get/advanced/${w.task}", keep: 0, price: .Some(0.0) })
     match r {
         .Ok(x) => {
-            let code = x.json.count(0, "tasks.0.status_code")
-            if code == 20100 || code == 40601 || code == 40602 { return .None }
+            if in_queue(x.json.count(0, "tasks.0.status_code")) { return .None }
             let y = read_said(m, x.json)
             y.prompt = w.prompt
             y.ask = s.ask.clone()

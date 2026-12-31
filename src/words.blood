@@ -156,7 +156,7 @@ pub struct Hit {
 
 pub fn search_question(word: str, m: Market, device: str, depth: u64) -> Question {
     Question {
-        path: "dataforseo/serp/google/organic/live/advanced", price: .Some(search_price(depth, false) + 0.002), keep: DAY_MS, why: "Google results for “${clip(word, 60)}”",
+        path: "dataforseo/serp/google/organic/live/advanced", price: .Some(word_price(word, depth, false) + 0.002), keep: DAY_MS, why: "Google results for “${clip(word, 60)}”",
         body: "[{\"keyword\":${std.json.encode(tidy(word))},${m.json()},\"device\":\"$device\",\"os\":\"${if device == "mobile" { "android" } else { "windows" }}\",\"depth\":$depth,\"load_async_ai_overview\":true}]",
     }
 }

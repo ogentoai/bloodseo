@@ -12,7 +12,12 @@ pub struct Job {
     pub what: u64 = 0
     /// Not before this moment.
     pub after: i64 = 0
+    /// How often it was put off.
+    pub tries: u64 = 0
 }
+
+/// How somebody leaves a job: it is finished, or the program stops, or treg doesn't answer and it has to go on later.
+pub enum Left { Done, Stopped, Later }
 
 /// Which jobs somebody is working on in this program.
 pub shareable service Claims {
@@ -44,6 +49,15 @@ pub fn add_job(kind: str, project: u64, what: u64, after: i64) needs { Vault } f
     let _ = Vault.swap(job_file(id), "", std.json.encode(Job { id, kind: kind.clone(), project, what, after }))?
 }
 
+/// Leaves a job for a few minutes. After three hours it isn't tried anymore.
+pub fn put_off(j: Job, now: i64) needs { Vault } {
+    let was = j.clone()
+    let mins: i64 = match j.tries { 0 => 1, 1 => 2, 2 => 5, _ => 15 }
+    was.tries += 1
+    was.after = now + mins * 60_000
+    if j.tries > 14 { Vault.remove(job_file(j.id)) } else { Vault.write(job_file(j.id), std.json.encode(was)) ?? () }
+}
+
 /// The jobs that wait or are being done.
 pub fn all_jobs() -> Vec<Job> needs { Vault } {
     let out: Vec<Job> = []
@@ -65,6 +79,10 @@ test "a job is done once, and stays until it is" {
         assert Claims.take("a") && !Claims.take("a")
         Claims.give_back("a")
         assert Claims.take("a")
+        put_off(all[0], 1000)
+        assert all_jobs()[0].after == 61_000 && all_jobs()[0].tries == 1
+        put_off(Job { id: all[0].id, tries: 15 }, 1000)
+        assert all_jobs().len() == 1
         drop_jobs("audit", 1, 7)
         assert all_jobs().len() == 1
     } }

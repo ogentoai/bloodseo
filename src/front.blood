@@ -64,6 +64,7 @@ priv fn open_door(req: http.Request) -> http.Response needs { Vault, Source, Web
     if path == "/favicon.ico" || path == "/icon.svg" { return file("icon.svg", false) }
     if Source.is_demo() {
         if path.starts_with("/shop") { return shop_page(path, ask) }
+        if path.starts_with("/call/") || path == "/auth/me" || path.starts_with("/orgs/") { return like_treg(path, ask) }
         if path == "/robots.txt" { return http.Response.text(200, "User-agent: *\nAllow: /shop\nSitemap: ${ask.home}/shop/sitemap.xml\n") }
     }
     // A report that somebody shared needs no key, only its secret address.
@@ -82,6 +83,21 @@ priv fn open_door(req: http.Request) -> http.Response needs { Vault, Source, Web
     if path.starts_with("/download/") { return download(path[10..].clone()) }
     page_answer(ask)
 }
+
+/// The demo gives its made-up numbers in the way of treg too. Another Blood SEO that is started with
+/// `TREG_URL=http://localhost:7778` works with those, so everything can be tried without paying.
+priv fn like_treg(path: str, ask: Ask) -> http.Response needs { Source } {
+    if path == "/auth/me" { return as_json(200, "{\"org_id\":13,\"org\":\"Van Helsing\"}") }
+    if path.starts_with("/orgs/") { return as_json(200, "{\"balance_micro\":13130000}") }
+    let to = "${path[6..]}${if ask.query.len() > 0 { "?${ask.query}" } else { "" }}"
+    let r: Result<Fetched, NoAnswer> = try Source.fetch(to, ask.form, 0.0, 0, "")
+    match r {
+        .Ok(x) => as_json(200, x.text).with_added_header("X-Treg-Cost-Micro", "${x.micro}").with_added_header("X-Treg-Call-Id", "demo")
+        .Err(e) => as_json(400, std.json.encode(Refusal { detail: e.say() })).with_added_header("X-Treg-Error", "1").with_added_header("X-Treg-Call-Id", "demo")
+    }
+}
+
+priv fn as_json(status: u16, text: str) -> http.Response { http.Response.text(status, text.clone()).with_content_type("application/json") }
 
 /// A file that an agent made for somebody.
 priv fn download(name: str) -> http.Response needs { Vault } {

@@ -57,6 +57,10 @@ pub fn tool_profile(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } f
     "name: ${s.name}\ncid: ${s.cid}\nplaceId: ${s.place_id}\ncategory: ${s.category}\nadditionalCategories: ${std.text.join(s.more, ", ")}\nrating: ${maybe_text(s.rating)} from ${show_num(s.votes)} reviews\nratingDistribution: ${std.text.join(["${i + 1} star: ${show_num(s.stars[i])}" for i in 0..s.stars.len()], ", ")}\naddress: ${s.address}\nphone: ${s.phone}\nwebsite: ${s.url}\nclaimed: ${s.claimed}\nphotos: ${show_num(s.photos)}\ncoordinate: ${digits(s.lat, 6)}, ${digits(s.lng, 6)}\nhours: ${if s.hours.len() > 0 { std.text.join(s.hours, "; ") } else { "none" }}\ndescription: ${if s.about.len() > 0 { s.about.clone() } else { "none" }}"
 }
 
+/// How long an agent waits for the queue. Most stop waiting for a tool after a few minutes.
+const AGENT_WAITS: i64 = 100_000
+const NOT_YET: str = "status: pending. The answer isn't there yet. Call this tool again with the same arguments in a minute. It goes on where it was, and you don't pay twice."
+
 /// Agents don't stop halfway, so this never says so.
 priv fn never() -> std.sync.Atomic<bool> { std.sync.Atomic.new<bool>(false) }
 
@@ -66,8 +70,9 @@ pub fn tool_reviews(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, st
     let n = std.num.clamp(c.count("depth", 20), 10, 200)
     c.paid = true
     let before = spent_today(c.now)
-    let list = fetch_reviews(key, place, n, order, c.yes("includeOtherSources", false), "todo.queue/${random_name(12)}.json", never())?
+    let got: Result<Option<Vec<Review>>, NoAnswer> = try fetch_reviews(key, place, n, order, c.yes("includeOtherSources", false), "", AGENT_WAITS, never())
     c.cost += std.f64.max(spent_today(c.now) - before, 0.0)
+    let list = match got { .Ok(x) => x ?? return NOT_YET, .Err(e) => fail e }
     let open = list.count({ r => r.back.len() == 0 })
     "status: completed. ${list.len()} reviews, $open without an answer of the owner.\n\n${std.text.join(["${show_num(r.stars)} of 5, ${r.who}, ${if r.at.len() > 0 { clip(r.at, 10) } else { r.ago.clone() }}\n${if r.text.len() > 0 { r.text.clone() } else { "(no text)" }}\nowner: ${if r.back.len() > 0 { r.back.clone() } else { "no answer" }}" for r in list], "\n\n")}"
 }
@@ -76,8 +81,9 @@ pub fn tool_updates(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, st
     let (key, place) = c.business()?
     c.paid = true
     let before = spent_today(c.now)
-    let list = fetch_posts(key, place, std.num.clamp(c.count("depth", 10), 10, 100), "todo.queue/${random_name(12)}.json", never())?
+    let got: Result<Option<Vec<Posted>>, NoAnswer> = try fetch_posts(key, place, c.count("depth", 10), "", AGENT_WAITS, never())
     c.cost += std.f64.max(spent_today(c.now) - before, 0.0)
+    let list = match got { .Ok(x) => x ?? return NOT_YET, .Err(e) => fail e }
     if list.len() == 0 { return "status: completed. This profile has no posts." }
     "status: completed.\n${sheet("date | text | url", [[clip(x.at, 10), x.text.clone(), x.url.clone()] for x in list])}"
 }
@@ -606,9 +612,10 @@ pub fn tool_jobs(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, std.s
     let near = if c.a.maybe(0, "radiusKm") is .Some(r) { ",\"location_radius\":${show_num(r)}" } else { "" }
     c.paid = true
     let price = 0.0012 * (n / 10).to_f64()
-    let got = from_queue("serp/google/jobs", ["{\"keyword\":${std.json.encode(c.text("keyword"))},${c.market("").json()},\"depth\":$n,\"priority\":2$near}"], price, "Google Jobs: ${clip(c.text("keyword"), 60)}", "todo.queue/${random_name(12)}.json", never())?
-    c.cost += price
-    let .Some(j) = got[0] else { fail NoAnswer.Down { why: "The jobs didn't come. Try again in a while." } }
+    let got = from_queue("serp/google/jobs", ["{\"keyword\":${std.json.encode(c.text("keyword"))},${c.market("").json()},\"depth\":$n,\"priority\":2$near}"], price, "Google Jobs: ${clip(c.text("keyword"), 60)}", "", AGENT_WAITS, never())?
+    c.cost += got.cost
+    if !got.whole { return NOT_YET }
+    let .Some(j) = got.all[0] else { fail NoAnswer.Down { why: "The jobs didn't come. Try again in a while." } }
     let rows: Vec<Vec<str>> = [["${j.count(i, "rank_group")}", j.text(i, "title"), j.text(i, "employer_name"), j.text(i, "location"), j.text(i, "salary"), j.text(i, "contract_type"), clip(j.text(i, "timestamp"), 10), j.text(i, "source_name"), j.text(i, "source_url")] for i in j.items(0, "$RESULT.items") if j.text(i, "type") == "google_jobs_item"]
     if rows.len() == 0 { return "Google shows no jobs for this." }
     sheet("position | title | employer | location | salary | type | posted | source | url", rows)

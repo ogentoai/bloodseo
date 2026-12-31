@@ -2,26 +2,37 @@
 namespace bloodseo
 
 pub layer Source.Demo: Source needs { std.sys.Clock, std.tasks.Tasks } {
-    fn fetch(path: str, body: str, _most: f64, _secs: u64) -> Fetched fails { NoAnswer } {
+    fn fetch(path: str, body: str, _most: f64, secs: u64, _label: str) -> Fetched fails { NoAnswer } {
         // As long as treg takes, so that the demo doesn't promise too much.
-        std.tasks.sleep(std.time.millis(350)) ?? ()
+        if secs > 0 { std.tasks.sleep(std.time.millis(350)) ?? () }
         if google_answer(path, body, now_ms()) is .Some(text) { return Fetched { text, id: "demo" } }
         if web_answer(path, body, now_ms()) is .Some(text) { return Fetched { text, micro: 900, id: "demo" } }
         let j = Json.read(body) ?? Json {}
         let rows = made_up(path.replace("dataforseo/", ""), j, now_ms())?
         let (result, count) = rows
         if path.ends_with("/task_post") {
-            let each = if path.contains("organic") { search_price(j.count(0, "0.depth"), true) + (if j.yes(0, "0.load_async_ai_overview") { 0.0006 } else { 0.0 }) } else if path.contains("maps") { MAP_QUEUED } else if path.contains("reviews") { reviews_price(j.count(0, "0.depth")) * 2.0 } else if path.contains("updates") { POSTS_PRICE * 2.0 } else { 0.0012 }
+            let costs: Vec<f64> = [queued_price(path, j, i) for i in j.items(0, "")]
+            let sum: f64 = 0.0
+            for x in costs { sum += x }
             let made: Vec<str> = [std.json.encode(std.enc.hex_str(std.bytes.of_str(x))) for x in read_json<Vec<str>>(result) ?? []]
-            let tasks: Vec<str> = ["{\"id\":$x,\"status_code\":20100,\"status_message\":\"Task Created.\",\"cost\":${show_num(each)},\"result\":null}" for x in made]
-            return Fetched { micro: (each * made.len().to_f64() * 1_000_000.0).round().to_u64(), id: "demo", text: "{\"status_code\":20000,\"tasks\":[${std.text.join(tasks, ",")}]}" }
+            let tasks: Vec<str> = ["{\"id\":${made[i]},\"status_code\":20100,\"status_message\":\"Task Created.\",\"cost\":${show_num(if i < costs.len() { costs[i] } else { 0.0 })},\"result\":null}" for i in 0..made.len()]
+            return Fetched { micro: (sum * 1_000_000.0).round().to_u64(), id: "demo", text: "{\"status_code\":20000,\"tasks\":[${std.text.join(tasks, ",")}]}" }
         }
-        let cost = price_of(path, count)
-        if path.contains("serp/google/organic/live") { cost = search_price(j.count(0, "0.depth"), false) + (if j.yes(0, "0.load_async_ai_overview") { 0.002 } else { 0.0 }) }
+        // For these two the price that we count on is the highest one.
+        let cost = if path.contains("perplexity") { 0.005861 } else if path.contains("claude") { 0.0245 } else { price_of(path, count) }
+        if path.contains("serp/google/organic/live") { cost = word_price(j.text(0, "0.keyword"), j.count(0, "0.depth"), false) + (if j.yes(0, "0.load_async_ai_overview") { 0.002 } else { 0.0 }) }
         let micro = (cost * 1_000_000.0).round().to_u64()
         Fetched { micro, id: "demo", text: "{\"status_code\":20000,\"status_message\":\"Ok.\",\"cost\":${show_num(cost)},\"tasks\":[{\"id\":\"demo\",\"status_code\":20000,\"status_message\":\"Ok.\",\"cost\":${show_num(cost)},\"result\":$result}]}" }
     }
+    fn purse(_token: str) -> Purse fails { NoAnswer } { Purse { team: "Van Helsing", money: .Some(13.13) } }
     fn is_demo() -> bool { true }
+}
+
+/// What DataForSEO asks for a task in the queue.
+priv fn queued_price(path: str, j: Json, at: u64) -> f64 {
+    let depth = j.count(at, "depth")
+    let twice = if j.count(at, "priority") == 2 { 2.0 } else { 1.0 }
+    if path.contains("organic") { word_price(j.text(at, "keyword"), depth, true) + (if j.yes(at, "load_async_ai_overview") { 0.0006 } else { 0.0 }) } else if path.contains("maps") { MAP_QUEUED } else if path.contains("extended_reviews") { reviews_price(depth) * 4.0 } else if path.contains("reviews") { reviews_price(depth) * 2.0 } else if path.contains("updates") { posts_price(depth) } else if path.contains("jobs") { 0.0006 * ((depth + 9) / 10).to_f64() * twice } else { 0.0012 }
 }
 
 priv fn one(items: Vec<str>, more: str, total: u64) -> str { "[{$more\"total_count\":$total,\"items_count\":${items.len()},\"items\":[${std.text.join(items, ",")}]}]" }
@@ -174,7 +185,7 @@ priv fn made_up(path: str, j: Json, now: i64) -> (str, u64) fails { NoAnswer } {
             if parts.len() != 3 { fail NoAnswer.Refused { why: "There is no such task." } }
             if parts[2].ends_with("?") {
                 let page = overview_answer(parts[2], day)
-                return (page[21..page.len() - 3].clone(), 1)
+                return (page[20..page.len() - 3].clone(), 1)
             }
             let w = wish_for(parts[2])
             (one(results_page(w, day, parts[0] == "mobile", std.num.parse_u64(parts[1]) ?? 10), "\"keyword\":${std.json.encode(parts[2])},", 24), 1)

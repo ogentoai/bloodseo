@@ -1,54 +1,6 @@
 /// Google Maps: who is found around a place, how a business looks there, and what people write about it.
 namespace bloodseo
 
-/// Asks many things through the queue, and waits for the answers. Which question is which is kept in `file`, so that
-/// nothing is paid twice after a restart. An answer that never came is nothing.
-pub fn from_queue(base: str, bodies: Vec<str>, each: f64, why: str, file: str, stop: std.sync.Atomic<bool>) -> Vec<Option<Json>> needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
-    let out: Vec<Option<Json>> = [.None for _ in bodies]
-    let tasks: Vec<str> = read_json<Vec<str>>(Vault.read(file)) ?? []
-    let at: u64 = tasks.len()
-    while at < bodies.len() {
-        let some: Vec<str> = [bodies[i].clone() for i in at..std.num.min(at + BATCH, bodies.len())]
-        let a = ask(Question { path: "dataforseo/$base/task_post", body: "[${std.text.join(some, ",")}]", price: .Some(each * some.len().to_f64()), keep: 0, why: why.clone() })?
-        let made = a.json.items(0, "tasks")
-        for i in 0..some.len() { tasks.push(if i < made.len() && a.json.count(made[i], "status_code") == 20100 { a.json.text(made[i], "id") } else { "" }) }
-        at += some.len()
-        Vault.write(file, std.json.encode(tasks)) ?? ()
-    }
-    let since = now_ms()
-    let open: Vec<u64> = [i for i in 0..tasks.len() if tasks[i].len() > 0]
-    while open.len() > 0 && now_ms() - since < 3 * HOUR_MS && !stop.load(.Relaxed) {
-        let left: Vec<u64> = []
-        let k: u64 = 0
-        while k < open.len() {
-            let some: Vec<u64> = [open[i] for i in k..std.num.min(k + 8, open.len())]
-            k += some.len()
-            let found = std.tasks.run_workers(some.len(), { i => look_at_task(base, tasks[some[i]]) })
-            for i in 0..some.len() { match found[i] { .Here(j) => out[some[i]] = .Some(j.clone()), .Never => {}, .NotYet => left.push(some[i]) } }
-        }
-        open = left
-        if open.len() > 0 { for _ in 0..(if Source.is_demo() { 1u64 } else { 24u64 }) { if !stop.load(.Relaxed) { std.tasks.sleep(std.time.millis(500)) ?? () } } }
-    }
-    if !stop.load(.Relaxed) { Vault.remove(file) }
-    out
-}
-
-priv enum InQueue { Here(Json), NotYet, Never }
-
-priv fn look_at_task(base: str, task: str) -> InQueue needs { Vault, Source, std.sys.Clock } {
-    // Some lists have more than one kind of answer, and `advanced` is the full one. Lists of a business have only one.
-    let door = if base.contains("business_data") { "task_get" } else { "task_get/advanced" }
-    let r: Result<Answered, NoAnswer> = try ask(Question { path: "dataforseo/$base/$door/$task", keep: 0, price: .Some(0.0) })
-    match r {
-        .Ok(a) => {
-            let code = a.json.count(0, "tasks.0.status_code")
-            if code == 20100 || code == 40601 || code == 40602 { .NotYet } else { .Here(a.json.clone()) }
-        }
-        .Err(NoAnswer.Refused { .. }) => .Never
-        .Err(_) => .NotYet
-    }
-}
-
 /// A business on Google Maps.
 @derive(std.Json, Eq)
 pub struct Shopfront {
@@ -204,11 +156,11 @@ pub fn read_grid(plan: MapPlan, word: u64, answers: Vec<Option<Json>>, at: i64) 
     c
 }
 
-/// Looks at the grid for all words of a project.
-pub fn run_map(project_id: u64, stop: std.sync.Atomic<bool>) -> bool needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
-    let .Some(p) = project(project_id) else { return true }
+/// Looks at the grid for all words of a project. `job` tells this look from the one of another day.
+pub fn run_map(project_id: u64, job: u64, stop: std.sync.Atomic<bool>) -> Left needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
+    let .Some(p) = project(project_id) else { return .Done }
     let plan = map_plan(p)
-    if plan.words.len() == 0 { return true }
+    if plan.words.len() == 0 { return .Done }
     let points = grid_points(plan.place.lat, plan.place.lng, plan.size, plan.km)
     let zoom = grid_zoom(plan.size, plan.km)
     let bodies: Vec<str> = []
@@ -216,24 +168,27 @@ pub fn run_map(project_id: u64, stop: std.sync.Atomic<bool>) -> bool needs { Vau
         let b = map_body(w.word, lat, lng, zoom, p.market, plan.phone, 20)
         bodies.push(b[1..b.len() - 1].clone())
     } }
-    let r: Result<Vec<Option<Json>>, NoAnswer> = try from_queue("serp/google/maps", bodies, MAP_QUEUED, "Google Maps around ${plan.place.name}", p.file("maps/now.json"), stop)
+    let r: Result<FromQueue, NoAnswer> = try from_queue("serp/google/maps", bodies, MAP_QUEUED, "Google Maps around ${plan.place.name}", "$job", 3 * HOUR_MS, stop)
     match r {
         .Err(e) => {
-            let _: Option<()> = try change_map(p, { mut m => m.why = e.say() })
+            say_map(p, e.say())
+            if e is .Down { .. } { .Later } else { .Done }
         }
-        .Ok(all) => {
-            if stop.load(.Relaxed) { return false }
+        .Ok(got) => {
+            if stop.load(.Relaxed) { return .Stopped }
             for k in 0..plan.words.len() {
-                let part: Vec<Option<Json>> = [all[k * points.len() + i].clone() for i in 0..points.len()]
+                let part: Vec<Option<Json>> = [got.all[k * points.len() + i].clone() for i in 0..points.len()]
                 let c = read_grid(plan, plan.words[k].id, part, now_ms())
                 c.cost = points.len().to_f64() * MAP_QUEUED
-                Vault.append(p.file("maps/${c.word}.log"), std.json.encode(c)) ?? ()
+                if c.places.any({ x => x != 999 }) { Vault.append(p.file("maps/${c.word}.log"), std.json.encode(c)) ?? () }
             }
-            let _: Option<()> = try change_map(p, { mut m => m.why = "" })
+            say_map(p, if got.all.any({ x => x is .Some(_) }) { "" } else { "The answers never came." })
+            .Done
         }
     }
-    true
 }
+
+pub fn say_map(p: Project, why: str) needs { Vault } { let _: Option<()> = try change_map(p, { mut m => m.why = why.clone() }) }
 
 /// The share of points where you are among the first three, and your average place where you are found.
 pub fn MapCheck.sum(c: MapCheck) -> (f64, f64) {
@@ -288,27 +243,32 @@ pub fn read_questions(j: Json) -> Vec<Posted> {
 pub fn read_posts(j: Json) -> Vec<Posted> { [Posted { text: if j.text(i, "post_text").len() > 0 { j.text(i, "post_text") } else { j.text(i, "snippet") }, at: j.text(i, "timestamp"), url: j.text(i, "url") } for i in j.items(0, "$RESULT.items")] }
 
 pub fn reviews_price(n: u64) -> f64 { ((n + 9) / 10).to_f64() * 0.00075 }
-pub const POSTS_PRICE: f64 = 0.0015
+/// Posts always go in front of the queue, which costs twice as much.
+pub fn posts_price(n: u64) -> f64 { (0.0015 + ((n + 9) / 10).to_f64() * 0.00075) * 2.0 }
 
 /// What was fetched about a business: reviews or posts, and when.
 @derive(std.Json, Eq)
 pub struct Fetch<T> { pub at: i64 = 0, pub rows: Vec<T> = [] }
 
-/// Asks for reviews and waits for them. That takes up to a minute.
-pub fn fetch_reviews(key: str, place: str, n: u64, order: str, everywhere: bool, file: str, stop: std.sync.Atomic<bool>) -> Vec<Review> needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
+/// Asks for reviews and waits for them, mostly less than a minute. Nothing means that they aren't there yet. Whoever asks
+/// the same again gets them without paying again.
+pub fn fetch_reviews(key: str, place: str, n: u64, order: str, everywhere: bool, salt: str, wait: i64, stop: std.sync.Atomic<bool>) -> Option<Vec<Review>> needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
     let depth = (std.num.clamp(n, 10, 200) + 9) / 10 * 10
     // Google also shows reviews of other websites. Asking for those costs twice as much, and they come in one order.
     let base = if everywhere { "business_data/google/extended_reviews" } else { "business_data/google/reviews" }
     let sort = if everywhere { "" } else { ",\"sort_by\":\"$order\"" }
-    let got = from_queue(base, ["{\"keyword\":${std.json.encode(key)},$place,\"depth\":$depth$sort,\"priority\":2}"], reviews_price(depth) * (if everywhere { 4.0 } else { 2.0 }), "Reviews of ${clip(key, 60)}", file, stop)?
-    let .Some(j) = got[0] else { fail NoAnswer.Down { why: "The reviews didn't come. Try again in a while." } }
-    read_reviews(j)
+    let got = from_queue(base, ["{\"keyword\":${std.json.encode(key)},$place,\"depth\":$depth$sort,\"priority\":2}"], reviews_price(depth) * (if everywhere { 4.0 } else { 2.0 }), "Reviews of ${clip(key, 60)}", salt, wait, stop)?
+    if !got.whole { return .None }
+    let .Some(j) = got.all[0] else { fail NoAnswer.Refused { why: "Google didn't give the reviews. Look whether the business is the right one, and try again." } }
+    .Some(read_reviews(j))
 }
 
-pub fn fetch_posts(key: str, place: str, n: u64, file: str, stop: std.sync.Atomic<bool>) -> Vec<Posted> needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
-    let got = from_queue("business_data/google/my_business_updates", ["{\"keyword\":${std.json.encode(key)},$place,\"depth\":${std.num.clamp(n, 10, 100)},\"priority\":2}"], POSTS_PRICE * 2.0, "Posts of ${clip(key, 60)}", file, stop)?
-    let .Some(j) = got[0] else { fail NoAnswer.Down { why: "The posts didn't come. Try again in a while." } }
-    read_posts(j)
+pub fn fetch_posts(key: str, place: str, n: u64, salt: str, wait: i64, stop: std.sync.Atomic<bool>) -> Option<Vec<Posted>> needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
+    let depth = (std.num.clamp(n, 10, 100) + 9) / 10 * 10
+    let got = from_queue("business_data/google/my_business_updates", ["{\"keyword\":${std.json.encode(key)},$place,\"depth\":$depth,\"priority\":2}"], posts_price(depth), "Posts of ${clip(key, 60)}", salt, wait, stop)?
+    if !got.whole { return .None }
+    let .Some(j) = got.all[0] else { fail NoAnswer.Refused { why: "Google didn't give the posts. Look whether the business is the right one, and try again." } }
+    .Some(read_posts(j))
 }
 
 /// Businesses of a kind around a point, from the lists of DataForSEO.

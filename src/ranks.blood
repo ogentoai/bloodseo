@@ -88,8 +88,8 @@ pub struct Checking {
     pub phone: Vec<Placed> = []
     pub desk: Vec<Placed> = []
     pub missed: u64 = 0
-    /// Keywords that were gone all of a sudden were asked once more.
-    pub twice: bool = false
+    /// Why some keywords weren't asked.
+    pub why: str = ""
 }
 
 pub fn trackers(p: Project) -> Vec<Tracker> needs { Vault } { load<Vec<Tracker>>(p.file("trackers.json"), []) }
@@ -158,7 +158,11 @@ pub fn checking(p: Project, id: u64) -> Option<Checking> needs { Vault } { read_
 pub fn Tracker.phones(t: Tracker) -> Vec<bool> { match t.devices { "both" => [true, false], "desktop" => [false], _ => [true] } }
 
 /// What a check costs, if no keyword has to be asked twice.
-pub fn Tracker.price(t: Tracker) -> f64 { (t.words.len() * t.phones().len()).to_f64() * search_price(t.depth, true) }
+pub fn Tracker.price(t: Tracker) -> f64 {
+    let sum: f64 = 0.0
+    for w in t.words { sum += word_price(w.w.word, t.depth, true) }
+    sum * t.phones().len().to_f64()
+}
 
 /// What a rhythm costs in a month.
 pub fn a_month(price: f64, every: str) -> f64 { match every { "daily" => price * 30.4, "weekly" => price * 4.35, "monthly" => price, _ => 0.0 } }
@@ -214,41 +218,52 @@ pub fn start_check(p: Project, id: u64) -> bool needs { Vault } fails { std.sys.
     true
 }
 
-/// Most questions that DataForSEO takes in one go.
-const BATCH: u64 = 100
-
-/// Puts questions in the queue, and writes down which one is which. Stops at the first that is refused.
+/// Puts questions in the queue, and writes down which one is which.
 priv fn put_in_queue(p: Project, t: Tracker, mut c: Checking, list: Vec<Queued>) needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
     let at: u64 = 0
     while at < list.len() {
         let some: Vec<Queued> = [list[i].clone() for i in at..std.num.min(at + BATCH, list.len())]
         at += some.len()
         let tasks: Vec<str> = []
+        let price: f64 = 0.0
         for q in some {
             let word = ""
             for w in t.words { if w.id == q.w { word = w.w.word.clone() } }
+            price += word_price(word, t.depth, true)
             tasks.push("{\"keyword\":${std.json.encode(word)},${t.market.json()},\"device\":\"${if q.phone { "mobile" } else { "desktop" }}\",\"os\":\"${if q.phone { "android" } else { "windows" }}\",\"depth\":${t.depth},\"tag\":\"${q.w}\"}")
         }
-        let a = ask(Question { path: "dataforseo/serp/google/organic/task_post", body: "[${std.text.join(tasks, ",")}]", price: .Some(some.len().to_f64() * search_price(t.depth, true)), keep: 0, why: "Places of ${t.site} for ${count_of(some.len(), "keyword", "keywords")}" })?
-        c.cost += a.cost
-        let made = a.json.items(0, "tasks")
+        let q = Question { path: "dataforseo/serp/google/organic/task_post", body: "[${std.text.join(tasks, ",")}]", price: .Some(price), keep: 0, hold: true, why: "Places of ${t.site} for ${count_of(some.len(), "keyword", "keywords")}" }
+        let r: Result<Answered, NoAnswer> = try ask(q)
+        let ids: Vec<str> = match r {
+            .Ok(a) => {
+                c.cost += a.cost
+                task_ids(a.json, some.len())
+            }
+            .Err(NoAnswer.Down { why }) => fail NoAnswer.Down { why }
+            .Err(e) => {
+                // The first ones are paid, so we do go on with those.
+                if c.asked.len() == 0 { fail e }
+                c.why = e.say()
+                ["" for _ in some]
+            }
+        }
         for i in 0..some.len() {
-            let q = some[i].clone()
-            if i < made.len() && a.json.count(made[i], "status_code") == 20100 { q.task = a.json.text(made[i], "id") }
-            if q.task.len() == 0 {
-                q.done = true
+            let x = some[i].clone()
+            x.task = ids[i].clone()
+            if x.task.len() == 0 {
+                x.done = true
                 c.missed += 1
             }
-            c.asked.push(move q)
+            c.asked.push(move x)
         }
         write_down(p, t.id, c)?
+        let_go(q)
     }
 }
 
 /// What a page with results says about us, or nothing if it isn't there yet.
 priv fn read_place(j: Json, t: Tracker, w: u64, rivals: Vec<str>) -> Option<Placed> {
-    let code = j.count(0, "tasks.0.status_code")
-    if code == 20100 || code == 40601 || code == 40602 { return .None }
+    if in_queue(j.count(0, "tasks.0.status_code")) { return .None }
     let r = Placed { w }
     for h in read_hits(j) {
         if h.kind == "organic" {
@@ -269,79 +284,82 @@ priv fn look_in_queue(q: Queued, t: Tracker, rivals: Vec<str>) -> (Option<Placed
     match a { .Ok(x) => (read_place(x.json, t, q.w, rivals), false), .Err(NoAnswer.Refused { .. }) => (.None, true), .Err(_) => (.None, false) }
 }
 
+/// What still has to be asked: every keyword once, and then the ones that are gone all of a sudden once more. Google
+/// leaves a page out now and then.
+priv fn to_ask(p: Project, t: Tracker, c: Checking) -> Vec<Queued> needs { Vault } {
+    let had: Set<str> = Set.new()
+    for q in c.asked { let _ = had.insert("${q.w} ${q.phone} ${q.second}") }
+    let out: Vec<Queued> = []
+    for phone in t.phones() { for w in t.words { if !had.contains("${w.id} $phone false") { out.push(Queued { w: w.id, phone }) } } }
+    if out.len() > 0 || c.asked.any({ q => !q.done }) { return out }
+    [q.clone() for q in lost_words(p, t, c) if !had.contains("${q.w} ${q.phone} true")]
+}
+
 /// Does a check, or goes on with one that was broken off.
-pub fn run_check(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> bool needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
-    let .Some(p) = project(project_id) else { return true }
-    let .Some(t) = tracker(p, id) else { return true }
-    if t.words.len() == 0 { return true }
+pub fn run_check(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
+    let .Some(p) = project(project_id) else { return .Done }
+    let .Some(t) = tracker(p, id) else { return .Done }
+    if t.words.len() == 0 { return .Done }
     let rivals: Vec<str> = [r.site.clone() for r in p.rivals]
     if rivals.len() > 8 { rivals.truncate(8) }
     let c = checking(p, id) ?? Checking { id: now_ms().to_u64(), at: now_ms() }
-    let r: Result<bool, NoAnswer> = try {
-        if c.asked.len() == 0 {
-            let list: Vec<Queued> = []
-            for phone in t.phones() { for w in t.words { list.push(Queued { w: w.id, phone }) } }
-            put_in_queue(p, t, mut c, list)?
-        }
-        let more = true
-        while more {
+    let looks: u64 = 0
+    let r: Result<(), NoAnswer> = try {
+        write_down(p, id, c)?
+        loop {
+            if stop.load(.Relaxed) { break }
+            let list = to_ask(p, t, c)
+            if list.len() > 0 { put_in_queue(p, t, mut c, list)? }
             let wait: Vec<u64> = [i for i in 0..c.asked.len() if !c.asked[i].done]
-            let at: u64 = 0
-            while at < wait.len() {
-                if stop.load(.Relaxed) { return false }
-                let some: Vec<u64> = [wait[i] for i in at..std.num.min(at + 8, wait.len())]
-                at += some.len()
-                let found = std.tasks.run_workers(some.len(), { i => look_in_queue(c.asked[some[i]], t, rivals) })
+            if wait.len() == 0 { break }
+            // Most answers are there in a few minutes. After three hours they won't come anymore.
+            if now_ms() - c.at > 3 * HOUR_MS {
+                c.missed += wait.len()
+                for i in wait { c.asked[i].done = true }
+                break
+            }
+            let news = false
+            for part in parts_of(wait, looks) {
+                if stop.load(.Relaxed) { break }
+                let found = std.tasks.run_workers(part.len(), { i => look_in_queue(c.asked[part[i]], t, rivals) })
+                let some = false
                 for i in 0..found.len() {
-                    let q = c.asked[some[i]].clone()
+                    let q = c.asked[part[i]].clone()
                     let (place, gone) = found[i].clone()
-                    if place is .Some(x) {
-                        c.asked[some[i]].done = true
-                        keep_place(mut c, q, x)
-                    } else if gone {
-                        c.asked[some[i]].done = true
-                        c.missed += 1
-                    }
+                    if place is .None && !gone { continue }
+                    some = true
+                    c.asked[part[i]].done = true
+                    if place is .Some(x) { keep_place(mut c, q, x) } else { c.missed += 1 }
                 }
+                if !some { break }
+                news = true
                 write_down(p, id, c)?
             }
-            if c.asked.any({ q => !q.done }) {
-                // Most answers are there in a few minutes. After three hours they won't come anymore.
-                if now_ms() - c.at > 3 * HOUR_MS {
-                    c.missed += c.asked.count({ q => !q.done })
-                    more = false
-                } else {
-                    let rounds: u64 = if Source.is_demo() { 2 } else { 40 }
-                    for _ in 0..rounds {
-                        if stop.load(.Relaxed) { return false }
-                        std.tasks.sleep(std.time.millis(500)) ?? ()
-                    }
-                }
-            } else if !c.twice {
-                // Google leaves a page out now and then. Before we say that you are gone, we ask once more.
-                c.twice = true
-                let list = lost_words(p, t, c)
-                if list.len() == 0 { more = false } else { put_in_queue(p, t, mut c, list)? }
-            } else { more = false }
+            if news { looks = 0 } else { looks += 1 }
+            if !news { let _ = rest(if Source.is_demo() { 1 } else { pause_after(looks) }, stop) }
         }
-        true
     }
     match r {
-        .Ok(false) => return false
-        .Ok(true) => finish_check(p, t, c)
-        .Err(NoAnswer.Down { .. }) => {
-            // Something was wrong for a moment. What is in the queue stays there.
-            if c.asked.len() > 0 && now_ms() - c.at < 3 * HOUR_MS { return false }
-            say_why(p, id, "treg or DataForSEO didn't answer. Try again later.")
+        .Ok(_) => {
+            if c.asked.any({ q => !q.done }) || c.asked.len() == 0 { return .Stopped }
+            if !c.phone.any({ _ => true }) && !c.desk.any({ _ => true }) { say_why(p, id, if c.why.len() > 0 { c.why.clone() } else { "The answers never came." }) } else { finish_check(p, t, c) }
+        }
+        .Err(NoAnswer.Down { why }) => {
+            // Something is wrong for a moment. What is in the queue stays there.
+            if now_ms() - c.at < 3 * HOUR_MS {
+                let _: Option<bool> = try change_tracker(p, id, { mut t => t.why = why.clone() })
+                return .Later
+            }
+            say_why(p, id, why)
         }
         .Err(e) => say_why(p, id, e.say())
     }
-    true
+    .Done
 }
 
 priv fn write_down(p: Project, id: u64, c: Checking) needs { Vault } fails { NoAnswer } {
     let r: Option<()> = try Vault.write(checking_file(p, id), std.json.encode(c))
-    if r is .None { fail NoAnswer.Down { why: "The disk didn't take it." } }
+    if r is .None { fail NoAnswer.Down { why: "The disk of this computer doesn't take anything anymore." } }
 }
 
 priv fn say_why(p: Project, id: u64, why: str) needs { Vault } {
@@ -375,7 +393,7 @@ priv fn finish_check(p: Project, t: Tracker, c: Checking) needs { Vault } {
         let line = Check { id: c.id, at: c.at, phone, cost: c.cost / sides.len().to_f64(), rows: if phone { c.phone.clone() } else { c.desk.clone() }, missed: c.missed / sides.len() }
         Vault.append(checks_file(p, t.id), std.json.encode(line)) ?? ()
     }
-    say_why(p, t.id, "")
+    say_why(p, t.id, if c.why.len() > 0 { "${count_of(c.missed, "answer is", "answers are")} missing. ${c.why}" } else { "" })
 }
 
 /// The check before the last one, or before `days` ago.
@@ -431,7 +449,7 @@ test "a check from the queue to the history" {
         assert follow(p, id, ["Wooden  stake", "holy water", "wooden stake"], 2)? == 2
         let t = tracker(p, id) ?? Tracker {}
         assert dollars(t.price()) == "$$0.0096"
-        assert run_check(p.id, id, std.sync.Atomic.new<bool>(false))
+        assert run_check(p.id, id, std.sync.Atomic.new<bool>(false)) is .Done
         let (a, b) = (checks(p, id, true), checks(p, id, false))
         assert a.len() == 1 && b.len() == 1 && a[0].rows.len() == 2 && a[0].missed == 0 && checking(p, id) is .None
         assert a[0].place(t.words[0].id) == place_of(standees(wish_for("wooden stake"), floor_div(now_ms(), DAY_MS), 0, true), SHOP)

@@ -165,7 +165,7 @@ pub fn project_page(v: View) -> http.Response needs { Vault, std.sys.Clock } {
 // ---------------------------------------------------------------------------------------------------------
 // Costs
 
-pub fn costs_page(ask: Ask, demo: bool) -> http.Response needs { Vault, std.sys.Clock } {
+pub fn costs_page(ask: Ask, demo: bool) -> http.Response needs { Vault, Source, std.sys.Clock } {
     let bad: Option<str> = .None
     if ask.post {
         let n: Option<f64> = try std.num.parse_f64(ask.get("limit").replace("$$", "").replace(",", ".").trim())
@@ -190,7 +190,7 @@ pub fn costs_page(ask: Ask, demo: bool) -> http.Response needs { Vault, std.sys.
     }
     let line = Series { unit: "", values: days.clone(), money: true, labels: ["${i + 1} ${month_name(c.month)}" for i in 0..c.day.to_u64()] }
     for i in 0..c.day.to_u64() { if i % 5 == 0 || i + 1 == c.day.to_u64() { line.marks.push((i, "${i + 1} ${month_name(c.month)}")) } }
-    let out = "<div class=\"stack\"><h1>Costs</h1>${no_answer(bad)}<div class=\"figures\">${figure(dollars(spent_today(ask.now)), "today")}${figure(dollars(sum), "this month")}${figure(with_commas(all.len()), "questions this month")}</div>"
+    let out = "<div class=\"stack\"><h1>Costs</h1>${no_answer(bad)}<div class=\"figures\">${figure(dollars(spent_today(ask.now)), "today")}${figure(dollars(sum), "this month")}${figure(with_commas(all.len()), "questions this month")}${if left() is .Some(x) { figure(dollars(x), "left at treg") } else { "" }}</div>"
     out.push("<form method=\"post\" class=\"line\"><label for=\"limit\">Never spend more in a day than</label><input id=\"limit\" name=\"limit\" value=\"$$${digits(settings().limit, 2)}\" size=\"7\"><button>Save</button></form>")
     if all.len() == 0 { out.push("<p class=\"say\">Nothing was spent this month. A red button costs money, and says how much. Everything else is free.</p>") } else {
         if days.len() > 1 { out.push("<section><header><h2>Day by day</h2></header>${line_chart(line)}</section>") }
@@ -208,6 +208,16 @@ pub fn costs_page(ask: Ask, demo: bool) -> http.Response needs { Vault, std.sys.
     plain_page("Costs", "/costs", out, demo, ask.now)
 }
 
+/// What is left at treg. That is looked up once in five minutes at most.
+priv fn left() -> Option<f64> needs { Vault, Source, std.sys.Clock } {
+    let was = Vault.read("left")
+    if was.len() > 0 && now_ms() - Vault.written("left") < 300_000 { return try std.num.parse_f64(was) }
+    let r: Option<Purse> = try Source.purse("")
+    let .Some(p) = r else { return .None }
+    if p.money is .Some(x) { Vault.write("left", digits(x, 6)) ?? () }
+    p.money
+}
+
 priv fn kind_of_path(path: str) -> str {
     if path.contains("backlinks/") { "Links" } else if path.contains("ai_optimization/") || path.contains("ai_mode") { "AI answers" } else if path.contains("lighthouse") { "Speed tests" } else if path.contains("serp/google/maps") || path.contains("local_finder") || path.contains("business_data") { "Google Maps" } else if path.contains("serp/") { "Google results" } else if path.contains("ranked_keywords") || path.contains("domain") || path.contains("relevant_pages") || path.contains("serp_competitors") || path.contains("rank_overview") { "Websites" } else { "Keywords" }
 }
@@ -215,11 +225,14 @@ priv fn kind_of_path(path: str) -> str {
 // ---------------------------------------------------------------------------------------------------------
 // Setting up
 
-pub fn setup_page(ask: Ask, demo: bool) -> http.Response needs { Vault, Web, std.sys.Clock } {
+pub fn setup_page(ask: Ask, demo: bool) -> http.Response needs { Vault, Source, std.sys.Clock } {
     let bad: Option<str> = .None
     if ask.post {
         let token = ask.get("token").trim()
-        if ask.get("do") == "forget" { token = "" } else if demo { bad = .Some("The demo doesn't need a token. Start Blood SEO without the word demo to use your own.") } else { bad = try_token(token) }
+        if ask.get("do") == "forget" { token = "" } else if demo { bad = .Some("The demo doesn't need a token. Start Blood SEO without the word demo to use your own.") } else {
+            let r: Result<Purse, NoAnswer> = try Source.purse(token)
+            if r is .Err(e) { bad = .Some(e.say()) }
+        }
         if bad is .None {
             let _: Option<()> = try change<Settings, ()>("settings.json", Settings {}, { mut s => s.token = token.clone() })
             return see_other("/setup")

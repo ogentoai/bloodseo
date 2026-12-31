@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Works with a stand-in for treg that loses answers, says no and is slow, and kills the program in the middle of its work.
+In the end the books have to agree: every question was paid once, and every cent is on the page Costs.
+
+    python3 bench/live.py ./bloodseo [first|ranks|rounds]
+
+Nothing leaves this computer. The three parts run next to each other, each with its own stand-in, in about a minute."""
+import collections, concurrent.futures, http.cookiejar, json, os, re, signal, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+
+program, here = os.path.abspath(sys.argv[1]), os.path.dirname(os.path.abspath(__file__))
+PARTS = ('first', 'ranks', 'rounds')
+if len(sys.argv) < 3:
+    all_ = [subprocess.Popen([sys.executable, '-I', __file__, program, x]) for x in PARTS]
+    sys.exit(max(x.wait() for x in all_))
+part = sys.argv[2]
+root = tempfile.mkdtemp(prefix=f'bloodseo-{part}-'); folder = root + '/real'
+DEMO, TREG, REAL = (7992 + 3 * PARTS.index(part) + i for i in range(3))
+home, bad, done = f'http://localhost:{REAL}', [], 0
+quiet = dict(stdout=subprocess.DEVNULL, stderr=open(root + '/treg.log', 'w'))
+running, began = {}, time.time()
+
+
+def up(port, path='/health'):
+    for _ in range(80):
+        try: return urllib.request.urlopen(f'http://localhost:{port}{path}', timeout=1).status
+        except urllib.error.HTTPError as e: return e.code
+        except OSError: time.sleep(.1)
+    raise SystemExit(f'nothing on port {port}')
+
+
+def start(**env):
+    running['real'] = subprocess.Popen([program, '--data', folder, '--port', str(REAL)], env={**os.environ, 'TREG_URL': f'http://localhost:{TREG}', **env}, stdout=subprocess.DEVNULL, stderr=open(root + '/real.log', 'a'))
+    up(REAL)
+
+
+def kill(how=signal.SIGKILL):
+    t = time.time(); running['real'].send_signal(how); running['real'].wait(20); return time.time() - t
+
+
+def want(what, ok, saw=''):
+    global done
+    done += 1
+    if not ok: bad.append(f'{what}: {str(saw)[:400]}')
+    if '-v' in sys.argv: print(f'{time.time() - began:5.1f} {what}', flush=True)
+
+
+def paid(what): return [x for x in treg('/books')['paid'] if what in x['path']]
+
+
+def treg(path): return json.load(urllib.request.urlopen(f'http://localhost:{TREG}{path}', timeout=10))
+
+
+def call(tool, **args):
+    r = urllib.request.Request(home + '/mcp', json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': tool, 'arguments': args}}).encode(), {'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
+    try: r = json.load(urllib.request.urlopen(r, timeout=45))['result']
+    except TimeoutError: return f'{tool} took too long', True
+    return r['content'][0]['text'], r['isError']
+
+
+def page(path, **form):
+    try:
+        r = jar.open(home + path, urllib.parse.urlencode(form, doseq=True).encode() if form else None, timeout=45)
+        return r.status, r.read().decode()
+    except urllib.error.HTTPError as e: return e.code, e.read().decode()
+
+
+def until(what, test, secs=60):
+    end = time.time() + secs
+    while time.time() < end:
+        r = test()
+        if r: return r
+        time.sleep(.3)
+    want(what + ' in time', False)
+
+
+try:
+    running['demo'] = subprocess.Popen([program, 'demo', '--data', root + '/demo', '--port', str(DEMO)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); up(DEMO)
+    running['treg'] = subprocess.Popen([sys.executable, '-I', here + '/treg.py', str(TREG), str(DEMO)], **quiet); up(TREG, '/books')
+
+    start(); key = json.load(open(folder + '/settings.json'))['key']
+    jar = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    want('the first page asks for a website', 'Which website is it about?' in page(f'/login?key={key}')[1])
+    s, body = page('/new', site='https://www.vanhelsing.example/shop', name='', brand='Van Helsing Supplies', country='2826', lang='en'); want('a new project', s == 200 and 'Take a first look' in body, body)
+    P = json.load(open(folder + '/projects.json'))[0]['id']; p = {'projectId': str(P)}
+    want('no token yet', 'needs a token' in page(f'/{P}', do='look')[1])
+    want('a wrong token', 'know this token' in page('/setup', token='wrong')[1]); want('a right token', 'that ends with <code>oken' in page('/setup', token=' treg_test_token ')[1])
+
+    if part == 'first':
+        want('what is left', '$0.87' in page('/costs')[1])
+        s, body = page(f'/{P}', do='look'); want('the first look', 'visits a month from Google' in body, body)
+        # The audit of a website that doesn't exist ends by itself
+        until('the audit', lambda: 'answer' in call('get_audit_status', auditId=str(json.load(open(f'{folder}/p{P}/audits.json'))[0]['id']), **p)[0])
+
+        # One of everything, while the line breaks now and then
+        near = {'latitude': 54.4863, 'longitude': -0.6133, 'radiusKm': 10}; shop = dict(businessName='Van Helsing Supplies')
+        tools = [('research_keywords', dict(seeds=[{'seed': 'wooden stake'}])), ('get_keyword_metrics', dict(keywords=['holy water', 'garlic necklace'])), ('get_keyword_metrics', dict(keywords=['holy water'], locationName='Whitby,England,United Kingdom')),
+                 ('get_serp_results', dict(queries=['holy water', 'site:vanhelsing.example stakes'], depth=20)), ('get_domain_overview', dict(domain='stakesandmore.example')), ('get_ranked_keywords', dict(target='vanhelsing.example')), ('get_domain_keyword_suggestions', dict(domain='stakesandmore.example')),
+                 ('find_serp_competitors', dict(keywords=['holy water', 'wooden stake'])), ('get_backlinks_overview', dict(target='vanhelsing.example')), ('get_backlinks_profile', dict(target='vanhelsing.example')), ('explore_prompt', dict(prompt='Where can I buy a good wooden stake?', models=['chat_gpt', 'gemini', 'google_ai_mode', 'perplexity', 'claude'])),
+                 ('get_business_profile', shop), ('get_business_reviews', shop), ('get_business_updates', shop), ('get_google_business_questions', shop), ('search_local_businesses', dict(near=near, categories=['hardware_store'])), ('get_local_serp_results', dict(keyword='vampire hunting shop')),
+                 ('get_local_rank_grid', dict(keyword='holy water', target={'name': 'Van Helsing Supplies'}, center={'latitude': 54.4863, 'longitude': -0.6133}, gridSize=5, spacingKm=1)), ('list_search_console_sites', {}), ('set_search_console_site', dict(siteUrl='sc-domain:vanhelsing.example')), ('get_search_console_performance', {}),
+                 ('list_google_analytics_properties', {}), ('search_news', dict(query='vampires')), ('search_google_jobs', dict(keyword='night watch')), ('search_web', dict(query='vampire hunters')), ('get_brand_profile', dict(domain='vanhelsing.example'))]
+        def one(x):
+            for _ in range(3):
+                text, wrong = call(x[0], **p, **x[1])
+                if not wrong and 'pending' not in text[:20]: return True, text
+            return False, text
+        for x, (ok, text) in zip(tools, concurrent.futures.ThreadPoolExecutor(6).map(one, tools)): want(x[0], ok, text)
+
+        # Answers get lost after they were paid. The next time they are free.
+        n = len(treg('/books')['paid']); treg('/mode/lossy'); text, wrong = call('get_backlinks_overview', target='holywaterdirect.example', **p); treg('/mode/fine')
+        text, wrong = call('get_backlinks_overview', target='holywaterdirect.example', **p); want('a lost answer', not wrong and 'referringDomains' in text, text); prints = collections.Counter(x['print'] for x in treg('/books')['paid'][n:]); want('it was paid once', prints and max(prints.values()) == 1, prints)
+        # What people read when it can't be done
+        treg('/mode/poor'); text, wrong = call('get_domain_overview', domain='garlicworld.example', **p); want('no money', wrong and 'balance at treg is empty' in text, text)
+        treg('/mode/unconnected'); text, wrong = call('get_search_console_performance', startDate='2026-01-01', endDate='2026-01-07', **p); want('Google is not connected', wrong and 'treg.to/app#connections' in text, text)
+        treg('/mode/gone'); t0 = time.time(); text, wrong = call('get_domain_overview', domain='batwatch.example', **p); want('treg is gone', wrong and "can't be reached" in text and time.time() - t0 < 15, text); want('the costs still open', page('/costs')[0] == 200)
+        treg('/mode/fine'); text, wrong = call('get_domain_overview', domain='batwatch.example', **p); want('and there again', not wrong, text)
+        page('/costs', limit='0.10'); n = len(treg('/books')['paid']); text, wrong = call('get_domain_overview', domain='repelall.example', **p); want('the limit of a day', wrong and 'that you allow a day' in text and len(treg('/books')['paid']) == n, text)
+
+    if part == 'ranks':
+        # A check of 130 keywords on two devices, and the program is killed twice
+        words = [f'{a} {b}'.strip() for a in ('wooden stake', 'holy water', 'garlic', 'silver bullets', 'coffin nails') for b in ('', *(f'number {i}' for i in range(25)))]
+        t = re.search(r'tracker (\d+)', call('create_rank_tracker', devices='both', **p)[0])[1]
+        for i in range(0, len(words), 100): call('add_rank_tracking_keywords', trackerId=t, keywords=words[i:i + 100], **p)
+        want('a check starts', 'started' in call('run_rank_tracker', trackerId=t, maxCostCredits=5000, **p)[0])
+        until('the first tasks', lambda: len(paid('organic/task_post')) >= 2); kill(); start()
+        until('all tasks', lambda: len(paid('organic/task_post')) >= 3); time.sleep(1); kill(); start()
+        log = f'{folder}/p{P}/ranks/{t}.log'; until('the check', lambda: os.path.exists(log) and open(log).read().count('\n') == 2)
+        rows = [json.loads(l) for l in open(log)]
+        want('every keyword was looked up on both devices', [len(r['rows']) for r in rows] == [len(words)] * 2 and not any(r['missed'] for r in rows), [(len(r['rows']), r['missed']) for r in rows])
+        want('three batches were paid', len(paid('organic/task_post')) == 3, len(paid('organic/task_post')))
+
+    if part == 'rounds':
+        # AI answers, a map and reviews at the same time, and killed in the middle
+        call('save_ai_visibility_tracker', engines=['chatgpt', 'gemini', 'google_ai_overview', 'google_ai_mode', 'perplexity', 'claude'], prompts=[{'text': f'Is a {w} enough against {n} vampires?'} for w in ('stake', 'bottle of holy water') for n in ('two', 'three', 'four')], **p)
+        call('set_ai_visibility_schedule', enabled=True, scheduleInterval='daily', **p)
+        kill(signal.SIGTERM); x = json.load(open(f'{folder}/p{P}/ai.json')); x['rhythm']['next'] = 1; json.dump(x, open(f'{folder}/p{P}/ai.json', 'w'))
+        json.dump({'place': {'name': 'Van Helsing Supplies', 'cid': '13', 'lat': 54.4858, 'lng': -.6206}, 'words': [{'id': 901, 'word': 'holy water'}, {'id': 902, 'word': 'garlic'}], 'size': 5, 'km': 1}, open(f'{folder}/p{P}/maps.json', 'w'))
+        start(); page(f'/{P}/local', do='look'); page(f'/{P}/local?tab=reviews', do='reviews')
+        until('the map is asked', lambda: paid('maps/task_post')); kill(); start(); time.sleep(3); kill(); start()
+        until('the round', lambda: json.load(open(f'{folder}/p{P}/airuns.json'))[0]['state'] != 'running')
+        run = json.load(open(f'{folder}/p{P}/airuns.json'))[0]; want('all six answer every question', run['state'] == 'done' and run['done'] == 36 and run['failed'] == 0, run)
+        until('the map', lambda: os.path.exists(f'{folder}/p{P}/maps/902.log')); m = json.loads(open(f'{folder}/p{P}/maps/902.log').read().split('\n')[0]); want('every point of the map', len(m['places']) == 25 and 999 not in m['places'], m['places'])
+        until('the reviews', lambda: os.path.exists(f'{folder}/p{P}/maps/reviews.json')); want('reviews', len(json.load(open(f'{folder}/p{P}/maps/reviews.json'))['rows']) > 5)
+
+    until('no more jobs', lambda: not os.listdir(folder + '/todo')); secs = kill(signal.SIGTERM); want('it stops at once', secs < 4, secs)
+
+    # The books
+    books = treg('/books'); theirs = sum(x['micro'] for x in books['paid'])
+    ours = [json.loads(l) for f in os.listdir(folder + '/spent') for l in open(f'{folder}/spent/{f}')]
+    want('every cent is written down', abs(theirs - sum(x['cost'] for x in ours) * 1e6) < 1, (theirs, sum(x['cost'] for x in ours) * 1e6))
+    twice = {k: v for k, v in collections.Counter((x['path'], x['print']) for x in books['paid']).items() if v > 1}; want('nothing was paid twice', not twice, twice)
+    want('no question is still open', json.load(open(folder + '/open.json')) == [], open(folder + '/open.json').read())
+    want('nothing cost more than the most that treg expected', 'TOO DEAR' not in open(root + '/treg.log').read(), open(root + '/treg.log').read())
+    print(f"{part}: {len(books['paid'])} questions paid, ${theirs / 1e6:.2f} together. treg said {', '.join(f'{v} times {k}' for k, v in sorted(books['said'].items()))}.")
+finally:
+    for x in running.values(): x.kill(); x.wait()
+    if not bad: subprocess.run(['rm', '-r', root])
+print(f'{part}: {done - len(bad)} of {done} as they should be, in {time.time() - began:.0f} seconds' + (f'. The files are in {root}' + ''.join('\n  no: ' + x for x in bad) if bad else ''), flush=True)
+sys.exit(1 if bad else 0)
