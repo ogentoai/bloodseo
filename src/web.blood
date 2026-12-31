@@ -27,6 +27,37 @@ pub fn Back.header(b: Back, name: str) -> str {
 
 pub shareable service Web { fn send(l: Letter) -> Back fails { Unreachable } }
 
+// ---------------------------------------------------------------------------------------------------------
+// Where a website lives
+
+priv struct Home { host: str, at: i64, addrs: Vec<str> }
+
+/// Remembers the address of a website for a minute. An audit asks for the same one hundreds of times, and now and then a
+/// lookup goes wrong, so it is tried three times.
+pub layer Lookup.Kept: http.HostLookup needs { http.HostLookup, std.sys.Clock } {
+    let homes: Shared<Mutex<Vec<Home>>> = std.sync.Shared.new_mutex<Vec<Home>>([])
+
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        let now = now_ms()
+        let had: Vec<str> = std.sync.Shared.with_mutex(homes, { mut all =>
+            all.retain({ h => now - h.at < 60_000 })
+            let out: Vec<str> = []
+            for h in all { if h.host == host { out = h.addrs.clone() } }
+            out
+        })
+        if had.len() > 0 { return had }
+        for n in 0..3i64 {
+            if n > 0 { std.sys.Clock.sleep(std.time.millis(250 * n)) }
+            let r: Option<Vec<str>> = try http.HostLookup.resolve(host)
+            if r is .Some(list) && list.len() > 0 {
+                std.sync.Shared.with_mutex(homes, { mut all => all.push(Home { host: host.clone(), at: now, addrs: list.clone() }) })
+                return list.clone()
+            }
+        }
+        fail http.FetchError.NoAddress { host: host.clone() }
+    }
+}
+
 /// Between double quotes in a file with settings for curl.
 priv fn curl_quote(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")}\"" }
 
@@ -111,6 +142,21 @@ pub layer Web.Own: Web needs { http.Client } {
             .Err(e) => fail Unreachable { why: e.describe(), late: e.describe().lower().contains("timed out") || e.describe().lower().contains("timeout") }
         }
     }
+}
+
+priv layer Lookup.Shaky: http.HostLookup needs { Vault } {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        Vault.append("asked", host) ?? ()
+        if Vault.read("asked").len() < 25 { fail http.FetchError.NoAddress { host: host.clone() } }
+        ["192.0.2.1"]
+    }
+}
+
+test "an address is looked up again, and then remembered" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } { provide { Vault.Disk("/d") } { provide { Lookup.Shaky } { provide { Lookup.Kept } {
+        assert http.HostLookup.resolve("a.example")? == ["192.0.2.1"] && Vault.read("asked").trim().split("\n").len() == 3
+        assert http.HostLookup.resolve("a.example")? == ["192.0.2.1"] && Vault.read("asked").trim().split("\n").len() == 3
+    } } } }
 }
 
 test "curl's answers are taken apart" {

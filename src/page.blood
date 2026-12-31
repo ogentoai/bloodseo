@@ -238,7 +238,7 @@ pub fn read_page(mut p: Page, body: [u8], home: str) -> str {
                 "head" => in_head = false
                 "body" => in_body = false
                 "h1" => {
-                    if in_h1 { p.h1.push(clip(tidy(h1), 300)) }
+                    if in_h1 && tidy(h1).len() > 0 { p.h1.push(clip(tidy(h1), 300)) }
                     in_h1 = false
                 }
                 "a" => {
@@ -292,6 +292,8 @@ pub fn read_page(mut p: Page, body: [u8], home: str) -> str {
             "img" => {
                 p.images += 1
                 if t.get("alt") is .None { p.blind += 1 }
+                // A logo with words can be the heading.
+                if in_h1 { h1.push(" ${t.get("alt") ?? ""} ") }
             }
             "a" => {
                 if in_link { keep_link(mut p, mut have, link, words) }
@@ -319,6 +321,7 @@ pub fn read_page(mut p: Page, body: [u8], home: str) -> str {
         if in_body && hidden == 0 && (is_one_of(["root", "app", "__next", "__nuxt"], t.get("id") ?? "") || name == "app-root") { app = true }
     }
     if in_link { keep_link(mut p, mut have, link, words) }
+    if in_h1 && tidy(h1).len() > 0 { p.h1.push(clip(tidy(h1), 300)) }
     let text = tidy(std.bytes.Bytes.into_str_lossy(if saw_body { inside } else { outside }))
     p.words = count_words(text)
     if p.words > 0 { p.print = std.enc.hex_str(std.hash.blake3(text))[0..24].clone() }
@@ -380,6 +383,12 @@ test "an empty shell, and words without spaces" {
     let _ = read_page(mut p, std.bytes.of_str("<html><body><div id=\"root\"></div><script src=\"/app.js\"></script></body></html>"), "https://a.example/")
     assert p.shell && p.words == 0 && p.title is .None && p.print == ""
     assert count_words("one two") == 2 && count_words("吸血鬼狩り") == 3 && count_words("") == 0
+}
+
+test "a heading without words is no heading" {
+    let p = Page { url: "https://a.example/" }
+    let _ = read_page(mut p, std.bytes.of_str("<body><h1> <span></span></h1><h1><img src=x alt=\"Van Helsing\"></h1><h2>Two</h2>"), "https://a.example/")
+    assert p.h1 == ["Van Helsing"] && p.levels == [1, 1, 2]
 }
 
 test "addresses" {

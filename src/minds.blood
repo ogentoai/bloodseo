@@ -97,7 +97,9 @@ pub fn read_said(m: Mind, j: Json) -> Said {
             for u in h.more { add_cite(mut s, u, "") }
         } }
         // The titles are next to the addresses.
-        for i in j.items(at, "items") { for r in j.items(i, "references") { for k in 0..s.cites.len() { if s.cites[k].url == j.text(r, "url") { s.cites[k].title = j.text(r, "title") } } } }
+        let lists: Vec<u64> = j.items(at, "items")
+        for i in j.items(at, "items") { for x in j.items(i, "items") { lists.push(x) } }
+        for i in lists { for r in j.items(i, "references") { for k in 0..s.cites.len() { if s.cites[k].url == j.text(r, "url") { s.cites[k].title = j.text(r, "title") } } } }
         if s.text.len() == 0 { s.why = if m.id == "google_ai_overview" { "Google shows no AI answer for this." } else { "There was no answer." } }
         return s
     }
@@ -105,6 +107,8 @@ pub fn read_said(m: Mind, j: Json) -> Said {
     for r in j.items(at, "sources") { add_cite(mut s, j.text(r, "url"), j.text(r, "title")) }
     if s.cites.len() == 0 { for r in j.items(at, "search_results") { add_cite(mut s, j.text(r, "url"), j.text(r, "title")) } }
     for i in j.items(at, "items") {
+        // What it thought before it spoke isn't part of the answer.
+        if j.text(i, "type") == "reasoning" { continue }
         for x in j.items(i, "sections") {
             if j.text(x, "text").len() > 0 { s.text = if s.text.len() > 0 { "${s.text}\n${j.text(x, "text")}" } else { j.text(x, "text") } }
             for a in j.items(x, "annotations") { add_cite(mut s, j.text(a, "url"), j.text(a, "title")) }

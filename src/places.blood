@@ -33,7 +33,7 @@ pub fn shopfront_at(j: Json, at: u64) -> Shopfront {
         claimed: j.yes(at, "is_claimed"), lat: j.num(at, "latitude"), lng: j.num(at, "longitude"), about: if j.text(at, "description").len() > 0 { j.text(at, "description") } else { "" }, spot: j.count(at, "rank_group"),
     }
     for k in 1..6u64 { s.stars.push(j.num(at, "rating_distribution.$k")) }
-    let hours = "work_hours.timetable"
+    let hours = if j.kind(at, "work_time.work_hours.timetable") == .Object { "work_time.work_hours.timetable" } else { "work_hours.timetable" }
     for day in ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] {
         if j.kind(at, hours) != .Object { break }
         let parts: Vec<str> = ["${two(j.count(x, "open.hour").to_i64())}:${two(j.count(x, "open.minute").to_i64())}–${two(j.count(x, "close.hour").to_i64())}:${two(j.count(x, "close.minute").to_i64())}" for x in j.items(at, "$hours.$day")]

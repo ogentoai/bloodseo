@@ -443,7 +443,7 @@ pub fn tool_links(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fai
     let line = ""
     if past is .Some(j) { for m in read_links_past(j) { line.push("\n${iso_day(m.at)} | ${show_num(m.links)} | ${show_num(m.sites)} | ${show_num(m.rank)}") } }
     let spam = c.yes("hideSpam", false)
-    let rows: Vec<Vec<str>> = [[x.site.clone(), show_num(x.rank), show_num(x.links), show_num(x.spam), clip(x.first, 10)] for x in sites.rows if !spam || x.spam < 50.0]
+    let rows: Vec<Vec<str>> = [[x.site.clone(), show_num(x.rank), show_num(x.links), show_num(x.spam), day_of(x.first)] for x in sites.rows if !spam || x.spam < 50.0]
     "$t\nrank: ${show_num(s.rank)} of 100\nbacklinks: ${show_num(s.links)}\nreferringDomains: ${show_num(s.sites)}, of which nofollow only: ${show_num(s.nofollow_sites)}\nspamScore: ${show_num(s.spam)} of 100\nbrokenBacklinks: ${show_num(s.broken)}, to ${show_num(s.broken_pages)} pages that are gone\n\nReferring domains by rank:\n${sheet("domain | rank | backlinks | spamScore | firstSeen", rows)}${if line.len() > 0 { "\n\nThe past year:\ndate | backlinks | referringDomains | rank$line" } else { "" }}"
 }
 
@@ -467,7 +467,7 @@ pub fn tool_link_list(mut c: Call) -> str needs { Vault, Source, std.sys.Clock }
     q.body = q.body.replace("\"order_by\":[\"rank,desc\"]", "\"order_by\":[\"$order,${if c.text("sortOrder") == "asc" { "asc" } else { "desc" }}\"]")
     let r = read_link_list(c.ask(q)?)
     let more = from + r.rows.len() < r.total
-    "${with_commas(r.total)} backlinks fit. backlinks.hasMore: $more${if more { ", cursor: ${from + r.rows.len()}" } else { "" }}\n${sheet("domainFrom | urlFrom | title | anchor | urlTo | rank | spamScore | dofollow | broken | new | firstSeen", [[l.site.clone(), l.from.clone(), clip(l.title, 90), clip(l.anchor, 90), l.to.clone(), show_num(l.rank), show_num(l.spam), "${l.follow}", "${l.broken}", "${l.fresh}", clip(l.first, 10)] for l in r.rows])}"
+    "${with_commas(r.total)} backlinks fit. backlinks.hasMore: $more${if more { ", cursor: ${from + r.rows.len()}" } else { "" }}\n${sheet("domainFrom | urlFrom | title | anchor | urlTo | rank | spamScore | dofollow | broken | new | firstSeen", [[l.site.clone(), l.from.clone(), clip(l.title, 90), clip(l.anchor, 90), l.to.clone(), show_num(l.rank), show_num(l.spam), "${l.follow}", "${l.broken}", "${l.fresh}", day_of(l.first)] for l in r.rows])}"
 }
 
 const LINK_FILTERS: [(str, str, str); 8] = [

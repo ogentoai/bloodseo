@@ -48,7 +48,7 @@ pub fn tool_questions(mut c: Call) -> str needs { Vault, Source, std.sys.Clock }
     let (key, place) = c.business()?
     let list = read_questions(c.ask(questions_question(key, place))?)
     if list.len() == 0 { return "Nobody asked anything on this profile. Google takes no new questions since late 2025." }
-    std.text.join(["Q (${clip(q.at, 10)}): ${q.text}${if q.answers.len() > 0 { std.text.join(["\n  A: $a" for a in q.answers], "") } else { "\n  nobody answered" }}" for q in list], "\n\n")
+    std.text.join(["Q (${day_of(q.at)}): ${q.text}${if q.answers.len() > 0 { std.text.join(["\n  A: $a" for a in q.answers], "") } else { "\n  nobody answered" }}" for q in list], "\n\n")
 }
 
 pub fn tool_profile(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
@@ -74,7 +74,7 @@ pub fn tool_reviews(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, st
     c.cost += std.f64.max(spent_today(c.now) - before, 0.0)
     let list = match got { .Ok(x) => x ?? return NOT_YET, .Err(e) => fail e }
     let open = list.count({ r => r.back.len() == 0 })
-    "status: completed. ${list.len()} reviews, $open without an answer of the owner.\n\n${std.text.join(["${show_num(r.stars)} of 5, ${r.who}, ${if r.at.len() > 0 { clip(r.at, 10) } else { r.ago.clone() }}\n${if r.text.len() > 0 { r.text.clone() } else { "(no text)" }}\nowner: ${if r.back.len() > 0 { r.back.clone() } else { "no answer" }}" for r in list], "\n\n")}"
+    "status: completed. ${list.len()} reviews, $open without an answer of the owner.\n\n${std.text.join(["${show_num(r.stars)} of 5, ${r.who}, ${if r.at.len() > 0 { day_of(r.at) } else { r.ago.clone() }}\n${if r.text.len() > 0 { r.text.clone() } else { "(no text)" }}\nowner: ${if r.back.len() > 0 { r.back.clone() } else { "no answer" }}" for r in list], "\n\n")}"
 }
 
 pub fn tool_updates(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { NoAnswer } {
@@ -85,7 +85,7 @@ pub fn tool_updates(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, st
     c.cost += std.f64.max(spent_today(c.now) - before, 0.0)
     let list = match got { .Ok(x) => x ?? return NOT_YET, .Err(e) => fail e }
     if list.len() == 0 { return "status: completed. This profile has no posts." }
-    "status: completed.\n${sheet("date | text | url", [[clip(x.at, 10), x.text.clone(), x.url.clone()] for x in list])}"
+    "status: completed.\n${sheet("date | text | url", [[day_of(x.at), x.text.clone(), x.url.clone()] for x in list])}"
 }
 
 pub fn tool_categories(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
@@ -598,8 +598,8 @@ pub fn tool_news(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fail
     let j = c.ask(Question { path: "dataforseo/serp/google/news/live/advanced", price: .Some(0.002 * ((n + 9) / 10).to_f64()), keep: HOUR_MS, why: "News: ${clip(q, 60)}", body: "[{\"keyword\":${std.json.encode(q)},${c.p.market.country_json()},\"depth\":${(n + 9) / 10 * 10}}]" })?
     let rows: Vec<(str, Vec<str>)> = []
     for i in j.items(0, "$RESULT.items") {
-        if j.text(i, "type") == "news_search" { rows.push((j.text(i, "timestamp"), [clip(j.text(i, "timestamp"), 10), j.text(i, "title"), if j.text(i, "source").len() > 0 { j.text(i, "source") } else { j.text(i, "domain") }, j.text(i, "url"), clip(j.text(i, "snippet"), 240)])) }
-        for k in j.items(i, "items") { if j.text(k, "url").len() > 0 { rows.push((j.text(k, "timestamp"), [clip(j.text(k, "timestamp"), 10), j.text(k, "title"), j.text(k, "source"), j.text(k, "url"), ""])) } }
+        if j.text(i, "type") == "news_search" { rows.push((j.text(i, "timestamp"), [day_of(j.text(i, "timestamp")), j.text(i, "title"), if j.text(i, "source").len() > 0 { j.text(i, "source") } else { j.text(i, "domain") }, j.text(i, "url"), clip(j.text(i, "snippet"), 240)])) }
+        for k in j.items(i, "items") { if j.text(k, "url").len() > 0 { rows.push((j.text(k, "timestamp"), [day_of(j.text(k, "timestamp")), j.text(k, "title"), j.text(k, "source"), j.text(k, "url"), ""])) } }
     }
     if c.text("sortBy") == "newest" || (c.text("sortBy").len() == 0 && c.text("query").len() == 0) { rows.sort_by({ a, b => b.0.cmp(a.0) }) }
     if rows.len() > n { rows.truncate(n) }
@@ -616,7 +616,7 @@ pub fn tool_jobs(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, std.s
     c.cost += got.cost
     if !got.whole { return NOT_YET }
     let .Some(j) = got.all[0] else { fail NoAnswer.Down { why: "The jobs didn't come. Try again in a while." } }
-    let rows: Vec<Vec<str>> = [["${j.count(i, "rank_group")}", j.text(i, "title"), j.text(i, "employer_name"), j.text(i, "location"), j.text(i, "salary"), j.text(i, "contract_type"), clip(j.text(i, "timestamp"), 10), j.text(i, "source_name"), j.text(i, "source_url")] for i in j.items(0, "$RESULT.items") if j.text(i, "type") == "google_jobs_item"]
+    let rows: Vec<Vec<str>> = [["${j.count(i, "rank_group")}", j.text(i, "title"), j.text(i, "employer_name"), j.text(i, "location"), j.text(i, "salary"), j.text(i, "contract_type"), day_of(j.text(i, "timestamp")), j.text(i, "source_name"), j.text(i, "source_url")] for i in j.items(0, "$RESULT.items") if j.text(i, "type") == "google_jobs_item"]
     if rows.len() == 0 { return "Google shows no jobs for this." }
     sheet("position | title | employer | location | salary | type | posted | source | url", rows)
 }

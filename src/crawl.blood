@@ -181,6 +181,8 @@ pub fn look_at(url: str, home: str, secs: u64) -> (Page, str) needs { http.Clien
 
 /// How many pages we ask for at the same time. More wouldn't be polite.
 const AT_ONCE: u64 = 6
+/// Milliseconds after which a page is slow.
+pub const SLOW: u64 = 1500
 
 priv struct Trip { url: str, depth: Option<u64>, listed: bool }
 
@@ -248,6 +250,9 @@ pub fn run_audit(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
     let poured = false
     let why = ""
     let busy: u64 = 0
+    // When a website says that it goes too fast, we ask for fewer pages at the same time.
+    let hands = AT_ONCE
+    let slow: u64 = 0
     let shown = now_ms()
     loop {
         // The next time it starts again from the first page.
@@ -269,7 +274,7 @@ pub fn run_audit(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
             break
         }
         let batch: Vec<Trip> = []
-        while batch.len() < AT_ONCE && at < queue.len() && done.len() + batch.len() < a.most {
+        while batch.len() < hands && at < queue.len() && done.len() + batch.len() < a.most {
             let t = queue[at].url.clone()
             if robots.allows(t) && (a.folder.len() == 0 || t == start || path_of(t).starts_with(a.folder)) { batch.push(Trip { url: t, depth: queue[at].depth, listed: queue[at].listed }) }
             at += 1
@@ -277,18 +282,26 @@ pub fn run_audit(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
         if batch.len() == 0 { continue }
         let pages = std.tasks.run_workers(batch.len(), { i =>
             let (page, _) = look_at(batch[i].url, start, 30)
-            if a.render && page.fine() && page.html { page = rendered(page, start) }
-            if page.how == "busy" {
-                // It says how long to wait. Then we try once more.
-                let rest = std.num.clamp(std.num.parse_i64(page.why.trim()) ?? 3, 1, 30)
-                std.tasks.sleep(std.time.millis(rest * 1000)) ?? ()
+            let waits: u64 = 0
+            while page.how == "busy" && waits < 2 && !stop.load(.Relaxed) {
+                // It says how long to wait. Then we try again.
+                waits += 1
+                let _ = rest(std.num.clamp(std.num.parse_u64(page.why.trim()) ?? 3 * waits, 1, 30), stop)
                 let (again, _) = look_at(batch[i].url, start, 30)
                 page = again
             }
-            page
+            // One slow answer can be the line. Two are the website.
+            if page.fine() && page.ms > SLOW && slow < 30 {
+                let (again, _) = look_at(batch[i].url, start, 30)
+                if again.status == page.status && again.ms < page.ms { page = again }
+            }
+            if a.render && page.fine() && page.html { page = rendered(page, start) }
+            (page, waits)
         })
+        for x in pages { if x.1 > 0 { hands = std.num.max(hands / 2, 1) } }
         for i in 0..pages.len() {
-            let page = pages[i].clone()
+            let page = pages[i].0.clone()
+            if page.ms > SLOW { slow += 1 }
             page.depth = batch[i].depth
             page.in_sitemap = listed.contains(page.url)
             busy = if page.how == "busy" { busy + 1 } else { 0 }

@@ -112,7 +112,7 @@ priv fn serve(o: Options) needs { std.sys.Host, std.tasks.Tasks } fails { std.sy
     defer std.sys.Fs.close(move guard) ?? ()
     // Only on your own computer may an audit read a website on your own computer.
     let reach = http.ClientReactorConfig { allow_http: true, allow_private_ips: !o.public_ }
-    provide { Vault.Disk(o.data.clone()), Claims.Here, Browser.Chrome(find_chrome(), "${o.data}/chrome"), http.DnsLookup, tls.Unaudited, http.Client.Reactor(reach), http.Client.Decompress(64 * 1024 * 1024) } {
+    provide { Vault.Disk(o.data.clone()), Claims.Here, Browser.Chrome(find_chrome(), "${o.data}/chrome"), http.DnsLookup, Lookup.Kept, tls.Unaudited, http.Client.Reactor(reach), http.Client.Decompress(64 * 1024 * 1024) } {
         // What Chrome left behind if this program ended in the middle.
         Vault.remove("chrome")
         change<Settings, ()>("settings.json", Settings {}, { mut s => if s.key.len() == 0 { s.key = "key_${random_name(32)}" } })?

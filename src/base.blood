@@ -149,6 +149,9 @@ pub fn clip(s: str, most: u64) -> str {
     "${s[0..at].trim_end()}…"
 }
 
+/// The day of a moment such as `2026-12-31 09:30:00 +00:00`.
+pub fn day_of(s: str) -> str { if s.len() > 10 && s.is_char_boundary(10) { s[0..10].clone() } else { s.clone() } }
+
 /// Words and lines, each trimmed, without empty ones and without doubles.
 pub fn lines_of(text: str, most: u64) -> Vec<str> {
     let out: Vec<str> = []
