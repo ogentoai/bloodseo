@@ -189,6 +189,8 @@ pub fn read_page(mut p: Page, body: [u8], home: str) -> str {
     // The heading and the link that we are in, with the words so far.
     let (in_h1, h1) = (false, "")
     let (in_link, link, words) = (false, PageLink {}, "")
+    // Where the last link ended: a menu often has its links right behind each other, and "HomeShop" isn't a word.
+    let link_end: u64 = 0
     let have: Set<str> = Set.new()
     let app = false
     let scripts = false
@@ -221,6 +223,7 @@ pub fn read_page(mut p: Page, body: [u8], home: str) -> str {
             at += 1
             continue
         }
+        if at == link_end && in_body && next != '/' { inside.push_str(" ") }
         at += 1
         let t = read_tag(b, mut at)
         let name = t.name.clone()
@@ -241,6 +244,7 @@ pub fn read_page(mut p: Page, body: [u8], home: str) -> str {
                 "a" => {
                     if in_link { keep_link(mut p, mut have, link, words) }
                     in_link = false
+                    link_end = at
                 }
                 _ => {}
             }
@@ -366,10 +370,9 @@ test "a page taken apart" {
     let p = Page { url: "https://vanhelsing.example/shop/" }
     let text = read_page(mut p, std.bytes.of_str(body), "https://www.vanhelsing.example/")
     assert p.title == .Some("Stakes & more") && p.about == .Some("Ash, oak – all sharp") && p.canonical == "https://vanhelsing.example/stakes?a=1&b=2" && p.lang == "en"
-    assert text == "Home Again Other shop Mail Wooden stakes Why? one two" || text == "HomeAgainOther shopMail Wooden stakes Why? one two"
+    assert text == "Home Again Other shop Mail Wooden stakes Why? one two" && p.words == 10
     assert p.h1 == ["Wooden stakes"] && p.levels == [1, 3] && p.images == 2 && p.blind == 1 && p.social && p.schema == ["Product", "Organization", "Store"]
     assert p.links.len() == 2 && p.links[0] == PageLink { to: "https://vanhelsing.example/", words: "Home", inside: true } && p.links[1].nofollow && !p.links[1].inside && p.links[1].words == "Other shop"
-    assert p.words == 9 || p.words == 10
 }
 
 test "an empty shell, and words without spaces" {
