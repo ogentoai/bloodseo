@@ -180,13 +180,13 @@ const WORKERS: u64 = 3
 priv fn do_jobs(stop: std.sync.Atomic<bool>) needs { Vault, Claims, Browser, Source, Web, http.Client, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     while !stop.load(.Relaxed) {
         let found = false
-        for name in Vault.list("todo") {
+        for j in all_jobs() {
+            let name = j.file()
             if stop.load(.Relaxed) { return }
-            let j = read_json<Job>(Vault.read("todo/$name")) ?? Job {}
-            if j.id == 0 || j.after > now_ms() || !Claims.take(name) { continue }
+            if j.after > now_ms() || !Claims.take(name) { continue }
             found = true
             // Somebody else may have finished it between looking and taking.
-            if Vault.read("todo/$name").len() > 0 {
+            if Vault.read(name).len() > 0 {
                 let left: Left = match j.kind {
                     "audit" => run_audit(j.project, j.what, stop)
                     "ranks" => run_check(j.project, j.what, stop)
@@ -196,8 +196,8 @@ priv fn do_jobs(stop: std.sync.Atomic<bool>) needs { Vault, Claims, Browser, Sou
                     _ => .Done
                 }
                 match left {
-                    .Done => Vault.remove("todo/$name")
-                    .Later => put_off(j, now_ms())
+                    .Done => Vault.remove(name)
+                    .Later => if !put_off(j, now_ms()) && j.kind == "ai" { if project(j.project) is .Some(p) { give_up_round(p, j.what) } }
                     .Stopped => {}
                 }
             }
@@ -231,19 +231,19 @@ pub fn start_what_is_due(now: i64) needs { Vault, std.sys.Clock } {
         for t in trackers(p) {
             if t.archived || t.rhythm.next == 0 || t.rhythm.next > now { continue }
             // The next time is set first, so that a check that fails doesn't start over and over.
-            let next = t.rhythm.after(now, offset_at(now))
+            let next = t.rhythm.next_after(now)
             let set: Option<bool> = try change_tracker(p, t.id, { mut x => x.rhythm.next = next })
             if set == .Some(true) { let _: Option<bool> = try start_check(p, t.id) }
         }
         let g = map_plan(p)
         if g.rhythm.next > 0 && g.rhythm.next <= now {
-            let next = g.rhythm.after(now, offset_at(now))
+            let next = g.rhythm.next_after(now)
             let set: Option<()> = try change_map(p, { mut x => x.rhythm.next = next })
-            if set is .Some(_) && !has_job("map", p.id, 0) { let _: Option<()> = try add_job("map", p.id, 0, 0) }
+            if set is .Some(_) { let _: Option<bool> = try add_job("map", p.id, 0, 0) }
         }
         let a = ai_plan(p)
         if a.rhythm.next > 0 && a.rhythm.next <= now {
-            let next = a.rhythm.after(now, offset_at(now))
+            let next = a.rhythm.next_after(now)
             let set: Option<()> = try change_plan(p, { mut x => x.rhythm.next = next })
             if set is .Some(_) { let _: Option<Option<u64>> = try start_round(p, true, now) }
         }
@@ -253,7 +253,7 @@ pub fn start_what_is_due(now: i64) needs { Vault, std.sys.Clock } {
 /// Fetches reviews or posts, and keeps them with the project.
 priv fn fetch_letters(j: Job, stop: std.sync.Atomic<bool>) -> Left needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
     let .Some(p) = project(j.project) else { return .Done }
-    let key = place_key(map_plan(p))
+    let key = if j.note.len() > 0 { j.note } else { place_key(map_plan(p)) }
     let r: Result<bool, NoAnswer> = try {
         if j.kind == "reviews" {
             let rows = fetch_reviews(key, p.market.json(), REVIEWS_AT_ONCE, "newest", false, "${j.id}", 3 * HOUR_MS, stop)?

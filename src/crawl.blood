@@ -72,7 +72,7 @@ pub fn start_audit_with(p: Project, move a: Audit, now: i64) -> u64 needs { Vaul
     a.id = id
     a.made = now
     change<Vec<Audit>, ()>(p.file("audits.json"), [], { mut all => all.push(a.clone()) })?
-    add_job("audit", p.id, id, 0)?
+    let _ = add_job("audit", p.id, id, 0)?
     id
 }
 

@@ -64,13 +64,13 @@ priv fn change_maps(v: View) -> Result<str, str> needs { Vault, Source, std.sys.
                 m.rhythm = r.clone()
             })
         }
-        "look" => done = try add_job("map", v.p.id, 0, 0)
+        "look" => done = try { let _ = add_job("map", v.p.id, 0, 0)? }
         "reviews" => {
-            done = try add_job("reviews", v.p.id, 0, 0)
+            done = try { let _ = add_job_about("reviews", v.p.id, 0, 0, place_key(plan))? }
             here = "$here?tab=reviews"
         }
         "posts" => {
-            done = try add_job("posts", v.p.id, 0, 0)
+            done = try { let _ = add_job_about("posts", v.p.id, 0, 0, place_key(plan))? }
             here = "$here?tab=talk"
         }
         "questions" => {

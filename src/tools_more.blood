@@ -591,7 +591,7 @@ pub fn tool_news(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fail
     if c.text("from").len() > 0 { q = "$q after:${c.text("from")}" }
     if c.text("to").len() > 0 { q = "$q before:${c.text("to")}" }
     let n = std.num.clamp(c.count("limit", 20), 1, 100)
-    let j = c.ask(Question { path: "dataforseo/serp/google/news/live/advanced", price: .Some(0.002 * ((n + 9) / 10).to_f64()), keep: HOUR_MS, why: "News: ${clip(q, 60)}", body: "[{\"keyword\":${std.json.encode(q)},${c.p.market.country_json()},\"depth\":${(n + 9) / 10 * 10}}]" })?
+    let j = c.ask(Question { path: "dataforseo/serp/google/news/live/advanced", price: .Some(0.002 * ((n + 9) / 10).to_f64()), keep: HOUR_MS, why: "News: ${clip(q, 60)}", body: "[{\"keyword\":${std.json.encode(coded(q))},${c.p.market.country_json()},\"depth\":${(n + 9) / 10 * 10}}]" })?
     let rows: Vec<(str, Vec<str>)> = []
     for i in j.items(0, "$RESULT.items") {
         if j.text(i, "type") == "news_search" { rows.push((j.text(i, "timestamp"), [day_of(j.text(i, "timestamp")), j.text(i, "title"), if j.text(i, "source").len() > 0 { j.text(i, "source") } else { j.text(i, "domain") }, j.text(i, "url"), clip(j.text(i, "snippet"), 240)])) }
@@ -608,7 +608,7 @@ pub fn tool_jobs(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, std.s
     let near = if c.a.maybe(0, "radiusKm") is .Some(r) { ",\"location_radius\":${show_num(r)}" } else { "" }
     c.paid = true
     let price = 0.0012 * (n / 10).to_f64()
-    let got = from_queue("serp/google/jobs", ["{\"keyword\":${std.json.encode(c.text("keyword"))},${c.market("").json()},\"depth\":$n,\"priority\":2$near}"], price, "Google Jobs: ${clip(c.text("keyword"), 60)}", "", AGENT_WAITS, never())?
+    let got = from_queue("serp/google/jobs", ["{\"keyword\":${std.json.encode(coded(c.text("keyword")))},${c.market("").json()},\"depth\":$n,\"priority\":2$near}"], price, "Google Jobs: ${clip(c.text("keyword"), 60)}", "", AGENT_WAITS, never())?
     c.cost += got.cost
     if !got.whole { return NOT_YET }
     let .Some(j) = got.all[0] else { fail NoAnswer.Down { why: "The jobs didn't come. Try again in a while." } }

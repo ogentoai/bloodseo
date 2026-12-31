@@ -252,7 +252,7 @@ pub fn tool_research(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, s
 priv fn like_words(mut c: Call, pattern: str, m: Market, limit: u64) -> Vec<Word> needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
     let fixed = tidy(pattern.replace("*", " "))
     if fixed.len() == 0 { fail no("A star needs at least one other word.") }
-    let q = Question { path: "dataforseo/dataforseo_labs/google/keyword_suggestions/live", rows: limit, keep: 30 * DAY_MS, why: "Ideas for “${clip(pattern, 60)}”", body: "[{\"keyword\":${std.json.encode(fixed)},${m.country_json()},\"limit\":$limit,\"include_serp_info\":true,\"filters\":[\"keyword\",\"like\",${std.json.encode(tidy(pattern).replace("*", "%"))}],\"order_by\":[\"keyword_info.search_volume,desc\"]}]" }
+    let q = Question { path: "dataforseo/dataforseo_labs/google/keyword_suggestions/live", rows: limit, keep: 30 * DAY_MS, why: "Ideas for “${clip(pattern, 60)}”", body: "[{\"keyword\":${std.json.encode(coded(fixed))},${m.country_json()},\"limit\":$limit,\"include_serp_info\":true,\"filters\":[\"keyword\",\"like\",${std.json.encode(tidy(pattern).replace("*", "%"))}],\"order_by\":[\"keyword_info.search_volume,desc\"]}]" }
     read_overview(c.ask(q)?)
 }
 

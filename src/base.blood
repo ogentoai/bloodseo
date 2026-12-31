@@ -124,6 +124,35 @@ pub fn offset_at(ms: i64) -> i64 needs { std.sys.Clock } {
     secs * 1000 - floor_div(ms, 1000) * 1000
 }
 
+/// A number of `n` bytes in a file, the largest part first.
+priv fn big(file: [u8], at: u64, n: u64) -> i64 {
+    let x: i64 = if at < file.len() && file[at] >= 128 { -1 } else { 0 }
+    for i in at..at + n { x = (x << 8) | (if i < file.len() { file[i].to_i64() } else { 0 }) }
+    x
+}
+
+/// How far a time zone is ahead of UTC at a moment, in milliseconds, from the file that a computer has about it. Nothing
+/// means that the file doesn't say.
+pub fn zone_ahead(file: [u8], ms: i64) -> Option<i64> {
+    if file.len() < 44 || std.text.from_utf8_lossy(file[0..4]) != "TZif" || file[4] < '2' { return .None }
+    // Six numbers say how much there is of everything. The first part has small numbers, and the second one large ones.
+    let n: Vec<u64> = [big(file, 20 + i * 4, 4).to_u64() for i in 0..6u64]
+    let from: u64 = 44 + n[3] * 5 + n[4] * 6 + n[5] + n[2] * 8 + n[1] + n[0]
+    if from + 44 > file.len() { return .None }
+    let (times, kinds) = (big(file, from + 32, 4).to_u64(), big(file, from + 36, 4).to_u64())
+    let at = from + 44
+    if kinds == 0 || at + times * 9 + kinds * 6 > file.len() { return .None }
+    let secs = floor_div(ms, 1000)
+    let kind: u64 = 0
+    for i in 0..times { if big(file, at + i * 8, 8) <= secs { kind = file[at + times * 8 + i].to_u64() } }
+    // After the last change there is only a rule in words. If that has summer time in it, we don't guess.
+    if times > 0 && big(file, at + (times - 1) * 8, 8) <= secs {
+        let lines = std.text.from_utf8_lossy(file[at + times * 9 + kinds * 6..]).split("\n")
+        if lines.len() > 1 && lines[lines.len() - 2].contains(",") { return .None }
+    }
+    .Some(big(file, at + times * 9 + kind * 6, 4) * 1000)
+}
+
 pub fn count_of(n: u64, one: str, more: str) -> str { if n == 1 { "1 $one" } else { "${with_commas(n)} $more" } }
 
 /// How long ago something was, or how long it still takes.

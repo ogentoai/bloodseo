@@ -73,8 +73,8 @@ pub fn idea_questions(seed: str, m: Market, rows: u64, o: IdeaWish) -> (Question
     let near = std.num.max(rows / 2, 50)
     let extra = "\"include_seed_keyword\":true,\"include_serp_info\":true,\"ignore_synonyms\":${!o.variants}${if o.clicks { ",\"include_clickstream_data\":true" } else { "" }}"
     let times = if o.clicks { 2.0 } else { 1.0 }
-    let longer = Question { path: "dataforseo/dataforseo_labs/google/keyword_suggestions/live", rows, keep: 30 * DAY_MS, why: why.clone(), body: "[{\"keyword\":${std.json.encode(s)},${m.country_json()},\"limit\":$rows,$extra,\"order_by\":[\"keyword_info.search_volume,desc\"]}]" }
-    let next = Question { path: "dataforseo/dataforseo_labs/google/related_keywords/live", rows: near, keep: 30 * DAY_MS, why, body: "[{\"keyword\":${std.json.encode(s)},${m.country_json()},\"limit\":$near,\"depth\":3,$extra}]" }
+    let longer = Question { path: "dataforseo/dataforseo_labs/google/keyword_suggestions/live", rows, keep: 30 * DAY_MS, why: why.clone(), body: "[{\"keyword\":${std.json.encode(coded(s))},${m.country_json()},\"limit\":$rows,$extra,\"order_by\":[\"keyword_info.search_volume,desc\"]}]" }
+    let next = Question { path: "dataforseo/dataforseo_labs/google/related_keywords/live", rows: near, keep: 30 * DAY_MS, why, body: "[{\"keyword\":${std.json.encode(coded(s))},${m.country_json()},\"limit\":$near,\"depth\":3,$extra}]" }
     if o.clicks {
         longer.price = .Some(longer.cost() * times)
         next.price = .Some(next.cost() * times)
@@ -103,11 +103,15 @@ priv fn add_ideas(mut out: Vec<Idea>, mut have: Set<str>, j: Json, related: bool
     }
 }
 
+/// DataForSEO reads a keyword as in an address: a plus is a space, and a percent sign starts a code.
+pub fn coded(word: str) -> str { word.replace("%", "%25").replace("+", "%2B") }
+pub fn coded_json(words: Vec<str>) -> str { words_json([coded(w) for w in words]) }
+
 pub fn overview_question(words: Vec<str>, m: Market) -> Question {
     Question {
         path: "dataforseo/dataforseo_labs/google/keyword_overview/live", rows: words.len(), keep: 30 * DAY_MS,
         why: if words.len() == 1 { "Numbers for “${clip(words[0], 60)}”" } else { "Numbers for ${words.len()} keywords" },
-        body: "[{\"keywords\":${words_json(words)},${m.country_json()},\"include_serp_info\":true}]",
+        body: "[{\"keywords\":${coded_json(words)},${m.country_json()},\"include_serp_info\":true}]",
     }
 }
 
@@ -116,7 +120,7 @@ pub fn volume_question(words: Vec<str>, m: Market) -> Question {
     Question {
         path: "dataforseo/keywords_data/google_ads/search_volume/live", keep: 30 * DAY_MS,
         why: "Searches in ${m.name()} for ${count_of(words.len(), "keyword", "keywords")}",
-        body: "[{\"keywords\":${words_json(words)},${m.json()}}]",
+        body: "[{\"keywords\":${coded_json(words)},${m.json()}}]",
     }
 }
 
@@ -157,7 +161,7 @@ pub struct Hit {
 pub fn search_question(word: str, m: Market, device: str, depth: u64) -> Question {
     Question {
         path: "dataforseo/serp/google/organic/live/advanced", price: .Some(word_price(word, depth, false) + 0.002), keep: DAY_MS, why: "Google results for “${clip(word, 60)}”",
-        body: "[{\"keyword\":${std.json.encode(tidy(word))},${m.json()},\"device\":\"$device\",\"os\":\"${if device == "mobile" { "android" } else { "windows" }}\",\"depth\":$depth,\"load_async_ai_overview\":true}]",
+        body: "[{\"keyword\":${std.json.encode(coded(tidy(word)))},${m.json()},\"device\":\"$device\",\"os\":\"${if device == "mobile" { "android" } else { "windows" }}\",\"depth\":$depth,\"load_async_ai_overview\":true}]",
     }
 }
 

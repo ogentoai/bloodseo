@@ -30,12 +30,15 @@ pub fn rest(secs: u64, stop: std.sync.Atomic<bool>) -> bool needs { std.tasks.Ta
     stop.load(.Relaxed)
 }
 
+/// So many looks at least after the time is up. A laptop sleeps, and then hours go by in a moment while the answers wait.
+pub const LAST_LOOKS: u64 = 10
+
 /// Asks many things through the queue, and waits at most `wait` milliseconds for the answers. The same questions with
-/// the same `salt` are only asked once a day.
+/// the same `salt` are only asked once, and without one only once a day.
 pub fn from_queue(base: str, bodies: Vec<str>, each: f64, why: str, salt: str, wait: i64, stop: std.sync.Atomic<bool>) -> FromQueue needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
     let file = "queue/${std.enc.hex_str(std.hash.blake3("$base\n$salt\n${std.text.join(bodies, "\n")}"))[0..32]}.json"
     let line: Line = read_json<Line>(Vault.read(file)) ?? Line {}
-    if now_ms() - line.at > DAY_MS { line = Line { at: now_ms() } }
+    if line.at == 0 || (salt.len() == 0 && now_ms() - line.at > DAY_MS) { line = Line { at: now_ms() } }
     let out = FromQueue { all: [.None for _ in bodies] }
     while line.tasks.len() < bodies.len() {
         let from = line.tasks.len()
@@ -50,9 +53,11 @@ pub fn from_queue(base: str, bodies: Vec<str>, each: f64, why: str, salt: str, w
     }
     let since = now_ms()
     let looks: u64 = 0
+    let late: u64 = 0
     loop {
         let open: Vec<u64> = [i for i in 0..line.tasks.len() if line.tasks[i].len() > 0 && out.all[i] is .None]
         if open.len() == 0 { break }
+        if now_ms() - since > wait { late += 1 }
         let news = false
         for part in parts_of(open, looks) {
             if stop.load(.Relaxed) { break }
@@ -69,11 +74,11 @@ pub fn from_queue(base: str, bodies: Vec<str>, each: f64, why: str, salt: str, w
                 }
                 .NotYet => {}
             } }
-            if some { news = true } else { break }
+            if some { news = true } else if late == 0 { break }
         }
         if news { looks = 0 } else { looks += 1 }
         if !out.all.any({ x => x is .None }) { break }
-        if stop.load(.Relaxed) || now_ms() - since > wait || (!news && rest(if Source.is_demo() { 1 } else { pause_after(looks) }, stop)) {
+        if stop.load(.Relaxed) || late > (if salt.len() == 0 { 0 } else { LAST_LOOKS }) || (!news && rest(if Source.is_demo() { 1 } else { pause_after(looks) }, stop)) {
             out.whole = false
             return out
         }

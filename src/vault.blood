@@ -17,6 +17,8 @@ pub shareable service Vault {
     fn list(folder: str) -> Vec<str>
     /// When a file was written, in milliseconds.
     fn written(name: str) -> i64
+    /// What this computer knows about a time zone such as `Europe/Amsterdam`, or nothing.
+    fn zone(name: str) -> Vec<u8>
 }
 
 pub layer Vault.Disk(move dir: str): Vault needs { std.sys.Fs } {
@@ -72,6 +74,11 @@ pub layer Vault.Disk(move dir: str): Vault needs { std.sys.Fs } {
     fn written(name: str) -> i64 {
         let s: Option<std.sys.Stat> = try std.sys.Fs.stat("$dir/$name")
         if s is .Some(x) { x.modified.ns / 1_000_000 } else { 0 }
+    }
+    fn zone(name: str) -> Vec<u8> {
+        let fine = name.len() > 0 && std.bytes.of_str(name).all({ b => std.text.is_ascii_alnum(b) || b == '/' || b == '_' || b == '-' || b == '+' })
+        let bytes: Option<Vec<u8>> = if fine { try std.sys.Fs.read("/usr/share/zoneinfo/$name") } else { .None }
+        bytes ?? []
     }
 }
 

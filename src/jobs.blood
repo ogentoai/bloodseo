@@ -10,6 +10,8 @@ pub struct Job {
     pub project: u64 = 0
     /// The number of the audit or the tracker.
     pub what: u64 = 0
+    /// What it was about when it started, in case somebody changes that in the meantime.
+    pub note: str = ""
     /// Not before this moment.
     pub after: i64 = 0
     /// How often it was put off.
@@ -39,51 +41,53 @@ pub layer Claims.Here: Claims {
     fn give_back(name: str) { std.sync.Shared.with_mutex(taken, { mut t => t.retain({ x => x != name }) }) }
 }
 
-priv fn job_file(id: u64) -> str {
-    let n = "$id"
-    "todo/${"0".repeat(12 - std.num.min(n.len(), 12))}$n.json"
+pub fn Job.file(j: Job) -> str { "todo/${j.kind}-${j.project}-${j.what}.json" }
+
+/// Puts something on the list, unless it is there already.
+pub fn add_job(kind: str, project: u64, what: u64, after: i64) -> bool needs { Vault } fails { std.sys.IoError } { add_job_about(kind, project, what, after, "")? }
+pub fn add_job_about(kind: str, project: u64, what: u64, after: i64, note: str) -> bool needs { Vault } fails { std.sys.IoError } {
+    let j = Job { id: next_id()?, kind: kind.clone(), project, what, after, note: note.clone() }
+    Vault.swap(j.file(), "", std.json.encode(j))?
 }
 
-pub fn add_job(kind: str, project: u64, what: u64, after: i64) needs { Vault } fails { std.sys.IoError } {
-    let id = next_id()?
-    let _ = Vault.swap(job_file(id), "", std.json.encode(Job { id, kind: kind.clone(), project, what, after }))?
-}
-
-/// Leaves a job for a few minutes. After three hours it isn't tried anymore.
-pub fn put_off(j: Job, now: i64) needs { Vault } {
+/// Leaves a job for a few minutes, for three days at most. What is in the queue of DataForSEO stays there for a month.
+pub fn put_off(j: Job, now: i64) -> bool needs { Vault } {
     let was = j.clone()
     let mins: i64 = match j.tries { 0 => 1, 1 => 2, 2 => 5, _ => 15 }
     was.tries += 1
     was.after = now + mins * 60_000
-    if j.tries > 14 { Vault.remove(job_file(j.id)) } else { Vault.write(job_file(j.id), std.json.encode(was)) ?? () }
+    if j.tries >= 300 {
+        Vault.remove(j.file())
+        return false
+    }
+    Vault.write(j.file(), std.json.encode(was)) ?? ()
+    true
 }
 
-/// The jobs that wait or are being done.
+/// The jobs that wait or are being done, the oldest first.
 pub fn all_jobs() -> Vec<Job> needs { Vault } {
     let out: Vec<Job> = []
     for name in Vault.list("todo") { if read_json<Job>(Vault.read("todo/$name")) is .Some(j) { out.push(j) } }
+    out.sort_by({ a, b => a.id.cmp(b.id) })
     out
 }
 
-pub fn has_job(kind: str, project: u64, what: u64) -> bool needs { Vault } { all_jobs().any({ j => j.kind == kind && j.project == project && j.what == what }) }
+pub fn has_job(kind: str, project: u64, what: u64) -> bool needs { Vault } { Vault.read((Job { kind: kind.clone(), project, what }).file()).len() > 0 }
 
-/// Drops the jobs of something that is gone.
-pub fn drop_jobs(kind: str, project: u64, what: u64) needs { Vault } { for j in all_jobs() { if j.kind == kind && j.project == project && j.what == what { Vault.remove(job_file(j.id)) } } }
+/// Drops the job of something that is gone.
+pub fn drop_jobs(kind: str, project: u64, what: u64) needs { Vault } { Vault.remove((Job { kind: kind.clone(), project, what }).file()) }
 
 test "a job is done once, and stays until it is" {
     provide { std.sys.MemFs } { provide { Vault.Disk("/d"), Claims.Here } {
-        add_job("audit", 1, 7, 0)?
-        add_job("ranks", 1, 8, 50)?
+        assert add_job("ranks", 1, 8, 50)? && add_job("audit", 1, 7, 0)? && !add_job("ranks", 1, 8, 0)?
         let all = all_jobs()
-        assert all.len() == 2 && all[0].what == 7 && all[1].after == 50 && has_job("ranks", 1, 8) && !has_job("ranks", 2, 8)
+        assert all.len() == 2 && all[0].what == 8 && all[0].after == 50 && has_job("ranks", 1, 8) && !has_job("ranks", 2, 8)
         assert Claims.take("a") && !Claims.take("a")
         Claims.give_back("a")
         assert Claims.take("a")
-        put_off(all[0], 1000)
-        assert all_jobs()[0].after == 61_000 && all_jobs()[0].tries == 1
-        put_off(Job { id: all[0].id, tries: 15 }, 1000)
-        assert all_jobs().len() == 1
+        assert put_off(all[0], 1000) && all_jobs()[0].after == 61_000 && all_jobs()[0].tries == 1
+        assert !put_off(Job { kind: "ranks", project: 1, what: 8, tries: 300 }, 1000) && all_jobs().len() == 1
         drop_jobs("audit", 1, 7)
-        assert all_jobs().len() == 1
+        assert all_jobs().len() == 0
     } }
 }

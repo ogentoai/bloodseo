@@ -162,7 +162,7 @@ pub fn read_rivals(j: Json, me: str) -> Vec<Rival> {
 
 /// Who is found for a list of keywords.
 pub fn found_for_question(words: Vec<str>, m: Market, rows: u64) -> Question {
-    Question { path: "dataforseo/dataforseo_labs/google/serp_competitors/live", rows, why: "Who is found for ${count_of(words.len(), "keyword", "keywords")}", body: "[{\"keywords\":${words_json(words)},${m.country_json()},\"limit\":$rows,\"item_types\":[\"organic\"]}]" }
+    Question { path: "dataforseo/dataforseo_labs/google/serp_competitors/live", rows, why: "Who is found for ${count_of(words.len(), "keyword", "keywords")}", body: "[{\"keywords\":${coded_json(words)},${m.country_json()},\"limit\":$rows,\"item_types\":[\"organic\"]}]" }
 }
 
 /// A website, how visible it is for those keywords from 0 to 1, for how many it is found, its average place, and visits.

@@ -7,7 +7,8 @@ pub layer Source.Demo: Source needs { std.sys.Clock, std.tasks.Tasks } {
         if secs > 0 { std.tasks.sleep(std.time.millis(350)) ?? () }
         if google_answer(path, body, now_ms()) is .Some(text) { return Fetched { text, id: "demo" } }
         if web_answer(path, body, now_ms()) is .Some(text) { return Fetched { text, micro: 900, id: "demo" } }
-        let j = Json.read(body) ?? Json {}
+        // A plus is a space, as at DataForSEO.
+        let j = Json.read(if body.contains("user_prompt") { body.clone() } else { body.replace("+", " ").replace("%2B", "+").replace("%25", "%") }) ?? Json {}
         let rows = made_up(path.replace("dataforseo/", ""), j, now_ms())?
         let (result, count) = rows
         if path.ends_with("/task_post") {

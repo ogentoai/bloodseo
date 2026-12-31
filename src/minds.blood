@@ -70,7 +70,7 @@ priv fn lang_for(id: str, lang: str) -> str {
 /// One question for one engine. In the queue it takes a few minutes, and costs less.
 pub fn mind_question(m: Mind, prompt: str, k: Market, live: bool) -> Question {
     // DataForSEO reads `%` and `+` as in an address.
-    let words = std.json.encode(prompt.replace("%", "%25").replace("+", "%2B"))
+    let words = std.json.encode(coded(prompt))
     let at = "\"location_code\":${k.country},\"language_code\":${std.json.encode(lang_for(m.id, k.lang))}"
     let body = match m.id {
         "perplexity" => "[{\"user_prompt\":${std.json.encode(prompt)},\"model_name\":\"sonar\",\"web_search\":true,\"max_output_tokens\":1024}]"
@@ -298,8 +298,12 @@ pub struct AiRun {
     pub only: Vec<str> = []
 }
 
+/// What a round has in the queue, and what is going out right now, word for word.
 @derive(std.Json, Eq)
-priv struct Waiting { prompt: u64 = 0, mind: str = "", task: str = "", done: bool = false }
+priv struct Going { queue: Vec<Waiting> = [], batch: Vec<Waiting> = [], path: str = "", body: str = "", price: f64 = 0.0, why: str = "" }
+
+@derive(std.Json, Eq)
+priv struct Waiting { prompt: u64 = 0, mind: str = "", ask: str = "", task: str = "", done: bool = false }
 
 pub fn ai_plan(p: Project) -> AiPlan needs { Vault } { load<AiPlan>(p.file("ai.json"), AiPlan { market: p.market.clone() }) }
 pub fn change_plan(p: Project, f: (mut AiPlan) -> ()) needs { Vault } fails { std.sys.IoError } { change<AiPlan, ()>(p.file("ai.json"), AiPlan { market: p.market.clone() }, f)? }
@@ -339,10 +343,16 @@ pub fn start_round(p: Project, slow: bool, now: i64) -> Option<u64> needs { Vaul
 pub fn start_some(p: Project, slow: bool, only: Vec<str>, now: i64) -> Option<u64> needs { Vault } fails { std.sys.IoError } {
     let a = ai_plan(p)
     let n = a.prompts.count({ x => !x.paused && (only.len() == 0 || only.contains("${x.id}")) }) * a.minds.len()
-    if n == 0 || ai_runs(p).any({ r => r.state == "running" }) { return .None }
+    if n == 0 { return .None }
     let id = next_id()?
-    change<Vec<AiRun>, ()>(p.file("airuns.json"), [], { mut all => all.push(AiRun { id, at: now, all: n, slow, only: only.clone() }) })?
-    add_job("ai", p.id, id, 0)?
+    // Only one at a time, also if somebody presses twice.
+    let fine = change<Vec<AiRun>, bool>(p.file("airuns.json"), [], { mut all =>
+        if all.any({ r => r.state == "running" }) { return false }
+        all.push(AiRun { id, at: now, all: n, slow, only: only.clone() })
+        true
+    })?
+    if !fine { return .None }
+    let _ = add_job("ai", p.id, id, 0)?
     .Some(id)
 }
 
@@ -355,13 +365,16 @@ pub fn run_round(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
     let run = mine[0].clone()
     let said = answers_of(p, id)
     let file = p.file("ai/$id.now.json")
-    let queue: Vec<Waiting> = read_json<Vec<Waiting>>(Vault.read(file)) ?? []
+    let g: Going = read_json<Going>(Vault.read(file)) ?? Going {}
+    // Why treg doesn't answer right now.
+    let down = ""
+    let cost = run.cost
+    // First what was going out when it broke off. With the same words it isn't paid again.
+    if g.batch.len() > 0 { down = send_off(p, id, file, mut g, mut said, mut cost) }
+    let queue: Vec<Waiting> = g.queue.clone()
     let all: Vec<(Prompt, Mind)> = []
     for x in a.prompts { if !x.paused && (run.only.len() == 0 || run.only.contains("${x.id}")) { for m in minds() { if a.minds.contains(m.id) && !said.any({ s => s.prompt == x.id && s.mind == m.id }) && !queue.any({ w => w.prompt == x.id && w.mind == m.id }) { all.push((x.clone(), m.clone())) } } } }
     let now_list = [x.clone() for x in all if !run.slow || x.1.queued == 0.0]
-    let cost = run.cost
-    // Why treg doesn't answer right now.
-    let down = ""
 
     // First the ones that go in the queue.
     for m in minds() {
@@ -371,29 +384,21 @@ pub fn run_round(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
             let part = [some[i].clone() for i in at..std.num.min(at + BATCH, some.len())]
             at += part.len()
             let bodies: Vec<str> = []
-            let price: f64 = 0.0
+            g.price = 0.0
             for x in part {
                 let one = mind_question(m, x.text, a.market, false)
-                price += one.cost()
+                g.price += one.cost()
                 bodies.push(one.body[1..one.body.len() - 1].clone())
             }
-            let q = Question { path: "dataforseo/${m.path}/task_post", body: "[${std.text.join(bodies, ",")}]", price: .Some(price), keep: 0, hold: true, why: "${m.name}: ${count_of(part.len(), "question", "questions")}" }
-            let r: Result<Answered, NoAnswer> = try ask(q)
-            match r {
-                .Err(NoAnswer.Down { why }) => down = why.clone()
-                // This one says no, and the others may say yes.
-                .Err(e) => for x in part { said.push(numbered(Said { prompt: x.id, mind: m.id.clone(), ask: x.text.clone(), at: now_ms(), why: e.say() }, said.len())) }
-                .Ok(x) => {
-                    cost += x.cost
-                    let ids = task_ids(x.json, part.len())
-                    for i in 0..part.len() { queue.push(Waiting { prompt: part[i].id, mind: m.id.clone(), task: ids[i].clone() }) }
-                    Vault.write(file, std.json.encode(queue)) ?? ()
-                }
-            }
-            keep_round(p, id, said, cost)
-            if down.len() == 0 { let_go(q) }
+            g.batch = [Waiting { prompt: x.id, mind: m.id.clone(), ask: x.text.clone() } for x in part]
+            g.path = "dataforseo/${m.path}/task_post"
+            g.body = "[${std.text.join(bodies, ",")}]"
+            g.why = "${m.name}: ${count_of(part.len(), "question", "questions")}"
+            Vault.write(file, std.json.encode(g)) ?? ()
+            down = send_off(p, id, file, mut g, mut said, mut cost)
         }
     }
+    queue = g.queue.clone()
     let at: u64 = 0
     while at < now_list.len() && down.len() == 0 {
         if stop.load(.Relaxed) { return .Stopped }
@@ -414,11 +419,14 @@ pub fn run_round(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
         keep_round(p, id, said, cost)
     }
     let looks: u64 = 0
+    let late: u64 = 0
     let why = ""
     loop {
         let wait: Vec<u64> = [i for i in 0..queue.len() if !queue[i].done]
         if wait.len() == 0 { break }
-        if now_ms() - run.at > 6 * HOUR_MS {
+        // The program may have slept, so it looks a few times more before it gives up.
+        if now_ms() - run.at > 6 * HOUR_MS { late += 1 }
+        if late > LAST_LOOKS {
             why = "Some answers never came."
             break
         }
@@ -432,18 +440,21 @@ pub fn run_round(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
                 said.push(numbered(s, said.len()))
                 some = true
             } }
-            if !some { break }
+            if !some {
+                if late == 0 { break }
+                continue
+            }
             news = true
             keep_round(p, id, said, cost)
-            Vault.write(file, std.json.encode(queue)) ?? ()
+            g.queue = queue.clone()
+            Vault.write(file, std.json.encode(g)) ?? ()
         }
         if news { looks = 0 } else { looks += 1 }
         if stop.load(.Relaxed) || (!news && rest(if Source.is_demo() { 1 } else { pause_after(looks) }, stop)) { return .Stopped }
     }
     if down.len() > 0 {
         change_run(p, id, { mut r => r.why = down.clone() })
-        if now_ms() - run.at < 3 * HOUR_MS { return .Later }
-        why = down
+        return .Later
     }
     Vault.remove(file)
     keep_round(p, id, said, cost)
@@ -455,6 +466,41 @@ pub fn run_round(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
         r.why = why.clone()
     })
     .Done
+}
+
+/// Sends what is in `g.batch`, and says why treg doesn't answer if it doesn't.
+priv fn send_off(p: Project, id: u64, file: str, mut g: Going, mut said: Vec<Said>, mut cost: f64) -> str needs { Vault, Source, std.sys.Clock } {
+    let q = Question { path: g.path.clone(), body: g.body.clone(), price: .Some(g.price), keep: 0, hold: true, why: g.why.clone() }
+    let r: Result<Answered, NoAnswer> = try ask(q)
+    match r {
+        .Err(NoAnswer.Down { why }) => return why.clone()
+        // This one says no, and the others may say yes.
+        .Err(e) => for x in g.batch { said.push(numbered(Said { prompt: x.prompt, mind: x.mind.clone(), ask: x.ask.clone(), at: now_ms(), why: e.say() }, said.len())) }
+        .Ok(x) => {
+            cost += x.cost
+            let ids = task_ids(x.json, g.batch.len())
+            for i in 0..g.batch.len() {
+                let w = g.batch[i].clone()
+                w.task = ids[i].clone()
+                g.queue.push(move w)
+            }
+        }
+    }
+    g.batch = []
+    g.body = ""
+    Vault.write(file, std.json.encode(g)) ?? ()
+    keep_round(p, id, said, cost)
+    let_go(q)
+    ""
+}
+
+/// Ends a round that didn't get anywhere.
+pub fn give_up_round(p: Project, id: u64) needs { Vault, std.sys.Clock } {
+    let at = now_ms()
+    change_run(p, id, { mut r =>
+        r.state = if r.done > r.failed { "done" } else { "failed" }
+        r.ended = at
+    })
 }
 
 priv fn numbered(s: Said, n: u64) -> Said {
