@@ -1,0 +1,69 @@
+# Tests and builds on every system. A tag like v0.1.0 also makes a release of it.
+name: Build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+# A newer push to main makes the build before it pointless.
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
+env:
+  BLOOD_VERSION: 0.0.28
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, os: ubuntu-24.04 }
+          - { name: linux-arm64, os: ubuntu-24.04-arm }
+          - { name: macos-arm64, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood, and a compiler for it
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends clang-18 lld-18 llvm-18
+            echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"; echo BLOOD_CC=/usr/lib/llvm-18/bin/clang >> "$GITHUB_ENV"
+          else
+            brew install -q llvm lld; echo "BLOOD_CC=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
+          fi
+          # The same machine code for every computer of this kind, not only for the one that builds it.
+          if [ "$RUNNER_ARCH" = X64 ]; then echo BLOOD_CPU=x86-64 >> "$GITHUB_ENV"; fi
+      - name: Test
+        run: blood check && blood test
+      - name: Build
+        run: |
+          blood build -o bloodseo --opt z --lto full
+          mkdir -p "dist/bloodseo-${{ matrix.name }}"
+          cp bloodseo LICENSE THIRD-PARTY-NOTICES.md "dist/bloodseo-${{ matrix.name }}/"
+          tar czf "dist/bloodseo-${{ matrix.name }}.tar.gz" -C dist "bloodseo-${{ matrix.name }}"
+          ls -l bloodseo dist
+      - name: Do everything that OpenSEO's tools do, and open every page
+        run: python3 bench/parity.py ./bloodseo
+      - name: Lose answers and kill the program, and see that nothing is paid twice
+        run: python3 bench/live.py ./bloodseo
+      - uses: actions/upload-artifact@v7
+        with: { name: "bloodseo-${{ matrix.name }}", path: dist/*.tar.gz }
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { path: dist, merge-multiple: true }
+      - run: cd dist && sha256sum *.tar.gz | tee SHA256SUMS
+      - env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+        run: gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS --title "Blood SEO ${GITHUB_REF_NAME#v}" --generate-notes

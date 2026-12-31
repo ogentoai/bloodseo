@@ -92,7 +92,10 @@ pub fn new_project_page(ask: Ask, demo: bool) -> http.Response needs { Vault, st
         }
     }
     let first = projects().len() == 0
-    plain_page("New project", "/new", "<div class=\"stack\"><h1>${if first { "Which website is it about?" } else { "New project" }}</h1>${no_answer(bad)}<form method=\"post\" class=\"make\"><label class=\"field\">Website<input name=\"site\" placeholder=\"example.com\" value=\"${esc(ask.get("site"))}\" required autofocus></label><label class=\"field\">Name<input name=\"name\" value=\"${esc(ask.get("name"))}\" placeholder=\"The name of the company or brand\"><small>AI answers are searched for this name.</small></label><div class=\"field\">Where do your customers search, and in which language?<div class=\"line\">${choose_market(Market {})}</div></div><div><button>Make it</button></div></form></div>", demo, ask.now)
+    // Projects that were put away can come back from here.
+    let gone = [p.clone() for p in projects() if p.archived]
+    let away = if gone.len() > 0 { "<p class=\"soft\">Put away: ${std.text.join(["<a class=\"more\" href=\"/${p.id}/project\">${esc(p.name)}</a>" for p in gone], ", ")}</p>" } else { "" }
+    plain_page("New project", "/new", "<div class=\"stack\"><h1>${if first { "Which website is it about?" } else { "New project" }}</h1>${no_answer(bad)}<form method=\"post\" class=\"make\"><label class=\"field\">Website<input name=\"site\" placeholder=\"example.com\" value=\"${esc(ask.get("site"))}\" required autofocus></label><label class=\"field\">Name<input name=\"name\" value=\"${esc(ask.get("name"))}\" placeholder=\"The name of the company or brand\"><small>AI answers are searched for this name.</small></label><div class=\"field\">Where do your customers search, and in which language?<div class=\"line\">${choose_market(Market {})}</div></div><div><button>Make it</button></div></form>$away</div>", demo, ask.now)
 }
 
 /// What agents and people can write down about a project.
