@@ -16,6 +16,8 @@ pub struct Question {
     pub rows: u64 = 0
     /// What it costs, if it isn't in the list of prices.
     pub price: Option<f64> = .None
+    /// What it may cost when it costs more than usual. So much is put aside for the limit of a day, until the bill is there.
+    pub most: f64 = 0.0
     /// How long an answer stays good.
     pub keep: i64 = 604_800_000
     /// What it is for, in the list of costs.
@@ -279,7 +281,7 @@ pub fn ask(q: Question) -> Answered needs { Vault, Source, std.sys.Clock } fails
     let before = false
     if price > 0.0 {
         let limit = settings().limit
-        let set: Result<Option<(str, bool)>, std.sys.IoError> = try set_aside(q, price, limit, now)
+        let set: Result<Option<(str, bool)>, std.sys.IoError> = try set_aside(q, std.f64.max(price, q.most), limit, now)
         match set {
             .Ok(.Some(l)) => {
                 label = l.0.clone()

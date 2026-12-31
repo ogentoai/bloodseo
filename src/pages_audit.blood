@@ -10,6 +10,17 @@ pub fn audit_page(v: View) -> http.Response needs { Vault, Source, Browser, std.
                 let _: Option<()> = try change<Vec<Audit>, ()>(v.p.file("audits.json"), [], { mut all => for i in 0..all.len() { if all[i].id == id && (all[i].state == "running" || all[i].state == "waiting") { all[i].state = "stopping" } } })
                 return see_other("${v.to("/audit")}?id=$id")
             }
+            "repeat" => {
+                for a in audits(v.p) { if a.id == id {
+                    let plan = AuditPlan { audit: Audit { url: a.url.clone(), most: a.most, speed: a.speed, folder: a.folder.clone(), skip: a.skip.clone(), render: a.render }, rhythm: v.ask.rhythm() }
+                    bad = v.fine("repeat", a_month(plan.audit.speed.to_f64() * SPEED_PRICE, plan.rhythm.every), "$$ a month")
+                    if bad is .None {
+                        let done: Option<()> = try change_audit_plan(v.p, { mut x => x = plan.clone() })
+                        if done is .Some(_) { return see_other("${v.to("/audit")}?id=$id") }
+                        bad = .Some("The disk didn't take it. Try again.")
+                    }
+                } }
+            }
             "drop" => {
                 let _: Option<()> = try drop_audit(v.p, id)
                 return see_other(v.to("/audit"))
@@ -30,8 +41,8 @@ pub fn audit_page(v: View) -> http.Response needs { Vault, Source, Browser, std.
     }
     let all = audits(v.p)
     let id = v.ask.num("id", 0)
-    for a in all { if a.id == id { return one_audit(v, a) } }
-    if v.ask.get("new").len() == 0 && !v.ask.post && all.len() > 0 && id == 0 { return one_audit(v, all[all.len() - 1]) }
+    for a in all { if a.id == id { return one_audit(v, a, bad) } }
+    if v.ask.get("new").len() == 0 && !v.ask.post && all.len() > 0 && id == 0 { return one_audit(v, all[all.len() - 1], bad) }
     v.page("Site audit", "/audit", "<div class=\"top\"><h1>Site audit</h1></div>${no_answer(bad)}<div class=\"stack\"><p class=\"say\">Blood SEO reads your website like a search engine does, and looks for 32 things that can be wrong with it. That is free. Only the speed test of Lighthouse costs money.</p>${audit_form(v)}</div>")
 }
 
@@ -50,14 +61,14 @@ priv fn audit_form(v: View) -> str needs { Browser } {
 
 priv fn state_name(a: Audit) -> str { match a.state { "waiting" => "Starts in a moment", "running" => "Reading", "stopping" => "Stopping", "stopped" => "Stopped", "failed" => "Failed", _ => "Done" } }
 
-priv fn one_audit(v: View, a: Audit) -> http.Response needs { Vault, Browser } {
+priv fn one_audit(v: View, a: Audit, bad: Option<str>) -> http.Response needs { Vault, Browser, std.sys.Clock } {
     let here = "${v.to("/audit")}?id=${a.id}"
     let out = "<div class=\"top\"><h1>${esc(clip(bare_site(a.url), 60))}</h1>"
     let others: Vec<(str, str)> = []
     let all = audits(v.p)
     for i in 0..all.len() { if all.len() - i <= 4 { others.push(("${v.to("/audit")}?id=${all[i].id}", if all[i].id == a.id || iso_day(all[i].made) != iso_day(v.ask.now) { day_name(all[i].made, v.ask.now) } else { "${day_name(all[i].made, v.ask.now)} ${iso_time(all[i].made + 0)[11..16]}" })) } }
     if others.len() > 1 { out.push(tabs(others, day_name(a.made, v.ask.now))) }
-    out.push("<a class=\"button\" href=\"${v.to("/audit")}?new=1\">New audit</a></div>")
+    out.push("<a class=\"button\" href=\"${v.to("/audit")}?new=1\">New audit</a></div>${no_answer(bad)}")
     if a.state == "waiting" || a.state == "running" || a.state == "stopping" {
         let share = if a.known == 0 { 2.0 } else { std.f64.clamp(a.done.to_f64() / std.num.min(a.known, a.most).to_f64() * 100.0, 2.0, 100.0) }
         out.push("<div class=\"stack\" data-again=\"1000\"><p class=\"say\">${state_name(a)}. ${count_of(a.done, "page", "pages")} read${if a.known > a.done { ", and ${with_commas(a.known - a.done)} more known" } else { "" }}.</p><div class=\"progress\" style=\"--k:${digits(share, 1)}%\"></div><form method=\"post\">${hidden("do", "stop")}${hidden("id", "${a.id}")}<button class=\"quiet\">Stop here</button></form></div>")
@@ -80,7 +91,17 @@ priv fn audit_tabs(f: Findings, here: str, now: str) -> str {
     "<div style=\"margin-bottom:22px\">${tabs(list, now)}</div>"
 }
 
-priv fn audit_sum(v: View, a: Audit, f: Findings, here: str) -> str {
+/// Whether this audit comes back by itself, and a form to change that.
+priv fn repeat_part(v: View, a: Audit) -> str needs { Vault, std.sys.Clock } {
+    let plan = audit_plan(v.p)
+    let on = plan.rhythm.next > 0
+    let r = if v.ask.post && v.ask.get("do") == "repeat" { v.ask.rhythm() } else { plan.rhythm.clone() }
+    let each = a.speed.to_f64() * SPEED_PRICE
+    let now = if on { "${plan.rhythm.name()}, ${esc(clip(bare_site(plan.audit.url), 60))} is read again. The next time is ${ago(v.ask.now - plan.rhythm.next)}." } else { "Read it again by itself, every week or month" }
+    "<details class=\"aside\"${if v.ask.post && v.ask.get("do") == "repeat" { " open" } else { "" }}><summary>$now</summary><form method=\"post\" class=\"make\">${hidden("id", "${a.id}")}<div class=\"field\">How often<div class=\"line\">${choose_rhythm(r)}</div><small>With the choices of this audit: at most ${with_commas(a.most)} pages${if a.folder.len() > 0 { " under ${esc(a.folder)}" } else { "" }}${if a.speed > 0 { ", and the speed of ${count_of(a.speed, "page", "pages")}" } else { "" }}.</small></div><div>${pay_for("repeat", "Save", a_month(each, r.every), if each > 0.0 { [digits(each, 7), per_rhythm()] } else { [] }, "$$ a month")}</div></form></details>"
+}
+
+priv fn audit_sum(v: View, a: Audit, f: Findings, here: str) -> str needs { Vault, std.sys.Clock } {
     let serious = a.counts[0]
     let out = "${audit_tabs(f, here, "Result")}<div class=\"stack\"><div class=\"health\">${drop(a.health)}<div><b>${show_num(a.health)}</b><p class=\"say\">of 100 for its health. ${if serious > 0 { "<span class=\"down\">${count_of(serious, "serious problem", "serious problems")}</span>" } else { "Nothing serious" }} on ${count_of(a.done, "page", "pages")}, read in ${took(a.ended - a.made)}.</p></div></div>"
     for w in 0..3u64 {
@@ -94,7 +115,7 @@ priv fn audit_sum(v: View, a: Audit, f: Findings, here: str) -> str {
         }
         out.push("<section><table class=\"lab\"><thead><tr><th><h2 style=\"color:var(--ink)\">${weight_name(w)}</h2></th><th class=\"n\">Found</th><th class=\"n\">Normal</th></tr></thead><tbody>$rows</tbody></table></section>")
     }
-    out.push("<form method=\"post\">${hidden("do", "drop")}${hidden("id", "${a.id}")}<button class=\"quiet\">Delete this audit</button></form></div>")
+    out.push("${repeat_part(v, a)}<form method=\"post\">${hidden("do", "drop")}${hidden("id", "${a.id}")}<button class=\"quiet\">Delete this audit</button></form></div>")
     out
 }
 

@@ -241,6 +241,12 @@ pub fn start_what_is_due(now: i64) needs { Vault, std.sys.Clock } {
             let set: Option<()> = try change_map(p, { mut x => x.rhythm.next = next })
             if set is .Some(_) { let _: Option<bool> = try add_job("map", p.id, 0, 0) }
         }
+        let s = audit_plan(p)
+        if s.rhythm.next > 0 && s.rhythm.next <= now {
+            let next = s.rhythm.next_after(now)
+            let set: Option<()> = try change_audit_plan(p, { mut x => x.rhythm.next = next })
+            if set is .Some(_) { let _: Option<u64> = try start_audit_with(p, s.audit.clone(), now) }
+        }
         let a = ai_plan(p)
         if a.rhythm.next > 0 && a.rhythm.next <= now {
             let next = a.rhythm.next_after(now)

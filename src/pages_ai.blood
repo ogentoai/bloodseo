@@ -96,8 +96,7 @@ priv fn filled_plan(v: View, a: AiPlan) -> AiPlan needs { std.sys.Clock } {
     let (q, w) = (v.ask.clone(), a.clone())
     w.minds = [m.id.clone() for m in minds() if q.all("mind").contains(m.id)]
     w.market = v.market()
-    w.rhythm = Rhythm {}
-    set_rhythm(mut w.rhythm, q.get("every"), q.num("hour", 6).to_i64(), q.num("weekday", 0).to_i64(), 0, q.now)
+    w.rhythm = q.rhythm()
     w.prompts = []
     for x in lines_of(q.get("prompts"), 1000) {
         if w.prompts.any({ p => p.text.lower() == x.lower() }) { continue }

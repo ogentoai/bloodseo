@@ -1,10 +1,10 @@
 /// The overview of a project, its settings, the costs, and setting things up.
 namespace bloodseo
 
-/// Everything that a first look asks.
+/// Everything that a first look asks. About small countries DataForSEO only knows the links.
 priv fn first_look(v: View) -> Vec<Question> {
-    let (s, m) = (v.p.site.clone(), v.p.market.clone())
-    [standing_question(s, m), ranked_question(area_of(s, ""), m, Wanted { rows: ROWS }), rivals_question(s, m, 30), links_question(area_of(s, ""))]
+    let (s, m, all) = (v.p.site.clone(), v.p.market.clone(), area_of(v.p.site, ""))
+    if country(m.country).full { [links_question(all), standing_question(s, m), ranked_question(all, m, Wanted { rows: ROWS }), rivals_question(s, m, 30)] } else { [links_question(all)] }
 }
 
 pub fn overview(v: View) -> http.Response needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
@@ -20,21 +20,23 @@ pub fn overview(v: View) -> http.Response needs { Vault, Source, std.sys.Clock, 
     let out = "<div class=\"top\"><h1>${esc(v.p.site)}</h1><span class=\"soft\">${esc(v.p.market.name())}</span></div>${no_answer(bad)}"
     let answers: Vec<Answered> = [known(q) ?? Answered {} for q in list]
     let price = cost_of(list, answers[0].at > 0, v.ask.now)
+    let small = list.len() == 1
     if answers[0].at == 0 {
-        out.push("<div class=\"stack\"><p class=\"say\">Take a first look at ${esc(v.p.site)}: what it is found for in Google, who else is, who links to it, and what is wrong with it.</p><form method=\"post\">${pay("Take a first look", price)}</form></div>")
+        out.push("<div class=\"stack\"><p class=\"say\">Take a first look at ${esc(v.p.site)}: ${if small { "who links to it, and what is wrong with it. DataForSEO doesn't follow how websites do in ${esc(country(v.p.market.country).name)}, but Blood SEO can follow your own keywords there." } else { "what it is found for in Google, who else is, who links to it, and what is wrong with it." }}</p><form method=\"post\">${pay("Take a first look", price)}</form></div>")
         return v.page("Overview", "", out)
     }
-    let s = read_standing(answers[0].json)
-    let ranked = read_ranked(answers[1].json)
-    let rivals = read_rivals(answers[2].json, v.p.site)
-    let links = read_links(answers[3].json)
+    while answers.len() < 4 { answers.push(Answered {}) }
+    let links = read_links(answers[0].json)
+    let s = read_standing(answers[1].json)
+    let ranked = read_ranked(answers[2].json)
+    let rivals = read_rivals(answers[3].json, v.p.site)
     let at = answers[0].at
     let here = v.to("/sites")
     let top = if s.places.len() == 5 { s.places[0] + s.places[1] + s.places[2] } else { 0.0 }
     out.push("<div class=\"stack\"><div class=\"figures\">")
-    out.push("<a class=\"figure\" href=\"$here?q=${encode(v.p.site)}\"><b>${short(s.visits.round())}</b><span>visits a month from Google</span></a>")
-    out.push("<a class=\"figure\" href=\"$here?q=${encode(v.p.site)}&tab=words&worst=10\"><b>${short(top)}</b><span>keywords in the first ten</span></a>")
-    if answers[3].at > 0 { out.push("<a class=\"figure\" href=\"${v.to("/links")}\"><b>${short(links.sites)}</b><span>websites link to you</span></a>") }
+    if !small { out.push("<a class=\"figure\" href=\"$here?q=${encode(v.p.site)}\"><b>${short(s.visits.round())}</b><span>visits a month from Google</span></a>") }
+    if !small { out.push("<a class=\"figure\" href=\"$here?q=${encode(v.p.site)}&tab=words&worst=10\"><b>${short(top)}</b><span>keywords in the first ten</span></a>") }
+    if answers[0].at > 0 { out.push("<a class=\"figure\" href=\"${v.to("/links")}\"><b>${short(links.sites)}</b><span>websites link to you</span></a>") }
     let done = [a.clone() for a in audits(v.p) if a.state == "done"]
     if done.len() > 0 { out.push("<a class=\"figure\" href=\"${v.to("/audit")}\"><b>${show_num(done[done.len() - 1].health)}</b><span>of 100 for the health of your site</span></a>") }
     out.push("</div>")

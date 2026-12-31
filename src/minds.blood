@@ -79,7 +79,7 @@ pub fn mind_question(m: Mind, prompt: str, k: Market, live: bool) -> Question {
         _ => "[{\"keyword\":$words,$at}]"
     }
     let door = if !live { "/task_post" } else if m.queued > 0.0 { "/live/advanced" } else { "/live" }
-    Question { path: "dataforseo/${m.path}$door", body, keep: if live { DAY_MS } else { 0 }, price: .Some((if live { m.price } else { m.queued }) + (if m.id == "google_ai_overview" { word_price(prompt, 10, !live) - search_price(10, !live) } else { 0.0 })), secs: 190, why: "${m.name}: ${clip(prompt, 70)}" }
+    Question { path: "dataforseo/${m.path}$door", body, keep: if live { DAY_MS } else { 0 }, price: .Some((if live { m.price } else { m.queued }) + (if m.id == "google_ai_overview" { word_price(prompt, 10, !live) - search_price(10, !live) } else { 0.0 })), most: if m.id == "claude" { 0.06 } else { 0.0 }, secs: 190, why: "${m.name}: ${clip(prompt, 70)}" }
 }
 
 /// Reads the answer of any of them.

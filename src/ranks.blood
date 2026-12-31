@@ -218,6 +218,19 @@ pub fn Rhythm.name(r: Rhythm) -> str {
     }
 }
 
+/// The same rhythm on the clock of this computer.
+pub fn Rhythm.here(r: Rhythm) -> Rhythm needs { std.sys.Clock } {
+    let out = r.clone()
+    if !r.utc || r.every == "manual" { return out }
+    let at = r.hour * 60 + r.minute + floor_div(offset_at(now_ms()), 60_000)
+    let days = floor_div(at, 1440)
+    out.utc = false
+    out.hour = (at - days * 1440) / 60
+    out.minute = (at - days * 1440) % 60
+    if r.weekday > 0 { out.weekday = (r.weekday - 1 + days + 7) % 7 + 1 }
+    out
+}
+
 pub const WEEKDAY_NAMES: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
 pub fn set_rhythm(mut r: Rhythm, every: str, hour: i64, weekday: i64, monthday: i64, now: i64) needs { std.sys.Clock } {

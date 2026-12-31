@@ -5,10 +5,18 @@ pub const DEVICES: [(str, str); 3] = [("mobile", "On a phone"), ("desktop", "On 
 pub const DEPTHS: [(str, str); 5] = [("10", "The first 10"), ("20", "The first 20"), ("30", "The first 30"), ("50", "The first 50"), ("100", "The first 100")]
 const EVERY: [(str, str); 4] = [("manual", "Only when I ask"), ("daily", "Every day"), ("weekly", "Every week"), ("monthly", "Every month")]
 
-pub fn choose_rhythm(r: Rhythm) -> str {
+pub fn choose_rhythm(set: Rhythm) -> str needs { std.sys.Clock } {
+    let r = set.here()
     let days: Vec<(str, str)> = [("0", "Any weekday")]
     for i in 0..7u64 { days.push(("${i + 1}", WEEKDAY_NAMES[i].clone())) }
-    "${choose("every", "How often", [(e.0.clone(), e.1.clone()) for e in EVERY], r.every)}${choose("hour", "At what time", [("$h", "at ${two(h)}:00") for h in 0..24i64], "${r.hour}")}${choose("weekday", "On which day, if it is every week", days, "${r.weekday}")}"
+    "${hidden("minute", "${r.minute}")}${hidden("monthday", if r.every == "monthly" { "${r.monthday}" } else { "0" })}${choose("every", "How often", [(e.0.clone(), e.1.clone()) for e in EVERY], r.every)}${choose("hour", "At what time", [("$h", "at ${two(h)}:${two(r.minute)}") for h in 0..24i64], "${r.hour}")}${choose("weekday", "On which day, if it is every week", days, "${r.weekday}")}"
+}
+
+/// The rhythm that somebody chose with it.
+pub fn Ask.rhythm(a: Ask) -> Rhythm needs { std.sys.Clock } {
+    let r = Rhythm { minute: std.num.min(a.num("minute", 0), 59).to_i64() }
+    set_rhythm(mut r, a.get("every"), a.num("hour", 6).to_i64(), a.num("weekday", 0).to_i64(), a.num("monthday", 0).to_i64(), a.now)
+    r
 }
 
 /// What a choice of that counts for in a month.
@@ -106,8 +114,7 @@ priv fn filled_in(v: View, t: Tracker) -> Tracker needs { std.sys.Clock } {
     let (a, out) = (v.ask.clone(), t.clone())
     if DEVICES.any({ d => d.0 == a.get("devices") }) { out.devices = a.get("devices") }
     out.depth = std.num.clamp(a.num("depth", t.depth), 10, 100)
-    out.rhythm = Rhythm {}
-    set_rhythm(mut out.rhythm, a.get("every"), a.num("hour", 6).to_i64(), a.num("weekday", 0).to_i64(), 0, a.now)
+    out.rhythm = a.rhythm()
     out
 }
 

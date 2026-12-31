@@ -3,7 +3,7 @@
 :root {
   color-scheme: light;
   --page: #ece8f3; --raised: #f8f6fc; --line: #d3cbe0; --ink: #2b0b2e; --soft: #6b5a7d;
-  --blood: #c8102e; --clot: #960a21; --stain: #e3a9bb; --cap: #9a7be0; --good: #1d7a4c; --bad: #c8102e;
+  --blood: #c8102e; --clot: #960a21; --stain: #e3a9bb; --cap: #9a7be0; --good: #1a7046; --bad: #c8102e;
   --nav: #2b0b2e; --nav-ink: #d9cde6; --nav-on: #43204a;
   --glass: #b9aecb; --c1: #6f4fd0; --c2: #068a72; --c3: #b06a00; --c4: #2b72c9;
 }
@@ -123,7 +123,7 @@ a.figure:hover span { color: var(--ink) }
 .map { position: relative; margin: 0; width: min(100%, 560px); aspect-ratio: 1; display: grid; grid-template-columns: repeat(var(--n), 1fr); grid-auto-rows: minmax(0, 1fr); border-radius: 22px; background: var(--raised); overflow: hidden; padding: 6px }
 .map i { place-self: center; width: calc(var(--s) * 82%); aspect-ratio: 1; display: grid; place-items: center; border-radius: 50%; font: 600 clamp(11px, 2.4cqw, 17px)/1 Gabarito, system-ui, sans-serif; color: #fff; background: var(--blood); position: relative; z-index: 1 }
 .map { container-type: inline-size }
-.map i.ten { background: color-mix(in srgb, var(--blood) 62%, var(--raised)) }
+.map i.ten { background: color-mix(in srgb, var(--blood) 80%, var(--raised)) }
 .map i.low { background: color-mix(in srgb, var(--blood) 30%, var(--raised)); color: var(--ink) }
 .map i.none { background: var(--page); color: var(--soft); box-shadow: inset 0 0 0 1.500px var(--line) }
 .map i.you { outline: 3px solid var(--ink); outline-offset: 3px }

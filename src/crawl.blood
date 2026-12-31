@@ -30,6 +30,13 @@ pub struct Audit {
     pub render: bool = false
 }
 
+/// An audit that comes back by itself, with the choices of one that somebody did.
+@derive(std.Json, Eq)
+pub struct AuditPlan { pub audit: Audit = Audit {}, pub rhythm: Rhythm = Rhythm {} }
+
+pub fn audit_plan(p: Project) -> AuditPlan needs { Vault } { load<AuditPlan>(p.file("auditplan.json"), AuditPlan {}) }
+pub fn change_audit_plan(p: Project, f: (mut AuditPlan) -> ()) needs { Vault } fails { std.sys.IoError } { change<AuditPlan, ()>(p.file("auditplan.json"), AuditPlan {}, f)? }
+
 /// Everything that an audit found. This is in a file of its own.
 @derive(std.Json, Eq)
 pub struct Findings {

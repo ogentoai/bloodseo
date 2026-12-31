@@ -112,8 +112,7 @@ priv fn filled_map(v: View, plan: MapPlan) -> MapPlan needs { std.sys.Clock } {
     w.size = if is_one_of(["3", "5", "7"], q.get("size")) { q.num("size", 5) } else { 5 }
     w.km = std.f64.clamp(std.num.parse_f64(q.get("km").replace(",", ".").trim()) ?? 1.0, 0.1, 50.0)
     w.phone = q.get("device") != "desktop"
-    w.rhythm = Rhythm {}
-    set_rhythm(mut w.rhythm, q.get("every"), q.num("hour", 6).to_i64(), q.num("weekday", 0).to_i64(), 0, q.now)
+    w.rhythm = q.rhythm()
     w
 }
 
@@ -128,6 +127,22 @@ priv fn map_settings(v: View, was: MapPlan) -> str needs { std.sys.Clock } {
     let sum: Vec<str> = [per_line("words"), per_choice("size", [("3", 9.0 * MAP_QUEUED), ("5", 25.0 * MAP_QUEUED), ("7", 49.0 * MAP_QUEUED)]), per_rhythm()]
     "<form method=\"post\" class=\"make\"><label class=\"field\">What people look for on the map, one on every line<textarea name=\"words\" required placeholder=\"vampire hunting shop\nholy water\">${esc(std.text.join([w.word.clone() for w in plan.words], "\n"))}</textarea></label><div class=\"field\">From where<div class=\"line\">${choose("size", "How many points", sizes, "${plan.size}")}<label class=\"check\">every <input name=\"km\" value=\"${digits(plan.km, 2)}\" size=\"4\" aria-label=\"Kilometres between two points\"> km</label>${choose("device", "Device", [("mobile", "On a phone"), ("desktop", "On a computer")], if plan.phone { "mobile" } else { "desktop" })}</div><small>A word costs ${dollars(MAP_QUEUED)} for every point: ${dollars(25.0 * MAP_QUEUED)} for 25 of them.</small></div><div class=\"field\">How often<div class=\"line\">${choose_rhythm(plan.rhythm)}</div></div><div class=\"line\">${pay_for("set", "Save", plan.month(), sum, "$$ a month")}<a class=\"button quiet\" href=\"?other=1\">Choose another business</a></div></form>"
 }
+
+/// The same as a list: where a point is, your place there, and who is first. For who can't point at a drop.
+priv fn grid_list(c: MapCheck) -> str {
+    let half = (c.size / 2).to_i64()
+    let out = "<details class=\"aside\"><summary>Every point in a list, and who is first there</summary><div class=\"scroll\"><table class=\"table\"><thead><tr><th>From your door</th><th class=\"n\">Your place</th><th>First there</th></tr></thead><tbody>"
+    for i in 0..c.places.len() {
+        let (north, east) = (half - (i / c.size).to_i64(), (i % c.size).to_i64() - half)
+        let (up, side) = (km_to(north, c.km, "north", "south"), km_to(east, c.km, "east", "west"))
+        let spot = if up.len() == 0 && side.len() == 0 { "At your door" } else if up.len() == 0 { side } else if side.len() == 0 { up } else { "$up, $side" }
+        let p = c.places[i]
+        out.push("<tr><td>$spot</td><td class=\"n\">${if p == 999 { "no answer" } else if p == 0 { "not in the first 20" } else { "$p" }}</td><td>${if c.first.len() > i { esc(c.first[i]) } else { "" }}</td></tr>")
+    }
+    "$out</tbody></table></div></details>"
+}
+
+priv fn km_to(steps: i64, km: f64, plus: str, minus: str) -> str { if steps == 0 { "" } else { "${digits(steps.abs().to_f64() * km, 2)} km ${if steps > 0 { plus } else { minus }}" } }
 
 /// Every point is a drop: the higher you are there, the larger and the redder it is.
 pub fn grid_picture(c: MapCheck, name: str) -> str {
@@ -163,7 +178,7 @@ priv fn around_part(v: View, plan: MapPlan, busy: bool) -> str needs { Vault, st
     }
     let c = all[all.len() - 1].clone()
     let (three, mean) = c.sum()
-    out.push("<div class=\"pair\"><section>${grid_picture(c, plan.place.name)}<p class=\"soft\" style=\"margin-top:10px\">Your business is in the middle, and north is up. Every drop is a point where somebody searches for “${esc(name)}”, with your place there. ${ago(v.ask.now - c.at)}</p></section><div class=\"stack\"><div class=\"figures\">${figure("${show_num(three.round())}%", "of the points have you in the first three")}${figure(if mean > 0.0 { digits(mean, 1) } else { "none" }, "is your average place")}</div>")
+    out.push("<div class=\"pair\"><section>${grid_picture(c, plan.place.name)}<p class=\"soft\" style=\"margin-top:10px\">Your business is in the middle, and north is up. Every drop is a point where somebody searches for “${esc(name)}”, with your place there. ${ago(v.ask.now - c.at)}</p>${grid_list(c)}</section><div class=\"stack\"><div class=\"figures\">${figure("${show_num(three.round())}%", "of the points have you in the first three")}${figure(if mean > 0.0 { digits(mean, 1) } else { "none" }, "is your average place")}</div>")
     if all.len() > 2 {
         let line = Series { unit: "% of the points" }
         for i in 0..all.len() {
