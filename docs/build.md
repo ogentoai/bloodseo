@@ -44,6 +44,17 @@ cd tools && npm install && node assets.mjs
 
 `node docs.mjs` writes the list of tools in these docs, and `node pictures.mjs ../bloodseo` takes the pictures.
 
+## The film
+
+[`film`](../film) makes it: the drawings, the blood and the sound. It needs Node, ffmpeg, and Python with numpy, scipy and Pillow. First take the pictures from a running demo, with the key that it shows:
+
+```bash
+cd film && npm install
+node shoot.mjs http://localhost:7778 key_… && node name.mjs && python3 blood.py all
+node timing.mjs > timing.json && python3 sound.py
+node render.mjs film.mp4 5 9
+```
+
 ## Next to OpenSEO
 
 The table in the README is from 31 December 2026, on a Mac with an M1 Max. OpenSEO 0.1.38 ran as [its Docker guide](https://github.com/every-app/open-seo/blob/main/docs/SELF_HOSTING_DOCKER.md) says, with `deploy/standalone/compose.yaml` and its telemetry off.

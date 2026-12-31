@@ -5,7 +5,7 @@ Blood SEO itself is under the MIT license, in `LICENSE`. These parts are packed 
 | Part | What it does here | License |
 |---|---|---|
 | [OpenSEO](https://github.com/every-app/open-seo) 0.1.38 | The names and inputs of the tools for agents, and the skills, which are adapted from its skills | MIT |
-| [Gabarito](https://github.com/naipefoundry/gabarito) | The font of the pages | SIL Open Font License 1.1 |
+| [Gabarito](https://github.com/naipefoundry/gabarito) | The font of the pages and the film | SIL Open Font License 1.1 |
 | [Blood](https://github.com/anomalyco/blood) 0.0.28 | The language, its library, and its `http`, `tls` and `html` packages | MIT |
 
 Blood SEO isn't made by OpenSEO, and OpenSEO has nothing to do with it. The data comes from [treg](https://treg.to) and is not in here.

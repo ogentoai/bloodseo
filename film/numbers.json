@@ -1,0 +1,17 @@
+{
+  "openseo": "259 MB",
+  "openseo_mb": 259,
+  "containers": ["storage", "runtime", "crawl-gateway", "web"],
+  "ours": "3 MB",
+  "ours_mb": 2.86,
+  "openseo_ready_s": 14,
+  "ours_ready_s": 0.03,
+  "sooner": "400x faster",
+  "ready_note": "From the start to the first page, on the same Mac. 31 Dec 2026.",
+  "openseo_memory_mb": 830,
+  "ours_memory": "6 MB",
+  "ours_memory_mb": 6,
+  "less": "130x",
+  "memory_note": ["Same Mac, 31 Dec 2026.", "OpenSEO also has accounts for a team."],
+  "tools": 106
+}

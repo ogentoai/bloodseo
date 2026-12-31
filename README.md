@@ -11,6 +11,8 @@ Blood SEO is [OpenSEO](https://github.com/every-app/open-seo), rebuilt. It has t
 - Read what ChatGPT, Gemini, Claude, Perplexity and Google's AI say about you.
 - See how you do on Google Maps, from every corner of your town.
 
+[![Watch the film: Blood SEO, in blood](docs/play.jpg)](https://ogentoai.github.io/bloodseo/)
+
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/overview-dark.png"><img src="docs/overview.png" alt="The overview of a made-up shop. Its places in Google are drips of blood: the shorter a drip, the higher the shop"></picture>
 
 > All-in-one SEO tool for you and your AI agent. [Connect your agent](docs/ai-agents.md) and ask:
