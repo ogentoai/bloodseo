@@ -261,6 +261,8 @@ pub fn let_go(q: Question) needs { Vault } {
     if Vault.read(OPEN).contains(name) { let _: Option<()> = try change<Vec<Open>, ()>(OPEN, [], { mut all => all.retain({ x => x.name != name }) }) }
 }
 
+pub fn not_there(name: str) -> str { "DataForSEO doesn't follow $name for this, so nothing was asked. What does work there: ideas for keywords and how often they are searched, rankings of your own keywords, links, audits, AI answers and Google Maps." }
+
 /// The country of a question, if DataForSEO has no answers about it. It has ideas for keywords and rankings of whole
 /// websites for the larger countries only.
 priv fn too_small(q: Question) -> Option<str> {
@@ -276,7 +278,7 @@ priv fn too_small(q: Question) -> Option<str> {
 pub fn ask(q: Question) -> Answered needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
     let now = now_ms()
     if fresh(q, now) is .Some(a) { return a }
-    if too_small(q) is .Some(name) { fail NoAnswer.Refused { why: "DataForSEO doesn't follow $name for this, so nothing was asked. What does work there: ideas for keywords and how often they are searched, rankings of your own keywords, links, audits, AI answers and Google Maps." } }
+    if too_small(q) is .Some(name) { fail NoAnswer.Refused { why: not_there(name) } }
     let price = q.cost()
     let label = ""
     let before = false

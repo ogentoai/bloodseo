@@ -61,7 +61,7 @@ priv fn next_steps(v: View, r: Found<Ranked>, rivals: Vec<Rival>, done: Vec<Audi
     if done.len() > 0 {
         let a = done[done.len() - 1].clone()
         if a.counts[0] > 0 { out.push(("${v.to("/audit")}?id=${a.id}", "Repair ${count_of(a.counts[0], "serious problem", "serious problems")}", "The audit found them on your website.")) }
-    } else { out.push((v.to("/audit"), "Let Blood SEO read your website", "It looks for 32 things that can be wrong. That is free.")) }
+    } else if audits(v.p).len() == 0 { out.push((v.to("/audit"), "Let Blood SEO read your website", "It looks for 32 things that can be wrong. That is free.")) }
     let near = [x.clone() for x in r.rows if x.place >= 4 && x.place <= 15 && (x.w.volume ?? 0.0) >= 100.0]
     near.sort_by({ a, b => if (a.w.volume ?? 0.0) > (b.w.volume ?? 0.0) { .Less } else { .Greater } })
     if near.len() > 0 { out.push(("${v.to("/keyword")}?q=${encode(near[0].w.word)}", "Move up for “${esc(clip(near[0].w.word, 50))}”", "You are ${nth(near[0].place)}, and it is searched ${show_volume(near[0].w.volume)} times a month.")) }

@@ -57,6 +57,7 @@ pub fn sites_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock
     let site = a.site.clone()
     let mine = is_on(site, v.p.site)
     if tab == "compare" && mine { tab = "" }
+    if !country(m.country).full { return v.page(site, "/sites", "<div class=\"top\"><h1>${esc(clip(a.name(), 80))}</h1><a class=\"more\" href=\"${v.to("/links")}?q=${encode(q)}\">Who links to it</a></div><p class=\"say\">${esc(not_there(country(m.country).name))}</p>") }
     let list = site_questions(tab, a, m, v)
     let query = "q=${encode(q)}&scope=${encode(v.ask.get("scope"))}${market_query(m)}&tab=$tab&by=${v.ask.get("by")}&has=${encode(v.ask.get("has"))}&best=${v.ask.get("best")}&worst=${v.ask.get("worst")}&least=${v.ask.get("least")}&both=${v.ask.get("both")}"
     let bad: Option<str> = .None
