@@ -1,0 +1,203 @@
+/// The pages people see. They are made here and sent whole, so they work without any script.
+namespace bloodseo
+
+priv fn wordmark() -> str { "<svg viewBox=\"3 -71 446 73\" role=\"img\" aria-label=\"Blood SEO\"><path d=\"$NAME_PATH\"/></svg>" }
+
+/// Who looks, and at which project.
+pub struct View { pub ask: Ask, pub p: Project, pub demo: bool = false }
+
+/// The address of a page of this project.
+pub fn View.to(v: View, path: str) -> str { "/${v.p.id}$path" }
+
+const MENU: [(str, str); 14] = [
+    ("", "Overview"), ("-", ""), ("/keywords", "Keywords"), ("/saved", "Saved"), ("/rankings", "Rankings"), ("-", ""), ("/sites", "Competitors"), ("/links", "Links"), ("-", ""),
+    ("/audit", "Site audit"), ("/ai", "AI answers"), ("/local", "Google Maps"), ("-", ""), ("/reports", "Reports"),
+]
+
+pub fn View.page(v: View, title: str, here: str, body: str) -> http.Response needs { Vault } {
+    let nav = "<details class=\"which\"><summary><span>${esc(v.p.name)}</span></summary>"
+    for o in projects() { if !o.archived && o.id != v.p.id { nav.push("<a href=\"/${o.id}\">${esc(o.name)}</a>") } }
+    nav.push("<a href=\"/${v.p.id}/project\">Change this project</a><a href=\"/new\">New project</a></details>")
+    for (to, name) in MENU { nav.push(if to == "-" { "<hr>" } else { menu_link(v.to(to), name, to == here) }) }
+    nav.push("<hr>${menu_link("/costs", "Costs", false)}${menu_link("/setup", "Set up", false)}")
+    framed(title, nav, body, v.demo, v.ask.now)
+}
+
+priv fn menu_link(to: str, name: str, here: bool) -> str { "<a class=\"to\" href=\"$to\"${if here { " aria-current=\"page\"" } else { "" }}>$name</a>" }
+
+/// Pages about everything, such as the costs.
+pub fn plain_page(title: str, here: str, body: str, demo: bool, now: i64) -> http.Response needs { Vault } {
+    let nav = ""
+    let all = [p.clone() for p in projects() if !p.archived]
+    for p in all { nav.push(menu_link("/${p.id}", esc(p.name), false)) }
+    nav.push("${menu_link("/new", "New project", here == "/new")}<hr>${menu_link("/costs", "Costs", here == "/costs")}${menu_link("/setup", "Set up", here == "/setup")}")
+    framed(title, nav, body, demo, now)
+}
+
+priv fn framed(title: str, nav: str, body: str, demo: bool, now: i64) -> http.Response needs { Vault } {
+    let rest = if demo { "This is the demo. The shop and all numbers are made up." } else { "<a href=\"/costs\">${dollars(spent_today(now))}</a> spent today" }
+    whole(title, "<nav><a class=\"mark\" href=\"/\"><img src=\"/icon.svg\" alt=\"\">${wordmark()}</a>$nav<p class=\"rest\">$rest</p></nav><main>$body</main>")
+}
+
+priv fn whole(title: str, body: str) -> http.Response {
+    let text = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>${esc(title)}, Blood SEO</title><link rel=\"icon\" href=\"/icon.svg\"><link rel=\"stylesheet\" href=\"/_/$ASSETS/app.css\"><script defer src=\"/_/$ASSETS/app.js\"></script><body>$body</body></html>"
+    secured(http.Response.text(200, text).with_content_type("text/html; charset=utf-8"))
+}
+
+/// Pages show text from other websites. Even if some of it got through as code, it couldn't run.
+pub fn secured(move r: http.Response) -> http.Response {
+    r.with_added_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+        .with_added_header("X-Content-Type-Options", "nosniff").with_added_header("Referrer-Policy", "no-referrer").with_added_header("Cache-Control", "no-store")
+}
+
+pub fn login_page(wrong: bool) -> http.Response {
+    whole("Sign in", "<div class=\"gate\"><form method=\"post\"><div class=\"mark\"><img src=\"/icon.svg\" alt=\"\">${wordmark()}</div><label for=\"key\">Your key. The server printed it when it started, and it is in <code>settings.json</code>.</label><input id=\"key\" name=\"key\" type=\"password\" autocomplete=\"current-password\" autofocus required>${if wrong { "<p class=\"wrong\">That isn't the key.</p>" } else { "" }}<button>Sign in</button></form></div>")
+}
+
+pub fn with_status(move r: http.Response, status: u16) -> http.Response {
+    r.status = status
+    r
+}
+
+pub fn page_answer(ask: Ask) -> http.Response needs { Vault, Source, Web, http.Client, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let demo = Source.is_demo()
+    let parts = [x.clone() for x in ask.path.split("/") if x.len() > 0]
+    if parts.len() == 0 {
+        let all = [p.id for p in projects() if !p.archived]
+        return see_other(if all.len() > 0 { "/${all[0]}" } else { "/new" })
+    }
+    match parts[0] {
+        "new" => return new_project_page(ask, demo)
+        "costs" => return costs_page(ask, demo)
+        "setup" => return setup_page(ask, demo)
+        "logout" => return see_other("/login").with_added_header("Set-Cookie", "$COOKIE; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+        _ => {}
+    }
+    let id: u64 = std.num.parse_u64(parts[0]) ?? 0
+    let .Some(p) = project(id) else { return missing(demo, ask.now) }
+    let v = View { ask: ask.clone(), p, demo }
+    match if parts.len() > 1 { parts[1].clone() } else { "" } {
+        "" => overview(v)
+        "keywords" => keywords_page(v)
+        "keyword" => keyword_page(v)
+        "saved" => saved_page(v)
+        "sites" => sites_page(v)
+        "links" => links_page(v)
+        "audit" => audit_page(v)
+        "project" => project_page(v)
+        _ => missing(demo, v.ask.now)
+    }
+}
+
+priv fn missing(demo: bool, now: i64) -> http.Response needs { Vault } {
+    with_status(plain_page("Not found", "", "<div class=\"stack\"><h1>There is no such page</h1><p><a class=\"button\" href=\"/\">Go to the overview</a></p></div>", demo, now), 404)
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Parts of pages
+
+/// A button that costs money, with the price on it.
+pub fn pay(label: str, price: f64) -> str { "<button class=\"pay\">${esc(label)}<span>${about(price)}</span></button>" }
+
+/// A price as people say it.
+pub fn about(price: f64) -> str { if price < 0.0005 { "free" } else { dollars(price) } }
+
+pub fn no_answer(e: Option<str>) -> str { if e is .Some(why) { "<p class=\"wrong\">${esc(why)}</p>" } else { "" } }
+
+/// When something was asked.
+pub fn asked_at(at: i64, now: i64) -> str { "<span class=\"soft\">Asked ${ago(now - at)}</span>" }
+
+pub fn hidden(name: str, value: str) -> str { "<input type=\"hidden\" name=\"$name\" value=\"${esc(value)}\">" }
+
+pub fn option(value: str, name: str, on: bool) -> str { "<option value=\"${esc(value)}\"${if on { " selected" } else { "" }}>${esc(name)}</option>" }
+
+pub fn choose(name: str, label: str, options: Vec<(str, str)>, now: str) -> str {
+    "<select name=\"$name\" aria-label=\"${esc(label)}\">${std.text.join([option(o.0, o.1, o.0 == now) for o in options], "")}</select>"
+}
+
+/// Where and in which language.
+pub fn choose_market(m: Market) -> str {
+    "${choose("country", "Country", [("${c.code}", c.name.clone()) for c in countries() if c.full || c.code == m.country], "${m.country}")}${choose("lang", "Language", [(l.0.clone(), l.1.clone()) for l in LANGUAGES], m.lang)}"
+}
+
+/// The market that a form or an address names, and else the one of the project.
+pub fn View.market(v: View) -> Market {
+    let code = v.ask.num("country", 0)
+    if code == 0 { return v.p.market.clone() }
+    let lang = v.ask.get("lang")
+    Market { country: code, lang: if LANGUAGES.any({ l => l.0 == lang }) { lang } else { country(code).lang }, place: v.ask.get("place") }
+}
+
+pub fn market_query(m: Market) -> str { "&country=${m.country}&lang=${m.lang}${if m.place.len() > 0 { "&place=${encode(m.place)}" } else { "" }}" }
+
+pub fn show_volume(x: Option<f64>) -> str { if x is .Some(n) { short(n) } else { "<span class=\"soft\">unknown</span>" } }
+
+/// How hard a keyword is, as a number and a tube.
+pub fn vial(x: Option<f64>) -> str { if x is .Some(n) { "${show_num(n.round())}<span class=\"vial\" style=\"--k:${show_num(std.f64.clamp(n, 0.0, 100.0))}%\"></span>" } else { "" } }
+
+pub fn show_cpc(x: Option<f64>) -> str { if x is .Some(n) { dollars(n) } else { "" } }
+
+pub fn intent_says(i: str) -> str { match i { "transactional" => "Buy", "commercial" => "Compare", "navigational" => "Find a site", "informational" => "Know", _ => "" } }
+
+/// 1st, 2nd, 3rd, 4th.
+pub fn nth(n: u64) -> str { "$n${if n % 100 / 10 == 1 { "th" } else { match n % 10 { 1 => "st", 2 => "nd", 3 => "rd", _ => "th" } }}" }
+
+/// How many places something went up or down.
+pub fn moved(place: u64, was: u64) -> str {
+    if was == 0 || place == 0 || was == place { return "" }
+    if place < was { "<span class=\"up\">+${was - place}</span>" } else { "<span class=\"down\">-${place - was}</span>" }
+}
+
+pub fn figure(n: str, name: str) -> str { "<div class=\"figure\"><b>$n</b><span>$name</span></div>" }
+
+pub fn tabs(list: Vec<(str, str)>, here: str) -> str { "<div class=\"tabs\">${std.text.join(["<a href=\"${esc(t.0)}\"${if t.1 == here { " aria-current=\"true\"" } else { "" }}>${esc(t.1)}</a>" for t in list], "")}</div>" }
+
+/// The part of an address after the website.
+pub fn path_of(url: str) -> str {
+    let home = origin_of(url)
+    if home.len() == 0 || url.len() <= home.len() { return if home.len() > 0 { "/" } else { url.clone() } }
+    url[home.len()..].clone()
+}
+
+/// A link out of here. Only addresses of the web become one.
+pub fn link_out(url: str, words: str) -> str { if url.starts_with("https://") || url.starts_with("http://") { "<a href=\"${esc(url)}\" rel=\"noreferrer noopener\" target=\"_blank\">${esc(words)}</a>" } else { esc(words) } }
+
+/// Places in groups, as a bar with names under it.
+pub fn places_bar(s: Standing) -> str {
+    if s.places.len() < 5 || s.words <= 0.0 { return "" }
+    let names = ["First place", "2 and 3", "4 to 10", "11 to 20", "Lower"]
+    "<div><div class=\"places\">${std.text.join(["<i style=\"--n:${show_num(n)}\"></i>" for n in s.places], "")}</div><p class=\"keys\">${std.text.join(["<span><i></i>${names[i]} <b>${short(s.places[i])}</b></span>" for i in 0..5u64], "")}</p></div>"
+}
+
+/// One drip for every keyword: how far down it runs is how low the page is. `was` is where it was before.
+pub struct Drip { pub name: str, pub place: u64, pub was: u64 = 0, pub volume: f64 = 0.0, pub to: str = "" }
+
+/// Where a place is between the edge and the bottom. The first places are further apart, as they matter more.
+priv fn drop_to(place: u64) -> f64 { 5.0 + std.f64.log10(std.num.clamp(place, 1, 100).to_f64()) * 46.0 }
+
+pub fn drips(list: Vec<Drip>) -> str {
+    let all: Vec<Drip> = [d.clone() for d in list if d.place > 0]
+    if all.len() == 0 { return "" }
+    all.sort_by({ a, b => if a.volume > b.volume { .Less } else if a.volume < b.volume { .Greater } else { .Equal } })
+    if all.len() > 40 { all.truncate(40) }
+    let most: f64 = 1.0
+    for d in all { most = std.f64.max(most, d.volume) }
+    let out = "<figure class=\"drips\" style=\"margin-block:0\" role=\"img\" aria-label=\"Places in Google of ${all.len()} keywords. The table has the numbers.\">"
+    for n in [1u64, 3, 10, 20, 50] { out.push("<div class=\"rule\" style=\"top:calc(14px + (100% - 14px) * ${digits(drop_to(n) / 100.0, 3)})\"><span>${nth(n)}</span></div>") }
+    out.push("<div class=\"edge\"></div><ol>")
+    for d in all {
+        let w = 9.0 + std.f64.sqrt(d.volume / most) * 21.0
+        let trail = if d.was > d.place { "<i style=\"--was:${digits(drop_to(d.was), 1)}%\"></i>" } else { "" }
+        let story = if d.was == 0 { "" } else if d.was == d.place { ", as before" } else { ", was ${nth(d.was)}" }
+        out.push("<li style=\"--w:${digits(w, 0)}px\">$trail<a href=\"${esc(d.to)}\" style=\"--h:${digits(drop_to(d.place), 1)}%\" data-tip=\"${esc("${d.name}\n${nth(d.place)}$story\n${if d.volume > 0.0 { "${short(d.volume)} searches a month" } else { "" }}")}\" aria-label=\"${esc("${d.name}: ${nth(d.place)}")}\"></a></li>")
+    }
+    out.push("</ol></figure>")
+    out
+}
+
+/// A drop that is as full as a website is healthy.
+pub fn drop(score: f64) -> str {
+    let y = 74.0 - std.f64.clamp(score, 0.0, 100.0) * 0.72
+    let shape = "M30 2C30 2 4 29 4 46a26 26 0 0 0 52 0C56 29 30 2 30 2Z"
+    "<svg class=\"drop\" viewBox=\"0 0 60 74\" aria-hidden=\"true\"><clipPath id=\"drop\"><path d=\"$shape\"/></clipPath><path class=\"glass\" d=\"$shape\"/><path class=\"in\" clip-path=\"url(#drop)\" d=\"M0 ${digits(y, 1)}c10-3.500 20-3.500 30 0s20 3.500 30 0V74H0Z\"/></svg>"
+}

@@ -1,0 +1,18 @@
+/// Blood SEO: keywords, rankings, competitors, backlinks, site audits and AI answers in one program.
+/// Its data comes from treg.to, and it keeps everything in one folder.
+Package {
+    name: "bloodseo"
+    version: "0.1.0"
+    toolchain: "0.0.28"
+    src: "src"
+    entry: "bloodseo.main"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "html", source: .Blood }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+}

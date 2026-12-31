@@ -1,0 +1,116 @@
+/// Asking other computers. What goes out with a token goes through curl if this computer has it, because the TLS of
+/// Blood itself is new and nobody has checked it yet.
+namespace bloodseo
+
+pub struct Letter {
+    pub method: str = "GET"
+    pub url: str
+    pub headers: Vec<(str, str)> = []
+    pub body: str = ""
+    /// After so many seconds we give up.
+    pub secs: u64 = 60
+}
+
+pub struct Back {
+    pub status: u64
+    pub headers: Vec<(str, str)> = []
+    pub body: str = ""
+}
+
+pub struct Unreachable { pub why: str }
+
+pub fn Back.header(b: Back, name: str) -> str {
+    for (k, v) in b.headers { if k == name { return v.clone() } }
+    ""
+}
+
+pub shareable service Web { fn send(l: Letter) -> Back fails { Unreachable } }
+
+/// Between double quotes in a file with settings for curl.
+priv fn curl_quote(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")}\"" }
+
+/// Everything goes to curl through a pipe, so that no other user of this computer can see it in the list of programs.
+priv fn curl_settings(l: Letter) -> str {
+    let out = "url = ${curl_quote(l.url)}\nrequest = ${curl_quote(l.method)}\nsilent\nshow-error\ninclude\nmax-time = ${l.secs}\nconnect-timeout = 15\nproto = \"=https,http\"\n"
+    for (k, v) in l.headers { out.push("header = ${curl_quote("$k: $v")}\n") }
+    if l.body.len() > 0 { out.push("header = \"Expect:\"\ndata-binary = ${curl_quote(l.body)}\n") }
+    out
+}
+
+/// Takes apart what curl shows: a status, headers, an empty line and the rest.
+priv fn read_back(text: str) -> Option<Back> {
+    let rest = text.clone()
+    loop {
+        if !rest.starts_with("HTTP/") { return .None }
+        let end: u64 = rest.find("\r\n\r\n") ?? return .None
+        let head = rest[0..end].clone()
+        let body = rest[end + 4..].clone()
+        let lines = head.split("\r\n")
+        let words = lines[0].split(" ")
+        let status: u64 = std.num.parse_u64(if words.len() > 1 { words[1].clone() } else { "" }) ?? return .None
+        // Before the answer itself there can be others, such as "go on".
+        if status < 200 || (body.starts_with("HTTP/") && status == 200 && lines[0].contains("established")) {
+            rest = body
+            continue
+        }
+        let b = Back { status, body }
+        for i in 1..lines.len() {
+            let cut: Option<u64> = try lines[i].find(":")
+            if cut is .Some(k) { b.headers.push((lines[i][0..k].lower(), lines[i][k + 1..].trim())) }
+        }
+        return .Some(b)
+    }
+}
+
+pub fn has_curl() -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("curl")
+    cmd.args = ["--version"]
+    let r: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
+    if r is .Some(o) { o.status == .Code { code: 0 } } else { false }
+}
+
+pub layer Web.Curl: Web needs { std.sys.Process } {
+    fn send(l: Letter) -> Back fails { Unreachable } {
+        let cmd = std.sys.command("curl")
+        cmd.args = ["-q", "-K", "-"]
+        let out: std.sys.Output = try {
+            let c = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+            c.write_all(std.bytes.of_str(curl_settings(l))) ?? ()
+            c.close_stdin()
+            c.close()?
+        } catch { std.sys.IoError { .. } => fail Unreachable { why: "curl didn't start" } }
+        let b: Option<Back> = read_back(out.stdout)
+        b ?? fail Unreachable { why: if out.stderr.trim().len() > 0 { out.stderr.trim().replace("curl: ", "") } else { "There was no answer" } }
+    }
+}
+
+/// Without curl. It only speaks TLS 1.3.
+pub layer Web.Own: Web needs { http.Client } {
+    fn send(l: Letter) -> Back fails { Unreachable } {
+        let method: http.Method = match l.method { "POST" => .Post, "PUT" => .Put, "DELETE" => .Delete, _ => .Get }
+        let r = http.ClientRequest.new(method, l.url)
+        for (k, v) in l.headers {
+            let more: Option<http.ClientRequest> = try r.with_added_header(k, v)
+            r = more ?? fail Unreachable { why: "The question couldn't be written down" }
+        }
+        if l.body.len() > 0 { r = r.with_bytes_body(std.bytes.of_str(l.body)) }
+        r = r.with_timeout(http.ClientTimeout { connect_ms: 15_000, headers_ms: l.secs * 1000, total_ms: l.secs * 1000, idle_ms: l.secs * 1000 })
+        let got: Result<http.ClientResponse, http.ClientError> = try http.Client.execute(r.with_max_response_bytes(256 * 1024 * 1024))
+        match got {
+            .Ok(x) => {
+                let b = Back { status: x.status.to_u64(), body: std.text.from_utf8_lossy(x.body) }
+                for name in ["content-type", "x-treg-cost-micro", "x-treg-call-id", "x-treg-error", "x-treg-cache", "x-treg-result-state", "retry-after"] {
+                    if x.header(name) is .Some(v) { b.headers.push((name.clone(), v)) }
+                }
+                b
+            }
+            .Err(e) => fail Unreachable { why: e.describe() }
+        }
+    }
+}
+
+test "curl's answers are taken apart" {
+    let b = read_back("HTTP/1.1 100 Continue\r\n\r\nHTTP/2 402 \r\nX-Treg-Error: 1\r\ncontent-type: application/json\r\n\r\n{\"detail\":\"empty\"}") ?? Back { status: 0 }
+    assert b.status == 402 && b.header("x-treg-error") == "1" && b.body == "{\"detail\":\"empty\"}"
+    assert read_back("nothing") is .None && curl_quote("a\"b\\c\nd") == "\"a\\\"b\\\\c\\nd\""
+}

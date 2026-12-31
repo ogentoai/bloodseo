@@ -1,0 +1,127 @@
+/// Who links to a website, and with which words.
+namespace bloodseo
+
+const LINK_TABS: [(str, str); 5] = [("", "Overview"), ("sites", "Websites"), ("list", "Links"), ("pages", "Linked pages"), ("words", "Words")]
+
+priv fn link_questions(tab: str, q: str, v: View) -> Vec<Question> {
+    match tab {
+        "sites" => [link_sites_question(q, ROWS, 0)]
+        "list" => [link_list_question(q, ROWS, 0, v.ask.get("all") != "1", v.ask.get("broken") == "1")]
+        "pages" => [linked_pages_question(q, ROWS)]
+        "words" => [anchors_question(q, ROWS)]
+        _ => [links_question(q), links_past_question(q, v.ask.now), link_list_question(q, ROWS, 0, true, false)]
+    }
+}
+
+pub fn links_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
+    let q = target_of(v.ask.get("q"))
+    if q.len() == 0 { q = v.p.site.clone() }
+    let tab = v.ask.get("tab")
+    let list = link_questions(tab, q, v)
+    let here = "${v.to("/links")}?q=${encode(q)}"
+    let query = "$here&tab=$tab&all=${v.ask.get("all")}&broken=${v.ask.get("broken")}"
+    let bad: Option<str> = .None
+    if v.ask.post {
+        bad = ask_together(list, v.ask.get("again") == "1")
+        if bad is .None { return see_other(query) }
+    }
+    let name = "Overview"
+    for (k, n) in LINK_TABS { if k == tab { name = n.clone() } }
+    let out = "<div class=\"top\"><h1>Links to ${esc(clip(q, 70))}</h1><form class=\"line\"><input name=\"q\" placeholder=\"Another website\" aria-label=\"Another website\" required><button class=\"quiet\">Look</button></form></div><div style=\"margin-bottom:22px\">${tabs([("$here&tab=${t.0}", t.1.clone()) for t in LINK_TABS], name)}</div>${no_answer(bad)}"
+    let answers: Vec<Answered> = []
+    let price: f64 = 0.0
+    for x in list { if known(x) is .Some(a) { answers.push(a) } else { price += x.cost() } }
+    let ready = answers.len() == list.len()
+    if ready {
+        price = 0.0
+        for x in list { price += x.cost() }
+        out.push(match tab {
+            "sites" => link_sites_part(v, read_link_sites(answers[0].json))
+            "list" => link_list_part(v, q, read_link_list(answers[0].json), here)
+            "pages" => link_groups_part(read_link_groups(answers[0].json), true)
+            "words" => link_groups_part(read_link_groups(answers[0].json), false)
+            _ => link_sum_part(v, q, read_links(answers[0].json), read_links_past(answers[1].json), read_link_list(answers[2].json), here)
+        })
+    }
+    if !ready || v.ask.now - answers[0].at > DAY_MS { out.push("<form method=\"post\" action=\"${esc(query)}\" class=\"line\" style=\"margin-top:22px\">${hidden("again", if ready { "1" } else { "0" })}${pay(if ready { "Ask again" } else { "Look it up" }, price)}${if ready { asked_at(answers[0].at, v.ask.now) } else { "" }}</form>") }
+    v.page("Links", "/links", out)
+}
+
+priv fn link_sum_part(v: View, q: str, s: LinkSum, past: Vec<LinkMonth>, list: Found<Link>, here: str) -> str {
+    if s.links == 0.0 { return "<p class=\"say\">Nobody links to this website yet, as far as DataForSEO knows.</p>" }
+    let out = "<div class=\"stack\"><div class=\"figures\">${figure(show_num(s.rank.round()), "of 100 for its weight")}${figure(short(s.sites), "websites link to it")}${figure(short(s.links), "links in total")}${figure("${show_num(s.spam.round())}%", "looks like spam")}${if s.broken > 0.0 { "<a class=\"figure\" href=\"${esc("$here&tab=list&all=1&broken=1")}\"><b class=\"down\">${short(s.broken)}</b><span>links go to a page that is gone</span></a>" } else { "" }}</div>"
+    out.push("<section><header><h2>Where the links come from and go to</h2><a href=\"${esc("$here&tab=list")}\">All links</a></header>${veins(list.rows)}</section>")
+    if past.len() > 1 {
+        let line = Series { unit: "websites" }
+        for i in 0..past.len() {
+            line.values.push(past[i].sites)
+            let c = Civil.of(past[i].at)
+            line.labels.push("${month_name(c.month)} ${c.year}")
+            if i % 3 == 0 || i + 1 == past.len() { line.marks.push((i, month_name(c.month))) }
+        }
+        out.push("<section><header><h2>Websites that link to it, in the past year</h2></header>${line_chart(line)}</section>")
+    }
+    out.push("<div class=\"halves\">")
+    for (title, rows) in [("Kinds of links", s.kinds.clone()), ("Countries", s.countries.clone())] {
+        if rows.len() == 0 { continue }
+        let most = rows[0].1
+        out.push("<section><header><h2>$title</h2></header><ul class=\"rows\">")
+        for i in 0..std.num.min(rows.len(), 6) { out.push("<li><span class=\"row\" style=\"--w:${digits(rows[i].1 / most * 100.0, 1)}%\"><span>${esc(extra_name(rows[i].0))}</span><b>${short(rows[i].1)}</b></span></li>") }
+        out.push("</ul></section>")
+    }
+    out.push("</div></div>")
+    out
+}
+
+/// The strongest links as veins: from the website on the left to the page on the right.
+priv fn veins(list: Vec<Link>) -> str {
+    let from: Vec<Link> = []
+    for l in list { if from.len() < 12 && !from.any({ x => x.site == l.site }) { from.push(l.clone()) } }
+    let to: Vec<str> = []
+    for l in from {
+        let page = path_of(l.to)
+        if !to.contains(page) && to.len() < 8 { to.push(page) }
+    }
+    // What doesn't fit goes to one end together.
+    let rest = from.any({ l => !to.contains(path_of(l.to)) })
+    if rest { to.push("Other pages") }
+    let high = from.len() * 28
+    let left = ""
+    let paths = ""
+    for i in 0..from.len() {
+        let l = from[i].clone()
+        left.push("<li>${link_out(l.from, l.site)}</li>")
+        let page = path_of(l.to)
+        let k = to.len() - 1
+        for n in 0..to.len() { if to[n] == page { k = n } }
+        let y0 = i.to_f64() * 28.0 + 14.0
+        let y1 = (k.to_f64() + 0.5) * high.to_f64() / to.len().to_f64()
+        let wide = 1.5 + std.f64.pow(std.f64.max(l.rank, 1.0) / 100.0, 1.4) * 15.0
+        paths.push("<path${if l.follow { "" } else { " class=\"quiet\"" }} style=\"stroke-width:${digits(wide, 1)}px\" d=\"M5 ${digits(y0, 1)}C50 ${digits(y0, 1)} 50 ${digits(y1, 1)} 95 ${digits(y1, 1)}\" data-tip=\"${esc("${l.site}\n${show_num(l.rank)} of 100 for its weight\n${if l.follow { "“${clip(l.anchor, 50)}”" } else { "It asks Google not to follow it" }}")}\"/>")
+    }
+    "<div class=\"veins\" role=\"img\" aria-label=\"The ${from.len()} heaviest links\"><ol style=\"height:${high}px\">$left</ol><svg viewBox=\"0 0 100 $high\" preserveAspectRatio=\"none\" style=\"height:${high}px\">$paths</svg><ol style=\"height:${high}px\">${std.text.join(["<li>${esc(clip(p, 40))}</li>" for p in to], "")}</ol></div><p class=\"soft\" style=\"margin-top:8px\">The thicker a vein, the more weight the website has. Pale ones ask Google not to follow them.</p>"
+}
+
+priv fn link_sites_part(v: View, r: Found<LinkSite>) -> str {
+    let out = "<div class=\"scroll\"><table class=\"table\"><thead><tr><th>Website</th><th class=\"n\">Weight</th><th class=\"n\">Links</th><th class=\"n wide\">Looks like spam</th><th class=\"wide\">Since</th></tr></thead><tbody>"
+    for x in r.rows { out.push("<tr><td><a href=\"${v.to("/sites")}?q=${encode(x.site)}\">${esc(x.site)}</a></td><td class=\"n\">${vial(.Some(x.rank))}</td><td class=\"n\">${short(x.links)}</td><td class=\"n wide\">${if x.spam >= 50.0 { "<span class=\"down\">${show_num(x.spam)}%</span>" } else { "${show_num(x.spam)}%" }}</td><td class=\"t wide\">${if read_time(x.first) is .Some(t) { day_name(t, v.ask.now) } else { "" }}</td></tr>") }
+    out.push("</tbody></table></div><p class=\"soft\" style=\"margin-top:12px\">${count_of(r.rows.len(), "website", "websites")} of ${with_commas(r.total)}</p>")
+    out
+}
+
+priv fn link_list_part(v: View, _q: str, r: Found<Link>, here: str) -> str {
+    let which = if v.ask.get("broken") == "1" { "To pages that are gone" } else if v.ask.get("all") == "1" { "All of them" } else { "One from each website" }
+    let out = "<div style=\"margin-bottom:16px\">${tabs([("$here&tab=list", "One from each website"), ("$here&tab=list&all=1", "All of them"), ("$here&tab=list&all=1&broken=1", "To pages that are gone")], which)}</div>"
+    if r.rows.len() == 0 { return "$out<p class=\"say\">There are none.</p>" }
+    out.push("<div class=\"scroll\"><table class=\"table\"><thead><tr><th>From</th><th>Words</th><th class=\"wide\">To</th><th class=\"n\">Weight</th><th class=\"wide\">Since</th></tr></thead><tbody>")
+    for l in r.rows { out.push("<tr><td>${link_out(l.from, if l.title.len() > 0 { clip(l.title, 80) } else { l.site.clone() })}<br><span class=\"small\">${esc(l.site)}</span></td><td>${esc(clip(l.anchor, 70))}${if l.follow { "" } else { " <span class=\"tag\">nofollow</span>" }}${if l.fresh { " <span class=\"tag\">new</span>" } else { "" }}</td><td class=\"wide small\">${esc(clip(path_of(l.to), 50))}${if l.broken { " <span class=\"tag\">gone</span>" } else { "" }}</td><td class=\"n\">${vial(.Some(l.rank))}</td><td class=\"t wide\">${if read_time(l.first) is .Some(t) { day_name(t, v.ask.now) } else { "" }}</td></tr>") }
+    out.push("</tbody></table></div><p class=\"soft\" style=\"margin-top:12px\">${count_of(r.rows.len(), "link", "links")} of ${with_commas(r.total)}</p>")
+    out
+}
+
+priv fn link_groups_part(r: Found<LinkGroup>, pages: bool) -> str {
+    let out = "<div class=\"scroll\"><table class=\"table\"><thead><tr><th>${if pages { "Page" } else { "Words" }}</th><th class=\"n\">Websites</th><th class=\"n\">Links</th></tr></thead><tbody>"
+    for g in r.rows { out.push("<tr><td>${if pages { link_out(g.name, clip(path_of(g.name), 100)) } else if g.name.len() > 0 { esc(clip(g.name, 120)) } else { "<span class=\"soft\">no words, such as a picture</span>" }}${if pages && g.broken > 0.0 { " <span class=\"tag\">gone</span>" } else { "" }}</td><td class=\"n\">${short(g.sites)}</td><td class=\"n\">${short(g.links)}</td></tr>") }
+    out.push("</tbody></table></div>")
+    out
+}

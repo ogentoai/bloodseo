@@ -1,0 +1,234 @@
+/// Charts as SVG. They are drawn on a sheet of 1000 wide that the page stretches.
+namespace bloodseo
+
+/// Text for HTML, also between quotes.
+pub fn esc(s: str) -> str {
+    let hit = false
+    for b in std.bytes.of_str(s) { if b == '<' || b == '>' || b == '&' || b == '"' || b == '\'' { hit = true } }
+    if !hit { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(s.len() + 32)
+    for b in std.bytes.of_str(s) {
+        match b {
+            '<' => out.push_str("&lt;")
+            '>' => out.push_str("&gt;")
+            '&' => out.push_str("&amp;")
+            '"' => out.push_str("&quot;")
+            '\'' => out.push_str("&#39;")
+            _ => out.push_byte(b)
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// 12485 as 12,485.
+pub fn with_commas(n: u64) -> str {
+    let s = "$n"
+    let out = ""
+    for i in 0..s.len() {
+        if i > 0 && (s.len() - i) % 3 == 0 { out.push(",") }
+        out.push(s[i..i + 1])
+    }
+    out
+}
+
+/// A number the way people write it.
+pub fn pretty(x: f64) -> str {
+    if x.is_nan() || x.is_infinite() { return "–" }
+    let a = x.abs()
+    if a >= FAR { return show_num(x) }
+    let whole = if a >= 1000.0 || a == a.trunc() { a.round() } else { a }
+    if whole == whole.trunc() { return "${if x < 0.0 { "-" } else { "" }}${with_commas(whole.to_u64())}" }
+    let out = ""
+    out.push_f64_trimmed(x, if a < 1.0 { 3 } else { 2 })
+    out
+}
+
+/// 1204358 as 1.2M, for places with little room.
+pub fn short(n: f64) -> str {
+    let (x, unit) = if n >= 9_999_500.0 { (n / 1_000_000.0, "M") } else if n >= 999_500.0 { (n / 1_000_000.0, "M") } else if n >= 99_950.0 { (n / 1000.0, "K") } else { return pretty(n) }
+    let out = ""
+    out.push_f64_trimmed(x, if x < 100.0 { 1 } else { 0 })
+    "$out$unit"
+}
+
+/// The next round number: 1, 2, 2.5, 5 or 10 with zeros.
+pub fn round_up(x: f64) -> f64 {
+    if x <= 1.0 { return 1.0 }
+    let base = std.f64.pow(10.0, std.f64.log10(x).floor())
+    let steps: [f64; 10] = [1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0]
+    for step in steps { if x <= base * step { return base * step } }
+    base * 10.0
+}
+
+priv fn coord(x: f64) -> str {
+    let s = ""
+    s.push_f64_trimmed(x, 1)
+    s
+}
+
+/// A smooth line through all points that never swings past them. Without the first `M`.
+pub fn curve(xs: [f64], ys: [f64]) -> str {
+    let n = xs.len()
+    if n == 0 { return "" }
+    let out = "${coord(xs[0])} ${coord(ys[0])}"
+    if n == 1 { return out }
+    let slope: Vec<f64> = []
+    for i in 0..n - 1 { slope.push((ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i])) }
+    let m: Vec<f64> = [slope[0]]
+    for i in 1..n - 1 {
+        let (a, b) = (slope[i - 1], slope[i])
+        m.push(if a * b <= 0.0 { 0.0 } else { 2.0 * a * b / (a + b) })
+    }
+    m.push(slope[n - 2])
+    for i in 0..n - 1 {
+        let h = (xs[i + 1] - xs[i]) / 3.0
+        out.push("C${coord(xs[i] + h)} ${coord(ys[i] + m[i] * h)} ${coord(xs[i + 1] - h)} ${coord(ys[i + 1] - m[i + 1] * h)} ${coord(xs[i + 1])} ${coord(ys[i + 1])}")
+    }
+    out
+}
+
+/// One line of numbers over time, or along names.
+pub struct Series {
+    pub labels: Vec<str> = []
+    /// The few labels that fit under the chart, by place.
+    pub marks: Vec<(u64, str)> = []
+    pub values: Vec<f64> = []
+    pub before: Vec<f64> = []
+    pub unit: str = ""
+    /// The last value is still growing.
+    pub open_end: bool = false
+    /// The values are dollars.
+    pub money: bool = false
+}
+
+priv fn Series.json(s: Series) -> str {
+    let out = "{\"labels\":${std.json.encode(s.labels)},\"values\":["
+    for i in 0..s.values.len() { out.push("${if i > 0 { "," } else { "" }}${show_num(s.values[i])}") }
+    out.push("],\"before\":[")
+    for i in 0..s.before.len() { out.push("${if i > 0 { "," } else { "" }}${show_num(s.before[i])}") }
+    out.push("],\"unit\":${std.json.encode(s.unit)},\"money\":${s.money}}")
+    esc(out)
+}
+
+priv fn Series.top(s: Series) -> f64 {
+    let max: f64 = 0.0
+    for v in s.values { max = std.f64.max(max, v) }
+    for v in s.before { max = std.f64.max(max, v) }
+    // A few cents are also something.
+    if s.money && max > 0.0 && max < 1.0 { round_up(max * 1_000_000.0) / 1_000_000.0 } else { round_up(max) }
+}
+
+priv fn Series.mark(s: Series, x: f64) -> str { if s.money { dollars(x) } else { short(x) } }
+
+priv fn Series.places(s: Series) -> Vec<f64> {
+    let n = s.values.len()
+    [if n < 2 { 500.0 } else { i.to_f64() * 1000.0 / (n - 1).to_f64() } for i in 0..n]
+}
+
+/// The large chart on the overview. The sheet is 264 high, of which the lowest 28 are the floor with the days.
+pub fn pool(s: Series) -> str {
+    let n = s.values.len()
+    let top = s.top()
+    let xs = s.places()
+    let ys: Vec<f64> = [236.0 - v / top * 212.0 for v in s.values]
+    let out = "<figure class=\"pool\" style=\"margin-block:0\" data-chart=\"${s.json()}\" role=\"img\" aria-label=\"${esc(s.unit)} over time, at most ${pretty(top)}\"><svg viewBox=\"0 0 1000 264\" preserveAspectRatio=\"none\">"
+    out.push("<path class=\"rule\" d=\"M0 24H1000\"/>")
+    if n > 1 {
+        let closed = if s.open_end { n - 1 } else { n }
+        out.push("<path class=\"fill\" d=\"M${curve(xs.view_of()[..closed], ys.view_of()[..closed])}V237H0Z\"/>")
+        if s.open_end { out.push("<path class=\"today\" d=\"M${coord(xs[n - 2])} ${coord(ys[n - 2])}L1000 ${coord(ys[n - 1])}V237H${coord(xs[n - 2])}Z\"/>") }
+    }
+    out.push("<path class=\"floor\" d=\"M0 236H1000V264H0Z\"/>")
+    if s.before.len() == n && n > 1 { out.push("<path class=\"before\" d=\"M${curve(xs, [236.0 - v / top * 212.0 for v in s.before])}\"/>") }
+    out.push("</svg><span class=\"tick\">${esc(s.mark(top))}</span>")
+    for k in 0..s.marks.len() {
+        let (i, name) = s.marks[k]
+        out.push("<span class=\"day k${k % 4}\" style=\"left:${coord(i.to_f64() * 100.0 / std.num.max(n - 1, 1).to_f64())}%\">${esc(name)}</span>")
+    }
+    out.push("</figure>")
+    out
+}
+
+/// A small line chart.
+pub fn line_chart(s: Series) -> str {
+    let n = s.values.len()
+    if n < 2 { return "<p class=\"soft\">There is too little to draw a line.</p>" }
+    let top = s.top()
+    let xs = s.places()
+    let ys: Vec<f64> = [176.0 - v / top * 152.0 for v in s.values]
+    let path = curve(xs, ys)
+    let out = "<figure class=\"chart\" style=\"margin:0\" data-chart=\"${s.json()}\" role=\"img\" aria-label=\"${esc(s.unit)} over time, at most ${pretty(top)}\"><svg viewBox=\"0 0 1000 200\" preserveAspectRatio=\"none\"><path class=\"rule\" d=\"M0 24H1000M0 176H1000\"/><path class=\"wash\" d=\"M${path}V176H0Z\"/><path class=\"stroke\" d=\"M$path\"/></svg><span class=\"tick\">${s.mark(top)}</span>"
+    for k in 0..s.marks.len() {
+        let (i, name) = s.marks[k]
+        let edge = if i == 0 { " first" } else if i == n - 1 { " last" } else { "" }
+        out.push("<span class=\"day k${k % 4}$edge\" style=\"left:${coord(i.to_f64() * 100.0 / (n - 1).to_f64())}%\">${esc(name)}</span>")
+    }
+    out.push("</figure>")
+    out
+}
+
+/// How many lines still can be told apart.
+const LINES_MAX: u64 = 5
+
+/// Several lines in one chart, with their names above it.
+pub fn many_lines(lines: Vec<(str, Vec<f64>)>, labels: Vec<str>, marks: Vec<(u64, str)>) -> str {
+    let n = labels.len()
+    if n < 2 || lines.len() == 0 { return "<p class=\"soft\">There is too little to draw a line.</p>" }
+    let count = std.num.min(lines.len(), LINES_MAX)
+    let max: f64 = 0.0
+    for i in 0..count { for v in lines[i].1 { max = std.f64.max(max, v) } }
+    let top = round_up(max)
+    let xs: Vec<f64> = [i.to_f64() * 1000.0 / (n - 1).to_f64() for i in 0..n]
+    let names = "<p class=\"keys\">"
+    let paths = ""
+    let data = ""
+    for i in 0..count {
+        let (name, values) = lines[i]
+        names.push("<span class=\"c$i\"><i></i>${esc(name)}</span>")
+        paths.push("<path class=\"stroke c$i\" d=\"M${curve(xs, [176.0 - v / top * 152.0 for v in values])}\"/>")
+        data.push("${if i > 0 { "," } else { "" }}{\"name\":${std.json.encode(name)},\"values\":[${std.text.join([show_num(v) for v in values], ",")}]}")
+    }
+    if lines.len() > count { names.push("<span class=\"soft\">and ${lines.len() - count} more</span>") }
+    names.push("</p>")
+    let out = "$names<figure class=\"chart\" style=\"margin:0\" data-chart=\"${esc("{\"labels\":${std.json.encode(labels)},\"lines\":[$data]}")}\" role=\"img\" aria-label=\"${count} lines over time, at most ${pretty(top)}\"><svg viewBox=\"0 0 1000 200\" preserveAspectRatio=\"none\"><path class=\"rule\" d=\"M0 24H1000M0 176H1000\"/>$paths</svg><span class=\"tick\">${short(top)}</span>"
+    for k in 0..marks.len() {
+        let (i, name) = marks[k]
+        let edge = if i == 0 { " first" } else if i == n - 1 { " last" } else { "" }
+        out.push("<span class=\"day k${k % 4}$edge\" style=\"left:${coord(i.to_f64() * 100.0 / (n - 1).to_f64())}%\">${esc(name)}</span>")
+    }
+    out.push("</figure>")
+    out
+}
+
+/// Columns the size of a word.
+pub fn spark(values: [f64]) -> str {
+    let max: f64 = 1.0
+    for v in values { max = std.f64.max(max, v) }
+    let w = 110.0 / std.num.max(values.len(), 1).to_f64()
+    let d = ""
+    for i in 0..values.len() {
+        if values[i] <= 0.0 { continue }
+        let h = std.f64.max(values[i] / max * 24.0, 1.5)
+        d.push("M${coord(i.to_f64() * w)} 26v-${coord(h)}h${coord(std.f64.max(w - 1.5, 1.0))}v${coord(h)}z")
+    }
+    "<svg class=\"spark\" viewBox=\"0 0 110 26\" aria-hidden=\"true\"><path d=\"$d\"/></svg>"
+}
+
+test "numbers for people" {
+    assert with_commas(1_204_358) == "1,204,358" && with_commas(999) == "999" && with_commas(0) == "0"
+    assert pretty(42.5) == "42.5" && pretty(0.12345) == "0.123" && pretty(12_485.4) == "12,485" && pretty(-3.0) == "-3"
+    assert short(1_204_358.0) == "1.2M" && short(128_000.0) == "128K" && short(9_500.0) == "9,500"
+    assert round_up(13_777.0) == 15_000.0 && round_up(0.0) == 1.0 && round_up(100.0) == 100.0
+}
+
+test "a visitor can't put code in a page" {
+    assert esc("<img src=x onerror='a(\"b\")'>&") == "&lt;img src=x onerror=&#39;a(&quot;b&quot;)&#39;&gt;&amp;"
+    let s = Series { labels: ["</script><b>", "x"], values: [1.0, 2.0], unit: "\"><script>" }
+    let html = "${pool(s)}${line_chart(s)}"
+    assert !html.contains("<script") && !html.contains("<b>")
+}
+
+test "the curve never dips below its points" {
+    let d = curve([0.0, 100.0, 200.0, 300.0], [10.0, 10.0, 200.0, 200.0])
+    assert d == "0 10C33.3 10 66.7 10 100 10C133.3 10 166.7 200 200 200C233.3 200 266.7 200 300 200"
+}

@@ -1,0 +1,203 @@
+/// What we know about a website: what it is found for, its best pages, who else is found for the same, and what they
+/// are found for that it isn't.
+namespace bloodseo
+
+/// How a website, or a part of it, does in Google.
+@derive(std.Json, Eq)
+pub struct Standing {
+    /// Visits in a month that its places should bring.
+    pub visits: f64 = 0.0
+    pub words: f64 = 0.0
+    /// What those visits would cost as ads.
+    pub worth: f64 = 0.0
+    /// How many keywords in the first place, in 2–3, 4–10, 11–20 and lower.
+    pub places: Vec<f64> = []
+    pub fresh: f64 = 0.0
+    pub up: f64 = 0.0
+    pub down: f64 = 0.0
+    pub lost: f64 = 0.0
+}
+
+pub fn standing_at(j: Json, at: u64) -> Standing {
+    let low: f64 = 0.0
+    for k in ["21_30", "31_40", "41_50", "51_60", "61_70", "71_80", "81_90", "91_100"] { low += j.num(at, "pos_$k") }
+    Standing {
+        visits: j.num(at, "etv"), words: j.num(at, "count"), worth: j.num(at, "estimated_paid_traffic_cost"),
+        places: [j.num(at, "pos_1"), j.num(at, "pos_2_3"), j.num(at, "pos_4_10"), j.num(at, "pos_11_20"), low],
+        fresh: j.num(at, "is_new"), up: j.num(at, "is_up"), down: j.num(at, "is_down"), lost: j.num(at, "is_lost"),
+    }
+}
+
+priv fn standing_in(j: Json, at: u64, path: str) -> Standing {
+    let i = j.find(at, path) ?? return Standing {}
+    standing_at(j, i)
+}
+
+/// A website or one page, as people type it: `example.com`, or the whole address of a page.
+pub fn target_of(s: str) -> str {
+    let t = s.trim().clone()
+    let site = bare_site(t)
+    let rest = if t.contains("://") { t.split("://")[1].clone() } else { t.clone() }
+    let cut: Option<u64> = try rest.find("/")
+    let path = if cut is .Some(i) { rest[i..].clone() } else { "" }
+    if path.len() > 1 { "https://${rest}" } else { site }
+}
+
+pub fn is_page(target: str) -> bool { target.starts_with("http") }
+
+pub fn standing_question(target: str, m: Market) -> Question {
+    Question { path: "dataforseo/dataforseo_labs/google/domain_rank_overview/live", why: "How $target does", body: "[{\"target\":${std.json.encode(target)},${m.country_json()},\"limit\":1}]" }
+}
+
+pub fn read_standing(j: Json) -> Standing { standing_in(j, 0, "$RESULT.items.0.metrics.organic") }
+
+/// The last twelve months. This one costs ten times as much as the others.
+pub fn past_question(target: str, m: Market, now: i64) -> Question {
+    let c = Civil.of(now)
+    Question { path: "dataforseo/dataforseo_labs/google/historical_rank_overview/live", rows: 13, keep: 25 * DAY_MS, why: "The past year of $target", body: "[{\"target\":${std.json.encode(target)},${m.country_json()},\"date_from\":\"${c.year - 1}-${two(c.month)}-01\"}]" }
+}
+
+/// Year, month and how it did, the oldest first.
+pub fn read_past(j: Json) -> Vec<(u64, u64, Standing)> {
+    let out: Vec<(u64, u64, Standing)> = [(j.count(i, "year"), j.count(i, "month"), standing_in(j, i, "metrics.organic")) for i in j.items(0, "$RESULT.items")]
+    out.sort_by({ a, b => (a.0 * 12 + a.1).cmp(b.0 * 12 + b.1) })
+    out
+}
+
+/// A keyword that a website is found for.
+@derive(std.Json, Eq)
+pub struct Ranked {
+    pub w: Word = Word {}
+    pub place: u64 = 0
+    pub was: u64 = 0
+    pub fresh: bool = false
+    pub url: str = ""
+    pub title: str = ""
+    pub visits: f64 = 0.0
+    pub kind: str = "organic"
+}
+
+/// What people can sort a list of keywords by.
+pub const RANKED_BY: [(str, str); 4] = [
+    ("visits", "ranked_serp_element.serp_item.etv,desc"),
+    ("volume", "keyword_data.keyword_info.search_volume,desc"),
+    ("place", "ranked_serp_element.serp_item.rank_group,asc"),
+    ("easy", "keyword_data.keyword_properties.keyword_difficulty,asc"),
+]
+
+pub struct Wanted {
+    pub rows: u64 = 100
+    pub from: u64 = 0
+    pub by: str = "visits"
+    pub has: str = ""
+    /// Only places from this one up to that one. 0 is any.
+    pub best: u64 = 0
+    pub worst: u64 = 0
+    pub least: u64 = 0
+}
+
+pub fn ranked_question(target: str, m: Market, w: Wanted) -> Question {
+    let order = RANKED_BY[0].1.clone()
+    for (k, v) in RANKED_BY { if k == w.by { order = v.clone() } }
+    let f: Vec<str> = []
+    if w.has.len() > 0 { f.push("[\"keyword_data.keyword\",\"like\",${std.json.encode("%${plain_word(w.has)}%")}]") }
+    if w.best > 1 { f.push("[\"ranked_serp_element.serp_item.rank_group\",\">=\",${w.best}]") }
+    if w.worst > 0 { f.push("[\"ranked_serp_element.serp_item.rank_group\",\"<=\",${w.worst}]") }
+    if w.least > 0 { f.push("[\"keyword_data.keyword_info.search_volume\",\">=\",${w.least}]") }
+    let filters = if f.len() == 0 { "" } else if f.len() == 1 { ",\"filters\":[${f[0]}]" } else { ",\"filters\":[${std.text.join(f, ",\"and\",")}]" }
+    Question {
+        path: "dataforseo/dataforseo_labs/google/ranked_keywords/live", rows: w.rows, why: "Keywords of $target",
+        body: "[{\"target\":${std.json.encode(target)},${m.country_json()},\"limit\":${w.rows},\"offset\":${w.from},\"item_types\":[\"organic\"],\"order_by\":[\"$order\"]$filters}]",
+    }
+}
+
+pub fn read_ranked(j: Json) -> Found<Ranked> {
+    let out = Found<Ranked> { total: j.count(0, "$RESULT.total_count") }
+    for i in j.items(0, "$RESULT.items") {
+        let at = j.find(i, "keyword_data") ?? continue
+        out.rows.push(ranked_from(j, word_at(j, at), i, "ranked_serp_element.serp_item"))
+    }
+    out
+}
+
+priv fn ranked_from(j: Json, move w: Word, at: u64, path: str) -> Ranked {
+    Ranked {
+        w, place: j.count(at, "$path.rank_group"), was: j.count(at, "$path.rank_changes.previous_rank_absolute"), fresh: j.yes(at, "$path.rank_changes.is_new"),
+        url: j.text(at, "$path.url"), title: j.text(at, "$path.title"), visits: j.num(at, "$path.etv"), kind: j.text(at, "$path.type"),
+    }
+}
+
+@derive(std.Json, Eq)
+pub struct SitePage { pub url: str = "", pub s: Standing = Standing {} }
+
+pub fn pages_question(target: str, m: Market, rows: u64) -> Question {
+    Question { path: "dataforseo/dataforseo_labs/google/relevant_pages/live", rows, why: "Pages of $target", body: "[{\"target\":${std.json.encode(target)},${m.country_json()},\"limit\":$rows,\"order_by\":[\"metrics.organic.etv,desc\"]}]" }
+}
+
+pub fn read_pages(j: Json) -> Found<SitePage> {
+    Found<SitePage> { total: j.count(0, "$RESULT.total_count"), rows: [SitePage { url: j.text(i, "page_address"), s: standing_in(j, i, "metrics.organic") } for i in j.items(0, "$RESULT.items")] }
+}
+
+/// Somebody else who is found for the same keywords.
+@derive(std.Json, Eq)
+pub struct Rival {
+    pub site: str = ""
+    /// For how many of the same keywords.
+    pub shared: f64 = 0.0
+    /// Its average place for those.
+    pub place: f64 = 0.0
+    /// How it does with those keywords only.
+    pub there: Standing = Standing {}
+    pub all: Standing = Standing {}
+}
+
+pub fn rivals_question(target: str, m: Market, rows: u64) -> Question {
+    Question { path: "dataforseo/dataforseo_labs/google/competitors_domain/live", rows, why: "Competitors of $target", body: "[{\"target\":${std.json.encode(target)},${m.country_json()},\"limit\":$rows,\"item_types\":[\"organic\"],\"exclude_top_domains\":true}]" }
+}
+
+pub fn read_rivals(j: Json, me: str) -> Vec<Rival> {
+    [Rival { site: j.text(i, "domain"), shared: j.num(i, "intersections"), place: j.num(i, "avg_position"), there: standing_in(j, i, "metrics.organic"), all: standing_in(j, i, "full_domain_metrics.organic") }
+        for i in j.items(0, "$RESULT.items") if j.text(i, "domain") != me]
+}
+
+/// Who is found for a list of keywords.
+pub fn found_for_question(words: Vec<str>, m: Market, rows: u64) -> Question {
+    Question { path: "dataforseo/dataforseo_labs/google/serp_competitors/live", rows, why: "Who is found for ${count_of(words.len(), "keyword", "keywords")}", body: "[{\"keywords\":${words_json(words)},${m.country_json()},\"limit\":$rows,\"item_types\":[\"organic\"]}]" }
+}
+
+/// A website, how visible it is for those keywords from 0 to 1, for how many it is found, its average place, and visits.
+pub fn read_found_for(j: Json) -> Vec<(str, f64, f64, f64, f64)> {
+    [(j.text(i, "domain"), j.num(i, "visibility"), j.num(i, "keywords_count"), j.num(i, "avg_position"), j.num(i, "etv")) for i in j.items(0, "$RESULT.items")]
+}
+
+/// A keyword with the places of two websites. 0 means that it isn't found.
+pub struct Gap { pub them: Ranked, pub me: u64 = 0, pub my_url: str = "" }
+
+/// Keywords that `them` is found for. With `both`, only those that `me` is found for too, and without it those where it isn't.
+pub fn gap_question(them: str, me: str, m: Market, both: bool, rows: u64) -> Question {
+    Question {
+        path: "dataforseo/dataforseo_labs/google/domain_intersection/live", rows, why: "$them next to $me",
+        body: "[{\"target1\":${std.json.encode(them)},\"target2\":${std.json.encode(me)},${m.country_json()},\"intersections\":$both,\"item_types\":[\"organic\"],\"limit\":$rows,\"order_by\":[\"keyword_data.keyword_info.search_volume,desc\"],\"filters\":[\"first_domain_serp_element.rank_group\",\"<=\",20]}]",
+    }
+}
+
+pub fn read_gap(j: Json) -> Found<Gap> {
+    let out = Found<Gap> { total: j.count(0, "$RESULT.total_count") }
+    for i in j.items(0, "$RESULT.items") {
+        let at = j.find(i, "keyword_data") ?? continue
+        out.rows.push(Gap { them: ranked_from(j, word_at(j, at), i, "first_domain_serp_element"), me: j.count(i, "second_domain_serp_element.rank_group"), my_url: j.text(i, "second_domain_serp_element.url") })
+    }
+    out
+}
+
+test "what people type as a website" {
+    assert target_of(" https://www.Stakes.example/ ") == "stakes.example" && target_of("stakes.example") == "stakes.example"
+    assert target_of("https://stakes.example/shop/ash?x=1") == "https://stakes.example/shop/ash?x=1" && target_of("stakes.example/shop") == "https://stakes.example/shop"
+    assert is_page(target_of("stakes.example/shop")) && !is_page(target_of("http://stakes.example"))
+}
+
+test "questions about a list of keywords" {
+    let q = ranked_question("stakes.example", Market {}, Wanted { has: "Holy  Water", best: 4, worst: 20, by: "volume" })
+    assert q.body.contains(r#""filters":[["keyword_data.keyword","like","%holy water%"],"and",["ranked_serp_element.serp_item.rank_group",">=",4],"and",["ranked_serp_element.serp_item.rank_group","<=",20]]"#)
+    assert q.body.contains("search_volume,desc") && dollars(q.cost()) == "$$0.024"
+}

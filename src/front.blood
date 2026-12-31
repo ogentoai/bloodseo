@@ -1,0 +1,133 @@
+/// The front door: what every address does. Everything needs the key, as a cookie in the browser or as a bearer token for
+/// programs and agents.
+namespace bloodseo
+
+/// A request, as far as we care.
+pub struct Ask {
+    pub post: bool = false
+    pub path: str = "/"
+    pub query: str = ""
+    /// The fields of a form that was sent.
+    pub form: str = ""
+    pub now: i64 = 0
+    /// The address of this server, as the browser sees it.
+    pub home: str = ""
+}
+
+/// A value from the address or from a form, or nothing.
+pub fn Ask.get(a: Ask, key: str) -> str {
+    if a.post {
+        let sent: Option<str> = try std.url.query_param(a.form, key)
+        if sent is .Some(v) { return v }
+    }
+    std.url.query_param(a.query, key) ?? ""
+}
+
+/// Every value with this name, such as the boxes that are ticked.
+pub fn Ask.all(a: Ask, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let text = if a.post { a.form.clone() } else { a.query.clone() }
+    let at: u64 = 0
+    while at < text.len() {
+        let p: Option<std.url.Param> = try std.url.next_param(text, mut at)
+        let .Some(x) = p else { break }
+        if x.key == key && x.value.len() > 0 { out.push(x.value) }
+    }
+    out
+}
+
+pub fn Ask.num(a: Ask, key: str, usual: u64) -> u64 { std.num.parse_u64(a.get(key).trim()) ?? usual }
+
+/// The server takes requests, and gives each to a pair of hands, so that a slow question doesn't hold up other pages.
+pub layer Front: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/health", 1)?
+        let id: u32 = 2
+        for m in [http.Method.Get, http.Method.Post, http.Method.Options, http.Method.Delete] {
+            b.add_with_plan(m, "/", id, .Worker {})?
+            b.add_with_plan(m, "/*rest", id + 1, .Worker {})?
+            id += 2
+        }
+    }
+    fn handle(mut req: http.Request) -> http.Response { http.Response.text(200, "alive\n") }
+}
+
+pub layer Hands: http.WorkerHandler needs { Vault, Source, Web, http.Client, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { .Reply(open_door(req)) }
+}
+
+priv fn open_door(req: http.Request) -> http.Response needs { Vault, Source, Web, http.Client, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let path = std.text.from_utf8_lossy(req.path())
+    let post = req.method() == .Post
+    let ask = Ask { post, path: path.clone(), query: std.text.from_utf8_lossy(req.query()), form: if post { std.text.from_utf8_lossy(req.body_bytes()) } else { "" }, now: now_ms(), home: own_address(req) }
+    if path.starts_with("/_/") { return file(path[3..].clone(), true) }
+    if path == "/favicon.ico" || path == "/icon.svg" { return file("icon.svg", false) }
+    if path.starts_with("/shop") && Source.is_demo() { return shop_page(path, ask) }
+    let key = settings().key
+    if path == "/login" { return login(req, ask, key) }
+    let program = path == "/mcp" || path.starts_with("/api/")
+    let has_key = program && std.crypto.ct_eq(req.bearer() ?? "", key)
+    if !has_key && !cookie_ok(req, key) {
+        if program { return http.Response.json(401, Refusal { detail: "Send your key as a bearer token. It is on the page Set up." }) }
+        return see_other("/login?next=${encode(if ask.query.len() > 0 { "$path?${ask.query}" } else { path })}")
+    }
+    // Another website can't press buttons here: browsers say where a request comes from.
+    if post && !has_key && (req.header("sec-fetch-site") ?? "same-origin") != "same-origin" { return http.Response.status(403) }
+    page_answer(ask)
+}
+
+@derive(std.Json)
+pub struct Refusal { pub detail: str }
+
+pub fn see_other(to: str) -> http.Response { http.Response.empty(303).with_header("Location", to) }
+
+pub fn encode(s: str) -> str {
+    let out = ""
+    std.url.encode_component(mut out, s)
+    out
+}
+
+/// The address that people typed to get here.
+priv fn own_address(req: http.Request) -> str {
+    let host = req.header("x-forwarded-host") ?? req.header("host") ?? "localhost"
+    let safe = host.len() < 200 && !std.bytes.of_str(host).any({ b => b == '"' || b == '<' || b == '>' || b == ' ' || b == '/' || b == '\\' })
+    "${if (req.header("x-forwarded-proto") ?? "") == "https" { "https" } else { "http" }}://${if safe { host } else { "localhost" }}"
+}
+
+/// A file that is packed in the program. Its address changes when it does, so browsers may keep it.
+priv fn file(name: str, keep: bool) -> http.Response {
+    // `/_/abc123/app.css`: the middle only says which version it is.
+    let cut: Option<u64> = try name.find("/")
+    let real = if cut is .Some(i) { name[i + 1..].clone() } else { name.clone() }
+    let .Some(a) = asset(real) else { return http.Response.status(404) }
+    let r = http.Response.bytes(200, a.bytes).with_content_type(a.kind).with_added_header("Cache-Control", if keep { "public, max-age=31536000, immutable" } else { "public, max-age=3600" })
+    if a.zipped { r.with_added_header("Content-Encoding", "gzip") } else { r }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The key
+
+pub const COOKIE: str = "bloodseo="
+
+/// What the cookie holds. It proves that the browser had the key, but isn't the key.
+priv fn cookie_value(key: str) -> str { std.enc.hex_str(std.hash.blake3_keyed(std.hash.blake3(key), "bloodseo cookie")) }
+
+priv fn cookie_ok(req: http.Request, key: str) -> bool {
+    if key.len() == 0 { return false }
+    for part in (req.header("cookie") ?? "").split(";") {
+        let c = part.trim()
+        if c.starts_with(COOKIE) && std.crypto.ct_eq(c[COOKIE.len()..], cookie_value(key)) { return true }
+    }
+    false
+}
+
+priv fn login(req: http.Request, ask: Ask, key: str) -> http.Response {
+    let next = std.url.query_param(ask.query, "next") ?? ""
+    // Only ever go on to a page of this server.
+    if !next.starts_with("/") || next.starts_with("//") || next.contains("\\") { next = "/" }
+    let given = ask.get("key").trim()
+    if given.len() == 0 { return login_page(false) }
+    if key.len() == 0 || !std.crypto.ct_eq(given, key) { return login_page(true) }
+    let secure = if (req.header("x-forwarded-proto") ?? "") == "https" { "; Secure" } else { "" }
+    see_other(next).with_added_header("Set-Cookie", "$COOKIE${cookie_value(key)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000$secure")
+}

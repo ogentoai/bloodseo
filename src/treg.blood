@@ -1,0 +1,299 @@
+/// Questions for treg.to, which answers them with the data of DataForSEO and Google. An answer is kept, so that the
+/// same question isn't paid twice, and every cent is written down.
+namespace bloodseo
+
+pub const TREG: str = "https://treg.to"
+pub const HOUR_MS: i64 = 3_600_000
+
+pub struct Question {
+    /// Whose door it is, and where: `dataforseo/backlinks/summary/live`.
+    pub path: str
+    /// JSON. Without it, it is only a look.
+    pub body: str = ""
+    /// How many rows we pay for at most.
+    pub rows: u64 = 0
+    /// What it costs, if it isn't in the list of prices.
+    pub price: Option<f64> = .None
+    /// How long an answer stays good.
+    pub keep: i64 = 604_800_000
+    /// What it is for, in the list of costs.
+    pub why: str = ""
+    /// Ask again, also if there is an answer.
+    pub again: bool = false
+    /// Seconds to wait.
+    pub secs: u64 = 125
+}
+
+pub struct Answered {
+    pub json: Json = Json {}
+    pub cost: f64 = 0.0
+    /// When it was answered.
+    pub at: i64 = 0
+    /// It was here already.
+    pub kept: bool = false
+}
+
+pub enum NoAnswer {
+    /// There is no token yet, or treg doesn't know it.
+    NoToken { why: str },
+    /// The balance at treg is empty.
+    NoMoney,
+    /// Today's limit would be passed.
+    Limit { spent: f64, limit: f64, price: f64 },
+    /// The question itself is wrong.
+    Refused { why: str },
+    /// Something doesn't work right now.
+    Down { why: str },
+}
+
+pub fn NoAnswer.say(e: NoAnswer) -> str {
+    match e {
+        .NoToken { why } => why.clone()
+        .NoMoney => "Your balance at treg is empty. Add money at treg.to, then ask again."
+        .Limit { spent, limit, price } => "This costs about ${dollars(price)}, and today you already spent ${dollars(spent)} of the ${dollars(limit)} that you allow a day. You can change that on the page Costs."
+        .Refused { why } => why.clone()
+        .Down { why } => why.clone()
+    }
+}
+
+/// What came back, with its cost in millionths of a dollar.
+pub struct Fetched { pub text: str, pub micro: u64 = 0, pub id: str = "" }
+
+/// Who answers: treg, or the demo.
+pub shareable service Source {
+    fn fetch(path: str, body: str, most: f64, secs: u64) -> Fetched fails { NoAnswer }
+    fn is_demo() -> bool
+}
+
+/// The address of a call: the price of one, and of every row that comes back.
+const PRICES: [(str, f64, f64); 33] = [
+    ("dataforseo_labs/google/related_keywords/live", 0.012, 0.00012),
+    ("dataforseo_labs/google/keyword_suggestions/live", 0.012, 0.00012),
+    ("dataforseo_labs/google/keyword_ideas/live", 0.012, 0.00012),
+    ("dataforseo_labs/google/keyword_overview/live", 0.012, 0.00012),
+    ("dataforseo_labs/google/bulk_keyword_difficulty/live", 0.012, 0.00012),
+    ("dataforseo_labs/google/search_intent/live", 0.012, 0.00012),
+    ("dataforseo_labs/google/ranked_keywords/live", 0.012, 0.00012),
+    ("dataforseo_labs/google/relevant_pages/live", 0.012, 0.00012),
+    ("dataforseo_labs/google/competitors_domain/live", 0.012, 0.00012),
+    ("dataforseo_labs/google/serp_competitors/live", 0.012, 0.00012),
+    ("dataforseo_labs/google/domain_intersection/live", 0.012, 0.00012),
+    ("dataforseo_labs/google/keywords_for_site/live", 0.012, 0.00012),
+    ("dataforseo_labs/google/domain_rank_overview/live", 0.01212, 0.0),
+    ("dataforseo_labs/google/historical_rank_overview/live", 0.12, 0.0012),
+    ("keywords_data/google_ads/search_volume/live", 0.09, 0.0),
+    ("backlinks/summary/live", 0.024, 0.000036),
+    ("backlinks/history/live", 0.0244, 0.0),
+    ("backlinks/backlinks/live", 0.024, 0.000036),
+    ("backlinks/referring_domains/live", 0.024, 0.000036),
+    ("backlinks/anchors/live", 0.024, 0.000036),
+    ("backlinks/domain_pages_summary/live", 0.024, 0.000036),
+    ("serp/google/ai_mode/live/advanced", 0.004, 0.0),
+    ("serp/google/maps/live/advanced", 0.002, 0.0),
+    ("serp/google/local_finder/live/advanced", 0.002, 0.0),
+    ("serp/google/news/live/advanced", 0.002, 0.0),
+    ("on_page/lighthouse/live/json", 0.005, 0.0),
+    ("ai_optimization/chat_gpt/llm_scraper/live/advanced", 0.004, 0.0),
+    ("ai_optimization/gemini/llm_scraper/live/advanced", 0.004, 0.0),
+    ("ai_optimization/perplexity/llm_responses/live", 0.007, 0.0),
+    ("ai_optimization/claude/llm_responses/live", 0.03, 0.0),
+    ("business_data/google/my_business_info/live", 0.0054, 0.0),
+    ("business_data/google/questions_and_answers/live", 0.0054, 0.0),
+    ("business_data/business_listings/search/live", 0.012, 0.00036),
+]
+
+/// What a call costs at most, or nothing if we don't know it.
+pub fn price_of(path: str, rows: u64) -> f64 {
+    for (p, call, row) in PRICES { if path == "dataforseo/$p" { return call + row * rows.to_f64() } }
+    0.0
+}
+
+/// A Google search: the first ten results, and every ten after them. In the queue it costs less than a third.
+pub fn search_price(depth: u64, queued: bool) -> f64 {
+    let more = (std.num.max(depth, 10) + 9) / 10 - 1
+    if queued { 0.0012 + 0.0006 * more.to_f64() } else { 0.004 + 0.002 * more.to_f64() }
+}
+
+pub fn Question.cost(q: Question) -> f64 { q.price ?? price_of(q.path, q.rows) }
+
+@derive(std.Json)
+pub struct Spent {
+    pub at: i64
+    pub path: str
+    pub why: str = ""
+    pub cost: f64 = 0.0
+    pub id: str = ""
+}
+
+priv fn month_file(at: i64) -> str { "spent/${iso_day(at)[0..7]}.log" }
+
+/// What was spent in the month of a moment, the latest last.
+pub fn spent_in(at: i64) -> Vec<Spent> needs { Vault } {
+    let out: Vec<Spent> = []
+    for line in Vault.read(month_file(at)).split("\n") { if line.len() > 0 { if read_json<Spent>(line) is .Some(s) { out.push(s) } } }
+    out
+}
+
+/// What was spent since midnight, on the clock of UTC.
+pub fn spent_today(now: i64) -> f64 needs { Vault } {
+    let sum: f64 = 0.0
+    for s in spent_in(now) { if floor_div(s.at, DAY_MS) == floor_div(now, DAY_MS) { sum += s.cost } }
+    sum
+}
+
+@derive(std.Json)
+priv struct Kept { at: i64, cost: f64 = 0.0, text: str }
+
+priv fn kept_name(q: Question) -> str { "answers/${std.enc.hex_str(std.hash.blake3("${q.path}\n${q.body}"))[0..32]}.gz" }
+
+/// The answer that is here already, however old.
+pub fn known(q: Question) -> Option<Answered> needs { Vault } {
+    let text = Vault.read_packed(kept_name(q))
+    if text.len() == 0 { return .None }
+    let k: Kept = read_json<Kept>(text) ?? return .None
+    .Some(Answered { json: Json.read(k.text) ?? return .None, cost: k.cost, at: k.at, kept: true })
+}
+
+/// Asks, unless there is a good answer already.
+pub fn ask(q: Question) -> Answered needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
+    let now = now_ms()
+    if !q.again { if known(q) is .Some(a) { if now - a.at < q.keep { return a } } }
+    let price = q.cost()
+    let limit = settings().limit
+    let spent = spent_today(now)
+    if price > 0.0 && spent + price > limit { fail NoAnswer.Limit { spent, limit, price } }
+    // The price can be a little off, so there is some room. treg refuses what costs more than this.
+    let f = Source.fetch(q.path, q.body, price * 1.5 + 0.002, q.secs)?
+    let cost = f.micro.to_f64() / 1_000_000.0
+    if f.micro > 0 { Vault.append(month_file(now), std.json.encode(Spent { at: now, path: q.path.clone(), why: q.why.clone(), cost, id: f.id.clone() })) ?? () }
+    let j = Json.read(f.text) ?? fail NoAnswer.Down { why: "treg answered with something that isn't JSON" }
+    if q.path.starts_with("dataforseo/") { check_answer(j)? }
+    if q.keep > 0 { Vault.write_packed(kept_name(q), std.json.encode(Kept { at: now, cost, text: f.text.clone() })) ?? () }
+    Answered { json: move j, cost, at: now }
+}
+
+/// DataForSEO says inside its answer whether it worked. "No results" is an answer too.
+priv fn check_answer(j: Json) fails { NoAnswer } {
+    let top = j.count(0, "status_code")
+    if top != 20000 { fail NoAnswer.Down { why: "DataForSEO says: ${j.text(0, "status_message")}" } }
+    let tasks = j.items(0, "tasks")
+    if tasks.len() != 1 { return }
+    let code = j.count(tasks[0], "status_code")
+    if code / 10_000 == 2 || code == 40102 || code == 40601 || code == 40602 { return }
+    let why = j.text(tasks[0], "status_message")
+    if code / 10_000 == 5 { fail NoAnswer.Down { why: "DataForSEO says: $why" } }
+    fail NoAnswer.Refused { why: "DataForSEO says: $why" }
+}
+
+/// The place of the first result in an answer of DataForSEO.
+pub const RESULT: str = "tasks.0.result.0"
+
+// ---------------------------------------------------------------------------------------------------------
+// treg itself
+
+/// `other` is a token from the environment, for when there is none in the settings.
+pub layer Source.Treg(move other: str): Source needs { Vault, Web } {
+    fn fetch(path: str, body: str, most: f64, secs: u64) -> Fetched fails { NoAnswer } {
+        let token = settings().token
+        if token.len() == 0 { token = other.clone() }
+        if token.len() == 0 { fail NoAnswer.NoToken { why: "Blood SEO needs a token of treg.to for this. Paste it on the page Set up." } }
+        let l = Letter { method: if body.len() > 0 { "POST" } else { "GET" }, url: "$TREG/call/$path", body: body.clone(), secs, headers: [("X-Treg-Token", token), ("Accept", "application/json")] }
+        if body.len() > 0 { l.headers.push(("Content-Type", "application/json")) }
+        if most > 0.0 { l.headers.push(("X-Treg-Route-Max-Cost", digits(most, 6))) }
+        let r: Result<Back, Unreachable> = try Web.send(l)
+        let b = match r { .Ok(b) => b, .Err(e) => fail NoAnswer.Down { why: "treg can't be reached: ${e.why}" } }
+        read_treg(b)?
+    }
+    fn is_demo() -> bool { false }
+}
+
+priv fn read_treg(b: Back) -> Fetched fails { NoAnswer } {
+    let said = if Json.read(b.body) is .Some(j) { if j.text(0, "detail").len() > 0 { j.text(0, "detail") } else { j.text(0, "detail.message") } } else { "" }
+    let mine = b.header("x-treg-error") == "1"
+    match b.status {
+        200 => {}
+        401 | 403 => fail NoAnswer.NoToken { why: if mine || said.len() > 0 { "treg doesn't take this token${if said.len() > 0 { ": $said" } else { "" }}. Check it on the page Set up." } else { "The answer was no (${b.status})." } }
+        402 => {
+            if said.contains("max") || said.contains("ceiling") || said.contains("route_max_cost") { fail NoAnswer.Refused { why: "This would cost more than we expected, so treg didn't ask it: $said" } }
+            fail NoAnswer.NoMoney
+        }
+        429 => fail NoAnswer.Down { why: "treg is getting too many questions at once. Try again in a minute." }
+        s if s >= 500 => fail NoAnswer.Down { why: "treg can't answer right now ($s)${if said.len() > 0 { ": $said" } else { "" }}" }
+        s if s >= 400 => fail NoAnswer.Refused { why: "treg says no ($s)${if said.len() > 0 { ": $said" } else { "" }}" }
+        _ => {}
+    }
+    let micro: u64 = std.num.parse_u64(b.header("x-treg-cost-micro").split(".")[0].clone()) ?? 0
+    Fetched { text: b.body.clone(), micro, id: b.header("x-treg-call-id") }
+}
+
+/// Whether treg knows a token. Nothing if it does, and else the reason.
+pub fn try_token(token: str) -> Option<str> needs { Web } {
+    let r: Result<Back, Unreachable> = try Web.send(Letter { url: "$TREG/auth/me", secs: 20, headers: [("X-Treg-Token", token.clone())] })
+    match r {
+        .Ok(b) => if b.status == 200 { .None } else if b.status == 401 || b.status == 403 { .Some("treg doesn't know this token.") } else { .Some("treg answered with ${b.status}. Try again in a minute.") }
+        .Err(e) => .Some("treg can't be reached: ${e.why}")
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Settings
+
+@derive(std.Json, Eq)
+pub struct Settings {
+    /// Opens the pages, and lets agents in.
+    pub key: str = ""
+    /// The token of treg.to.
+    pub token: str = ""
+    /// What may be spent in a day, in dollars.
+    pub limit: f64 = 5.0
+    /// The highest number that something ever had.
+    pub last: u64 = 0
+}
+
+pub fn settings() -> Settings needs { Vault } { load<Settings>("settings.json", Settings {}) }
+
+/// A number that nothing else has or had.
+pub fn next_id() -> u64 needs { Vault } fails { std.sys.IoError } {
+    change<Settings, u64>("settings.json", Settings {}, { mut s =>
+        s.last += 1
+        s.last
+    })?
+}
+
+/// A source for tests: it says what it was told to say, and counts how often it was asked.
+pub layer Source.Says(move text: str, micro: u64): Source {
+    fn fetch(_path: str, _body: str, _most: f64, _secs: u64) -> Fetched fails { NoAnswer } { Fetched { text: text.clone(), micro } }
+    fn is_demo() -> bool { true }
+}
+
+test "an answer is paid once, and there is a limit for a day" {
+    let good = r#"{"status_code":20000,"tasks":[{"status_code":20000,"result":[{"n":7}]}]}"#
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } { provide { Vault.Disk("/d") } {
+        let q = Question { path: "dataforseo/backlinks/summary/live", body: "[]", why: "Links" }
+        assert known(q) is .None && q.cost() == 0.024
+        provide { Source.Says(good, 24_000) } {
+            let a = ask(q)?
+            assert !a.kept && a.cost == 0.024 && a.json.num(0, "$RESULT.n") == 7.0
+            assert ask(q)?.kept && spent_today(now_ms()) == 0.024 && spent_in(now_ms()).len() == 1
+            let again = Question { path: q.path, body: "[]", again: true }
+            assert !ask(again)?.kept && spent_in(now_ms()).len() == 2
+            change<Settings, ()>("settings.json", Settings {}, { mut s => s.limit = 0.05 })?
+            let r: Option<Answered> = try ask(again)
+            assert r is .None && spent_in(now_ms()).len() == 2
+        }
+        provide { Source.Says(r#"{"status_code":20000,"tasks":[{"status_code":40501,"status_message":"Invalid Field: 'limit'."}]}"#, 0) } {
+            let r: Result<Answered, NoAnswer> = try ask(Question { path: "dataforseo/x", body: "[]" })
+            assert r is .Err(NoAnswer.Refused { why }) && why == "DataForSEO says: Invalid Field: 'limit'."
+        }
+    } }
+}
+
+test "what treg says when it says no" {
+    let r: Result<Fetched, NoAnswer> = try read_treg(Back { status: 402, body: "{\"detail\":\"insufficient balance\"}", headers: [("x-treg-error", "1")] })
+    assert r is .Err(NoAnswer.NoMoney)
+    let r2: Result<Fetched, NoAnswer> = try read_treg(Back { status: 401, body: "{\"detail\":\"invalid token\"}", headers: [("x-treg-error", "1")] })
+    assert r2 is .Err(NoAnswer.NoToken { why }) && why.contains("invalid token")
+    let f = read_treg(Back { status: 200, body: "{}", headers: [("x-treg-cost-micro", "12120"), ("x-treg-call-id", "c1")] })?
+    assert f.micro == 12_120 && f.id == "c1"
+    assert search_price(10, false) == 0.004 && search_price(30, false) == 0.008 && dollars(search_price(100, true)) == "$$0.0066"
+}

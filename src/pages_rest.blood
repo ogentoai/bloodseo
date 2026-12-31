@@ -1,0 +1,236 @@
+/// The overview of a project, its settings, the costs, and setting things up.
+namespace bloodseo
+
+/// Everything that a first look asks.
+priv fn first_look(v: View) -> Vec<Question> {
+    let (s, m) = (v.p.site.clone(), v.p.market.clone())
+    [standing_question(s, m), ranked_question(s, m, Wanted { rows: ROWS }), rivals_question(s, m, 30), links_question(s)]
+}
+
+pub fn overview(v: View) -> http.Response needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
+    let list = first_look(v)
+    let bad: Option<str> = .None
+    if v.ask.post {
+        bad = ask_together(list, v.ask.get("again") == "1")
+        if bad is .None {
+            if audits(v.p).len() == 0 { let _: Option<u64> = try start_audit(v.p, if v.demo { "${v.ask.home}/shop" } else { v.p.site.clone() }, 200, 0, v.ask.now) }
+            return see_other(v.to(""))
+        }
+    }
+    let out = "<div class=\"top\"><h1>${esc(v.p.site)}</h1><span class=\"soft\">${esc(v.p.market.name())}</span></div>${no_answer(bad)}"
+    let answers: Vec<Answered> = [known(q) ?? Answered {} for q in list]
+    let price: f64 = 0.0
+    for q in list { price += q.cost() }
+    if answers[0].at == 0 {
+        out.push("<div class=\"stack\"><p class=\"say\">Take a first look at ${esc(v.p.site)}: what it is found for in Google, who else is, who links to it, and what is wrong with it.</p><form method=\"post\">${pay("Take a first look", price)}</form></div>")
+        return v.page("Overview", "", out)
+    }
+    let s = read_standing(answers[0].json)
+    let ranked = read_ranked(answers[1].json)
+    let rivals = read_rivals(answers[2].json, v.p.site)
+    let links = read_links(answers[3].json)
+    let at = answers[0].at
+    let here = v.to("/sites")
+    let top = if s.places.len() == 5 { s.places[0] + s.places[1] + s.places[2] } else { 0.0 }
+    out.push("<div class=\"stack\"><div class=\"figures\">")
+    out.push("<a class=\"figure\" href=\"$here?q=${encode(v.p.site)}\"><b>${short(s.visits.round())}</b><span>visits a month from Google</span></a>")
+    out.push("<a class=\"figure\" href=\"$here?q=${encode(v.p.site)}&tab=words&worst=10\"><b>${short(top)}</b><span>keywords in the first ten</span></a>")
+    if answers[3].at > 0 { out.push("<a class=\"figure\" href=\"${v.to("/links")}\"><b>${short(links.sites)}</b><span>websites link to you</span></a>") }
+    let done = [a.clone() for a in audits(v.p) if a.state == "done"]
+    if done.len() > 0 { out.push("<a class=\"figure\" href=\"${v.to("/audit")}\"><b>${show_num(done[done.len() - 1].health)}</b><span>of 100 for the health of your site</span></a>") }
+    out.push("</div>")
+    let list_of: Vec<Drip> = [Drip { name: r.w.word.clone(), place: r.place, was: r.was, volume: r.w.volume ?? 0.0, to: "${v.to("/keyword")}?q=${encode(r.w.word)}" } for r in ranked.rows]
+    if list_of.len() > 0 { out.push("<section><header><h2>How far down you are in Google</h2><span class=\"soft\">The shorter a drip, the higher you are. The pale part is where you were.</span></header>${drips(list_of)}</section>") }
+    out.push("<div class=\"halves\"><section><header><h2>What to do next</h2></header>${next_steps(v, ranked, rivals, done)}</section>")
+    if rivals.len() > 0 {
+        let most = rivals[0].shared
+        out.push("<section><header><h2>Found for the same keywords</h2><a href=\"$here?q=${encode(v.p.site)}&tab=rivals\">All of them</a></header><ul class=\"rows\">")
+        for i in 0..std.num.min(rivals.len(), 7) { out.push("<li><a href=\"$here?q=${encode(rivals[i].site)}&tab=compare\" style=\"--w:${digits(rivals[i].shared / most * 100.0, 1)}%\"><span>${esc(rivals[i].site)}</span><b>${short(rivals[i].shared)}</b></a></li>") }
+        out.push("</ul></section>")
+    }
+    out.push("</div>")
+    if v.ask.now - at > DAY_MS { out.push("<form method=\"post\" class=\"line\">${hidden("again", "1")}${pay("Look again", price)}${asked_at(at, v.ask.now)}</form>") }
+    out.push("</div>")
+    v.page("Overview", "", out)
+}
+
+/// What would help most, from what we know already. This asks nothing.
+priv fn next_steps(v: View, r: Found<Ranked>, rivals: Vec<Rival>, done: Vec<Audit>) -> str needs { Vault } {
+    let out: Vec<(str, str, str)> = []
+    if done.len() > 0 {
+        let a = done[done.len() - 1].clone()
+        if a.counts[0] > 0 { out.push(("${v.to("/audit")}?id=${a.id}", "Repair ${count_of(a.counts[0], "serious problem", "serious problems")}", "The audit found them on your website.")) }
+    } else { out.push((v.to("/audit"), "Let Blood SEO read your website", "It looks for 32 things that can be wrong. That is free.")) }
+    let near = [x.clone() for x in r.rows if x.place >= 4 && x.place <= 15 && (x.w.volume ?? 0.0) >= 100.0]
+    near.sort_by({ a, b => if (a.w.volume ?? 0.0) > (b.w.volume ?? 0.0) { .Less } else { .Greater } })
+    if near.len() > 0 { out.push(("${v.to("/keyword")}?q=${encode(near[0].w.word)}", "Move up for “${esc(clip(near[0].w.word, 50))}”", "You are ${nth(near[0].place)}, and it is searched ${show_volume(near[0].w.volume)} times a month.")) }
+    if near.len() > 3 { out.push(("${v.to("/sites")}?q=${encode(v.p.site)}&tab=words&best=4&worst=15&by=volume", "Improve ${near.len()} pages that are nearly there", "They are 4th to 15th for something that people search for.")) }
+    let fell = [x.clone() for x in r.rows if x.was > 0 && x.place > x.was + 2]
+    fell.sort_by({ a, b => if (a.w.volume ?? 0.0) > (b.w.volume ?? 0.0) { .Less } else { .Greater } })
+    if fell.len() > 0 { out.push(("${v.to("/keyword")}?q=${encode(fell[0].w.word)}", "Find out why “${esc(clip(fell[0].w.word, 50))}” fell", "From ${nth(fell[0].was)} to ${nth(fell[0].place)}.")) }
+    if rivals.len() > 0 { out.push(("${v.to("/sites")}?q=${encode(rivals[0].site)}&tab=compare", "See what ${esc(rivals[0].site)} is found for and you aren't", "You share ${short(rivals[0].shared)} keywords already.")) }
+    if saved_words(v.p).len() == 0 { out.push((v.to("/keywords"), "Look for keywords", "Save the ones that you want to be found for.")) }
+    if out.len() == 0 { return "<p class=\"none\">Nothing for now.</p>" }
+    "<ul class=\"todo\">${std.text.join(["<li><a href=\"${esc(x.0)}\"><b>${x.1}</b><span>${x.2}</span></a></li>" for x in out], "")}</ul>"
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Projects
+
+pub fn new_project_page(ask: Ask, demo: bool) -> http.Response needs { Vault, std.sys.Clock } {
+    let bad: Option<str> = .None
+    if ask.post {
+        let site = bare_site(ask.get("site"))
+        let code = ask.num("country", 2840)
+        if !site.contains(".") && !site.starts_with("localhost") { bad = .Some("Type the address of a website, such as example.com.") } else {
+            let name = tidy(ask.get("name"))
+            let lang = ask.get("lang")
+            let p = Project { name: clip(if name.len() > 0 { name } else { site.clone() }, 60), site, market: Market { country: code, lang: if LANGUAGES.any({ l => l.0 == lang }) { lang } else { country(code).lang } } }
+            let made: Option<u64> = try make_project(p, ask.now)
+            match made { .Some(id) => return see_other("/$id"), .None => bad = .Some("The disk didn't take it. Try again.") }
+        }
+    }
+    let first = projects().len() == 0
+    plain_page("New project", "/new", "<div class=\"stack\"><h1>${if first { "Which website is it about?" } else { "New project" }}</h1>${no_answer(bad)}<form method=\"post\" class=\"make\"><label class=\"field\">Website<input name=\"site\" placeholder=\"example.com\" value=\"${esc(ask.get("site"))}\" required autofocus></label><label class=\"field\">Name<input name=\"name\" value=\"${esc(ask.get("name"))}\" placeholder=\"The name of the company or brand\"><small>AI answers are searched for this name.</small></label><div class=\"field\">Where do your customers search, and in which language?<div class=\"line\">${choose_market(Market {})}</div></div><div><button>Make it</button></div></form></div>", demo, ask.now)
+}
+
+/// What agents and people can write down about a project.
+pub const NOTE_NAMES: [(str, str, str); 4] = [
+    ("business_overview", "What the business does", "Who buys from it, what they buy, and why there."),
+    ("current_goal", "The goal right now", "What you want from search in the next months."),
+    ("positioning", "What makes it different", "Why somebody would choose it above the others."),
+    ("writing_preferences", "How to write", "The tone, and words to use or to leave out."),
+]
+
+pub fn Project.note(p: Project, name: str) -> str {
+    for n in p.notes { if n.name == name { return n.text.clone() } }
+    ""
+}
+
+pub fn set_note(mut p: Project, name: str, text: str) {
+    for i in 0..p.notes.len() { if p.notes[i].name == name {
+        p.notes[i].text = text.clone()
+        return
+    } }
+    p.notes.push(Note { name: name.clone(), text: text.clone() })
+}
+
+priv fn known_lines(list: Vec<Known>) -> str { std.text.join([if k.note.len() > 0 { "${k.site} - ${k.note}" } else { k.site.clone() } for k in list], "\n") }
+
+priv fn read_known(text: str, sites: bool) -> Vec<Known> {
+    let out: Vec<Known> = []
+    for line in lines_of(text, 100) {
+        let cut: Option<u64> = try line.find(" - ")
+        let (site, note) = if cut is .Some(i) { (line[0..i].trim(), line[i + 3..].trim()) } else { (line.clone(), "") }
+        let s = if sites { bare_site(site) } else { site }
+        if s.len() > 0 && !out.any({ k => k.site == s }) { out.push(Known { site: s, note: clip(note, 300) }) }
+    }
+    out
+}
+
+pub fn project_page(v: View) -> http.Response needs { Vault, std.sys.Clock } {
+    if v.ask.post {
+        let a = v.ask.clone()
+        let site = bare_site(a.get("site"))
+        let done: Option<bool> = try change_project(v.p.id, { mut p =>
+            if a.get("do") == "archive" { p.archived = !p.archived } else {
+                if tidy(a.get("name")).len() > 0 { p.name = clip(tidy(a.get("name")), 60) }
+                if site.len() > 0 { p.site = site.clone() }
+                p.brand = clip(tidy(a.get("brand")), 60)
+                p.market = v.market()
+                for (name, _, _) in NOTE_NAMES { set_note(mut p, name, clip(a.get(name).trim(), 4000)) }
+                p.rivals = read_known(a.get("rivals"), true)
+                p.pages = read_known(a.get("pages"), false)
+            }
+        })
+        if done == .Some(true) { return see_other(if a.get("do") == "archive" { "/" } else { v.to("/project") }) }
+    }
+    let p = v.p.clone()
+    let out = "<div class=\"stack\"><h1>${esc(p.name)}</h1><form method=\"post\" class=\"make\"><label class=\"field\">Website<input name=\"site\" value=\"${esc(p.site)}\" required></label><label class=\"field\">Name<input name=\"name\" value=\"${esc(p.name)}\" required></label><label class=\"field\">What people call it<input name=\"brand\" value=\"${esc(p.brand)}\" placeholder=\"${esc(p.name)}\"><small>AI answers are searched for this name.</small></label><div class=\"field\">Where people search<div class=\"line\">${choose_market(p.market)}</div></div>"
+    for (name, title, hint) in NOTE_NAMES { out.push("<label class=\"field\">$title<textarea name=\"$name\" maxlength=\"4000\">${esc(p.note(name))}</textarea><small>$hint</small></label>") }
+    out.push("<label class=\"field\">Competitors, one on every line<textarea name=\"rivals\" placeholder=\"example.com - what you know about them\">${esc(known_lines(p.rivals))}</textarea></label><label class=\"field\">Pages that matter, one on every line<textarea name=\"pages\" placeholder=\"/pricing - where people buy\">${esc(known_lines(p.pages))}</textarea><small>Your agent reads all of this before it starts, and adds what it finds out.</small></label><div class=\"line\"><button name=\"do\" value=\"save\">Save</button><button class=\"quiet\" name=\"do\" value=\"archive\">${if p.archived { "Bring it back" } else { "Archive this project" }}</button></div></form>")
+    if p.log.len() > 0 {
+        out.push("<section><header><h2>What was found out</h2></header><table class=\"table\"><tbody>")
+        for i in 0..std.num.min(p.log.len(), 30) {
+            let n = p.log[p.log.len() - 1 - i].clone()
+            out.push("<tr><td class=\"t\">${day_name(n.at, v.ask.now)}</td><td>${esc(n.text)}</td></tr>")
+        }
+        out.push("</tbody></table></section>")
+    }
+    out.push("</div>")
+    v.page(p.name, "/project", out)
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Costs
+
+pub fn costs_page(ask: Ask, demo: bool) -> http.Response needs { Vault, std.sys.Clock } {
+    let bad: Option<str> = .None
+    if ask.post {
+        let n: Option<f64> = try std.num.parse_f64(ask.get("limit").replace("$$", "").replace(",", ".").trim())
+        if n is .Some(x) && x >= 0.0 && x <= 100_000.0 {
+            let _: Option<()> = try change<Settings, ()>("settings.json", Settings {}, { mut s => s.limit = x })
+            return see_other("/costs")
+        }
+        bad = .Some("Type an amount in dollars, such as 5.")
+    }
+    let all = spent_in(ask.now)
+    let sum: f64 = 0.0
+    let c = Civil.of(ask.now)
+    let days: Vec<f64> = Vec.filled(c.day.to_u64(), 0.0)
+    let kinds: std.OrderedMap<str, (f64, u64)> = std.OrderedMap.new()
+    for s in all {
+        sum += s.cost
+        let d = Civil.of(s.at).day.to_u64()
+        if d >= 1 && d <= days.len() { days[d - 1] += s.cost }
+        let name = kind_of_path(s.path)
+        let (x, n) = kinds.get_cloned(name) ?? (0.0, 0)
+        kinds.insert(name, (x + s.cost, n + 1))
+    }
+    let line = Series { unit: "", values: days.clone(), money: true, labels: ["${i + 1} ${month_name(c.month)}" for i in 0..c.day.to_u64()] }
+    for i in 0..c.day.to_u64() { if i % 5 == 0 || i + 1 == c.day.to_u64() { line.marks.push((i, "${i + 1} ${month_name(c.month)}")) } }
+    let out = "<div class=\"stack\"><h1>Costs</h1>${no_answer(bad)}<div class=\"figures\">${figure(dollars(spent_today(ask.now)), "today")}${figure(dollars(sum), "this month")}${figure(with_commas(all.len()), "questions this month")}</div>"
+    out.push("<form method=\"post\" class=\"line\"><label for=\"limit\">Never spend more in a day than</label><input id=\"limit\" name=\"limit\" value=\"$$${digits(settings().limit, 2)}\" size=\"7\"><button>Save</button></form>")
+    if all.len() == 0 { out.push("<p class=\"say\">Nothing was spent this month. A red button costs money, and says how much. Everything else is free.</p>") } else {
+        if days.len() > 1 { out.push("<section><header><h2>Day by day</h2></header>${line_chart(line)}</section>") }
+        let rows = [(k.0.clone(), k.1.0, k.1.1) for k in kinds.entries()]
+        rows.sort_by({ a, b => if a.1 > b.1 { .Less } else { .Greater } })
+        let most = std.f64.max(rows[0].1, 0.000001)
+        out.push("<div class=\"halves\"><section><header><h2>On what</h2></header><ul class=\"rows\">${std.text.join(["<li><span class=\"row\" style=\"--w:${digits(r.1 / most * 100.0, 1)}%\"><span>${r.0}</span><b>${dollars(r.1)}</b></span></li>" for r in rows], "")}</ul></section><section><header><h2>The latest</h2></header><table class=\"table\"><tbody>")
+        for i in 0..std.num.min(all.len(), 40) {
+            let s = all[all.len() - 1 - i].clone()
+            out.push("<tr><td>${esc(s.why)}</td><td class=\"t\">${ago(ask.now - s.at)}</td><td class=\"n\">${dollars(s.cost)}</td></tr>")
+        }
+        out.push("</tbody></table></section></div>")
+    }
+    out.push("</div>")
+    plain_page("Costs", "/costs", out, demo, ask.now)
+}
+
+priv fn kind_of_path(path: str) -> str {
+    if path.contains("backlinks/") { "Links" } else if path.contains("ai_optimization/") || path.contains("ai_mode") { "AI answers" } else if path.contains("lighthouse") { "Speed tests" } else if path.contains("serp/google/maps") || path.contains("local_finder") || path.contains("business_data") { "Google Maps" } else if path.contains("serp/") { "Google results" } else if path.contains("ranked_keywords") || path.contains("domain") || path.contains("relevant_pages") || path.contains("serp_competitors") || path.contains("rank_overview") { "Websites" } else { "Keywords" }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Setting up
+
+pub fn setup_page(ask: Ask, demo: bool) -> http.Response needs { Vault, Web, std.sys.Clock } {
+    let bad: Option<str> = .None
+    if ask.post {
+        let token = ask.get("token").trim()
+        if ask.get("do") == "forget" { token = "" } else if demo { bad = .Some("The demo doesn't need a token. Start Blood SEO without the word demo to use your own.") } else { bad = try_token(token) }
+        if bad is .None {
+            let _: Option<()> = try change<Settings, ()>("settings.json", Settings {}, { mut s => s.token = token.clone() })
+            return see_other("/setup")
+        }
+    }
+    let s = settings()
+    let out = "<div class=\"stack\"><h1>Set up</h1>${no_answer(bad)}<ol class=\"steps\"><li><h2>Your token of treg</h2>"
+    if s.token.len() > 0 {
+        out.push("<p>Blood SEO has a token that ends with <code>${esc(s.token[std.num.max(s.token.len(), 4) - 4..].clone())}</code>. It is in <code>settings.json</code> in your folder, and goes to treg only.</p><form method=\"post\">${hidden("do", "forget")}<button class=\"quiet\">Forget it</button></form>")
+    } else {
+        out.push("<p>All data comes from <a href=\"https://treg.to\" rel=\"noreferrer noopener\" target=\"_blank\">treg.to</a>, where you pay for every question and nothing by the month. Make an account there, and copy the API key of your team from <a href=\"https://treg.to/app\" rel=\"noreferrer noopener\" target=\"_blank\">your dashboard</a>.</p><form method=\"post\" class=\"line\"><input class=\"grow\" name=\"token\" type=\"password\" placeholder=\"Paste it here\" aria-label=\"The token of treg\" autocomplete=\"off\" required><button>Save</button></form>")
+    }
+    out.push("</li><li><h2>Your agent</h2><p>Claude Code, Codex and other agents can do everything that you can here. Give your agent this address and key:</p><pre id=\"code\">claude mcp add --transport http bloodseo ${esc(ask.home)}/mcp \\\n  --header \"Authorization: Bearer ${esc(s.key)}\"</pre><div><button class=\"quiet\" data-copy=\"#code\">Copy</button></div></li><li><h2>Signing in</h2><p>This key opens Blood SEO in another browser too: <code>${esc(s.key)}</code></p><p><a href=\"/logout\">Sign out here</a></p></li></ol></div>")
+    plain_page("Set up", "/setup", out, demo, ask.now)
+}

@@ -1,0 +1,124 @@
+/// A project is a website with everything about it. What you and your agents know about it is kept with it.
+namespace bloodseo
+
+/// Somebody who wants to be found for the same.
+@derive(std.Json, Eq)
+pub struct Known { pub site: str = "", pub note: str = "" }
+
+/// A piece of text about the project, by its name.
+@derive(std.Json, Eq)
+pub struct Note { pub name: str = "", pub text: str = "" }
+
+/// Something that was found out, and when.
+@derive(std.Json, Eq)
+pub struct Noted { pub at: i64 = 0, pub text: str = "" }
+
+@derive(std.Json, Eq)
+pub struct Project {
+    pub id: u64 = 0
+    pub name: str = ""
+    /// `example.com`
+    pub site: str = ""
+    pub market: Market = Market {}
+    /// What AI answers call it. The name of the project if it is empty.
+    pub brand: str = ""
+    pub made: i64 = 0
+    pub archived: bool = false
+    /// What it is about, by the names that agents use: `business_overview`, `current_goal` …
+    pub notes: Vec<Note> = []
+    pub rivals: Vec<Known> = []
+    pub pages: Vec<Known> = []
+    pub log: Vec<Noted> = []
+    /// The property in Search Console and the one in Google Analytics.
+    pub console: str = ""
+    pub analytics: str = ""
+}
+
+pub fn projects() -> Vec<Project> needs { Vault } { load<Vec<Project>>("projects.json", []) }
+
+pub fn project(id: u64) -> Option<Project> needs { Vault } {
+    for p in projects() { if p.id == id { return .Some(p.clone()) } }
+    .None
+}
+
+/// Changes a project, and says whether there is one.
+pub fn change_project(id: u64, f: (mut Project) -> ()) -> bool needs { Vault } fails { std.sys.IoError } {
+    change<Vec<Project>, bool>("projects.json", [], { mut all =>
+        let found = false
+        for i in 0..all.len() { if all[i].id == id {
+            f(mut all[i])
+            found = true
+        } }
+        found
+    })?
+}
+
+/// Makes a project, and says which number it has.
+pub fn make_project(move p: Project, now: i64) -> u64 needs { Vault } fails { std.sys.IoError } {
+    p.id = next_id()?
+    p.made = now
+    let id = p.id
+    change<Vec<Project>, ()>("projects.json", [], { mut all => all.push(p.clone()) })?
+    id
+}
+
+pub fn Project.called(p: Project) -> str { if p.brand.len() > 0 { p.brand.clone() } else { p.name.clone() } }
+
+/// Where something of a project is kept.
+pub fn Project.file(p: Project, name: str) -> str { "p${p.id}/$name" }
+
+/// A keyword that somebody kept.
+@derive(std.Json, Eq)
+pub struct Saved {
+    pub id: u64 = 0
+    pub w: Word = Word {}
+    pub market: Market = Market {}
+    pub tags: Vec<str> = []
+    pub at: i64 = 0
+}
+
+pub fn saved_words(p: Project) -> Vec<Saved> needs { Vault } { load<Vec<Saved>>(p.file("words.json"), []) }
+
+/// Keeps keywords. One that is here already gets the new numbers and tags, and how many were new is the answer.
+pub fn save_words(p: Project, words: Vec<Word>, tags: Vec<str>, m: Market, now: i64) -> u64 needs { Vault } fails { std.sys.IoError } {
+    let first = next_id()?
+    let n = change<Vec<Saved>, u64>(p.file("words.json"), [], { mut all =>
+        let fresh: u64 = 0
+        for w in words {
+            let word = plain_word(w.word)
+            if word.len() == 0 || word.len() > 200 { continue }
+            let at: Option<u64> = .None
+            for i in 0..all.len() { if all[i].w.word == word && all[i].market == m { at = .Some(i) } }
+            match at {
+                .Some(i) => {
+                    if w.volume is .Some(_) { all[i].w = w.clone() }
+                    all[i].w.word = word
+                    for t in tags { if !all[i].tags.contains(t) { all[i].tags.push(t.clone()) } }
+                }
+                .None => {
+                    let s = Saved { id: first * 100_000 + fresh, w: w.clone(), market: m.clone(), tags: tags.clone(), at: now }
+                    s.w.word = word
+                    all.push(move s)
+                    fresh += 1
+                }
+            }
+        }
+        fresh
+    })?
+    n
+}
+
+test "projects and their keywords" {
+    provide { std.sys.MemFs } { provide { Vault.Disk("/d") } {
+        let id = make_project(Project { name: "Van Helsing Supplies", site: SHOP }, 5)?
+        let p = project(id) ?? Project {}
+        assert p.called() == "Van Helsing Supplies" && p.made == 5 && project(99) is .None
+        assert change_project(id, { mut x => x.brand = "Van Helsing" })? && (project(id) ?? Project {}).called() == "Van Helsing"
+        let m = Market {}
+        assert save_words(p, [Word { word: "Holy  Water" }, Word { word: "stake", volume: .Some(5.0) }], ["shop"], m, 6)? == 2
+        assert save_words(p, [Word { word: "holy water", volume: .Some(9.0) }], ["water"], m, 7)? == 0
+        let all = saved_words(p)
+        assert all.len() == 2 && all[0].w.word == "holy water" && all[0].w.volume == .Some(9.0) && all[0].tags == ["shop", "water"] && all[0].id != all[1].id
+        assert save_words(p, [Word { word: "stake" }], [], Market { country: 2826 }, 8)? == 1
+    } }
+}

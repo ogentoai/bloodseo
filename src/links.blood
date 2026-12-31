@@ -1,0 +1,117 @@
+/// Who links to a website.
+namespace bloodseo
+
+pub struct LinkSum {
+    /// How much weight a website has because of its links, from 0 to 100.
+    pub rank: f64 = 0.0
+    pub links: f64 = 0.0
+    pub sites: f64 = 0.0
+    /// Links from pages that ask Google not to follow them.
+    pub nofollow_sites: f64 = 0.0
+    /// From 0 to 100.
+    pub spam: f64 = 0.0
+    /// Links to pages that don't exist anymore, and how many pages that are.
+    pub broken: f64 = 0.0
+    pub broken_pages: f64 = 0.0
+    pub ips: f64 = 0.0
+    pub first: str = ""
+    /// Country, or ending of the address, with how many links come from there.
+    pub endings: Vec<(str, f64)> = []
+    pub kinds: Vec<(str, f64)> = []
+    pub countries: Vec<(str, f64)> = []
+}
+
+/// Every question about links starts with this. Links inside a website don't count.
+priv fn links_body(target: str) -> str { "\"target\":${std.json.encode(target)},\"include_subdomains\":true,\"exclude_internal_backlinks\":true,\"backlinks_status_type\":\"live\",\"rank_scale\":\"one_hundred\"" }
+
+pub fn links_question(target: str) -> Question { Question { path: "dataforseo/backlinks/summary/live", rows: 1, why: "Links to $target", body: "[{${links_body(target)},\"internal_list_limit\":10}]" } }
+
+priv fn counts_at(j: Json, path: str) -> Vec<(str, f64)> {
+    let out: Vec<(str, f64)> = [(j.key(i), j.num(i, "")) for i in j.items(0, "$RESULT.$path") if j.key(i).len() > 0]
+    out.sort_by({ a, b => if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else { .Equal } })
+    out
+}
+
+pub fn read_links(j: Json) -> LinkSum {
+    let r = RESULT
+    LinkSum {
+        rank: j.num(0, "$r.rank"), links: j.num(0, "$r.backlinks"), sites: j.num(0, "$r.referring_domains"), nofollow_sites: j.num(0, "$r.referring_domains_nofollow"),
+        spam: j.num(0, "$r.backlinks_spam_score"), broken: j.num(0, "$r.broken_backlinks"), broken_pages: j.num(0, "$r.broken_pages"), ips: j.num(0, "$r.referring_ips"), first: j.text(0, "$r.first_seen"),
+        endings: counts_at(j, "referring_links_tld"), kinds: counts_at(j, "referring_links_types"), countries: counts_at(j, "referring_links_countries"),
+    }
+}
+
+/// The past year of its links.
+pub fn links_past_question(target: str, now: i64) -> Question {
+    let c = Civil.of(now)
+    Question { path: "dataforseo/backlinks/history/live", keep: 25 * DAY_MS, why: "The past year of links to $target", body: "[{\"target\":${std.json.encode(target)},\"date_from\":\"${c.year - 1}-${two(c.month)}-01\",\"rank_scale\":\"one_hundred\"}]" }
+}
+
+pub struct LinkMonth { pub at: i64, pub rank: f64, pub links: f64, pub sites: f64, pub fresh: f64, pub lost: f64 }
+
+pub fn read_links_past(j: Json) -> Vec<LinkMonth> {
+    let out: Vec<LinkMonth> = []
+    for i in j.items(0, "$RESULT.items") {
+        let at = read_time(j.text(i, "date")) ?? continue
+        // DataForSEO spells some names in two ways.
+        out.push(LinkMonth { at, rank: j.num(i, "rank"), links: j.num(i, "backlinks"), sites: j.num(i, "referring_domains"), fresh: j.maybe(i, "new_referring_domains") ?? j.num(i, "new_reffering_domains"), lost: j.maybe(i, "lost_referring_domains") ?? j.num(i, "lost_reffering_domains") })
+    }
+    out.sort_by({ a, b => a.at.cmp(b.at) })
+    out
+}
+
+@derive(std.Json, Eq)
+pub struct LinkSite { pub site: str = "", pub rank: f64 = 0.0, pub links: f64 = 0.0, pub spam: f64 = 0.0, pub first: str = "", pub broken: f64 = 0.0 }
+
+pub fn link_sites_question(target: str, rows: u64, from: u64) -> Question {
+    Question { path: "dataforseo/backlinks/referring_domains/live", rows, why: "Websites that link to $target", body: "[{${links_body(target)},\"limit\":$rows,\"offset\":$from,\"order_by\":[\"rank,desc\"]}]" }
+}
+
+pub fn read_link_sites(j: Json) -> Found<LinkSite> {
+    Found<LinkSite> { total: j.count(0, "$RESULT.total_count"), rows: [LinkSite { site: j.text(i, "domain"), rank: j.num(i, "rank"), links: j.num(i, "backlinks"), spam: j.num(i, "backlinks_spam_score"), first: j.text(i, "first_seen"), broken: j.num(i, "broken_backlinks") } for i in j.items(0, "$RESULT.items")] }
+}
+
+@derive(std.Json, Eq)
+pub struct Link {
+    pub site: str = ""
+    pub from: str = ""
+    pub title: str = ""
+    pub to: str = ""
+    /// The words that people click on.
+    pub anchor: str = ""
+    pub kind: str = ""
+    pub follow: bool = false
+    pub rank: f64 = 0.0
+    pub spam: f64 = 0.0
+    pub first: str = ""
+    pub fresh: bool = false
+    pub lost: bool = false
+    pub broken: bool = false
+}
+
+/// The links themselves. With `each`, one from every website.
+pub fn link_list_question(target: str, rows: u64, from: u64, each: bool, broken: bool) -> Question {
+    Question {
+        path: "dataforseo/backlinks/backlinks/live", rows, why: "Links to $target, one by one",
+        body: "[{${links_body(target)},\"limit\":$rows,\"offset\":$from,\"mode\":\"${if each { "one_per_domain" } else { "as_is" }}\",\"order_by\":[\"rank,desc\"]${if broken { ",\"filters\":[\"is_broken\",\"=\",true]" } else { "" }}}]",
+    }
+}
+
+pub fn read_link_list(j: Json) -> Found<Link> {
+    Found<Link> { total: j.count(0, "$RESULT.total_count"), rows: [Link {
+        site: j.text(i, "domain_from"), from: j.text(i, "url_from"), title: j.text(i, "page_from_title"), to: j.text(i, "url_to"), anchor: j.text(i, "anchor"), kind: j.text(i, "item_type"),
+        follow: j.yes(i, "dofollow"), rank: j.num(i, "rank"), spam: j.maybe(i, "backlink_spam_score") ?? j.num(i, "backlinks_spam_score"), first: j.text(i, "first_seen"),
+        fresh: j.yes(i, "is_new"), lost: j.yes(i, "is_lost"), broken: j.yes(i, "is_broken"),
+    } for i in j.items(0, "$RESULT.items")] }
+}
+
+/// The words of links, or the pages they go to: a name with links, websites and rank.
+pub struct LinkGroup { pub name: str, pub links: f64, pub sites: f64, pub rank: f64, pub broken: f64 }
+
+pub fn anchors_question(target: str, rows: u64) -> Question { Question { path: "dataforseo/backlinks/anchors/live", rows, why: "Words of links to $target", body: "[{${links_body(target)},\"limit\":$rows,\"order_by\":[\"referring_domains,desc\"]}]" } }
+
+pub fn linked_pages_question(target: str, rows: u64) -> Question { Question { path: "dataforseo/backlinks/domain_pages_summary/live", rows, why: "Pages of $target with links", body: "[{${links_body(target)},\"limit\":$rows,\"order_by\":[\"referring_domains,desc\"]}]" } }
+
+pub fn read_link_groups(j: Json) -> Found<LinkGroup> {
+    Found<LinkGroup> { total: j.count(0, "$RESULT.total_count"), rows: [LinkGroup { name: if j.text(i, "url").len() > 0 { j.text(i, "url") } else { j.text(i, "anchor") }, links: j.num(i, "backlinks"), sites: j.num(i, "referring_domains"), rank: j.num(i, "rank"), broken: j.num(i, "broken_backlinks") } for i in j.items(0, "$RESULT.items")] }
+}

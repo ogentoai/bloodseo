@@ -1,0 +1,243 @@
+/// What is wrong with a website. The rules, their limits and their names are those of OpenSEO.
+namespace bloodseo
+
+/// Something wrong with one page.
+@derive(std.Json, Eq)
+pub struct Issue {
+    pub kind: str = ""
+    pub url: str = ""
+    /// What exactly, in a few words.
+    pub what: str = ""
+    /// Other pages that it is about.
+    pub others: Vec<str> = []
+}
+
+pub struct Rule {
+    pub kind: str
+    /// 0 is serious, 1 is worth doing, 2 is good to know.
+    pub weight: u64
+    pub name: str
+    pub why: str
+    pub fix: str
+}
+
+const RULES: [(str, u64, str, str, str); 31] = [
+    ("blocked-page", 0, "The crawler was stopped", "The website showed a check for robots, or said no, instead of the page. Other crawlers may be stopped too.", "Let the user agent BloodSEO-Audit through in the settings of your firewall, and run the audit again."),
+    ("server-error", 0, "The server fails", "The page answers with an error of the server. Google comes back less often, and may drop the page.", "Look in the logs of the server for this address and repair what is broken. If the page is gone, answer with 404 or 410, or send people on to a page that fits."),
+    ("broken-internal-link", 0, "Link to a page that isn't there", "This page links to a page of your own that gives an error. Visitors and search engines hit a dead end.", "Point the link to the right page, or take it away. If the page has moved, link to the new address itself."),
+    ("missing-title", 0, "No title", "The title is the line that people click on in Google, and it says most about what the page is about.", "Add a title of its own of 50 to 60 characters, with the subject of the page in it."),
+    ("javascript-rendering-suspected", 1, "The page may need JavaScript", "There is a place for an app in the page, and nearly no text, headings, links or images. The rest of the rules were skipped for it.", "Send the important text and links along in the page itself, by rendering it on the server or beforehand."),
+    ("rate-limited-page", 1, "Too many questions", "The server said that we asked too much, so this page wasn't checked. We waited and tried once more.", "Allow crawlers a little more, or make an exception for the user agent BloodSEO-Audit. Then run the audit again."),
+    ("crawl-rate-limited", 1, "Stopped early: too many questions", "The website kept saying that we asked too much, so we stopped. This list isn't complete.", "Run the audit again later, or let the user agent BloodSEO-Audit through."),
+    ("crawl-time-limit", 1, "Stopped early: it took too long", "The audit took more than an hour, so it stopped. This list isn't complete.", "Run the audit again with fewer pages."),
+    ("crawl-page-limit", 1, "Stopped early: enough pages", "There are more pages than you asked for, so this is only a part of the website. Pages without links to them weren't looked for.", "Run the audit again with more pages. You can keep us away from parts that don't matter with a group for BloodSEO-Audit in robots.txt."),
+    ("broken-page", 1, "Page that isn't there", "This address gives an error such as 404. If your sitemap or other pages name it, crawlers keep coming back for nothing.", "Bring the page back if it should be there. If not, take it out of the sitemap and out of your links, and send people on to the page that comes closest."),
+    ("duplicate-title", 1, "The same title twice", "Several pages have the same title, so Google can't tell which one to show.", "Give every page a title of its own. If a template makes them, put the name or the place in it."),
+    ("duplicate-meta-description", 1, "The same description twice", "Several pages have the same description, so they look the same in Google.", "Write one for every page, or leave it out: then Google takes a part of the text, which is better than the wrong one."),
+    ("duplicate-content", 1, "The same text twice", "Several addresses show exactly the same text. Google keeps one of them, and links to the others count for less.", "Choose the address that counts, name it as the canonical on the others, and send the others on to it if you can."),
+    ("missing-meta-description", 1, "No description", "Google makes one up from the text of the page, and that is often less inviting.", "Add a description of 70 to 160 characters that says what the page is about and why to click."),
+    ("missing-h1", 1, "No main heading", "There is no H1, the heading that says what the page is about.", "Add one H1 that fits the title."),
+    ("multiple-h1", 1, "More than one main heading", "With more than one H1 it isn't clear what the page is about. Often a logo is one by accident.", "Keep one H1, and make H2 or H3 of the others."),
+    ("redirect-chain", 1, "Sent on more than once", "It takes two or more steps to get to the page. Every step takes time, and crawlers may give up.", "Send the first address, and the links to it, straight to the last one."),
+    ("redirect-loop", 1, "Sent around in a circle", "This address ends up at itself again, so nobody ever sees a page.", "Follow the rules for this address and break the circle."),
+    ("canonical-conflict", 1, "Two different canonicals", "The page names one address as the canonical, and the headers of the server another. Google ignores both then.", "Name it in one place only. The head of the page is the usual one."),
+    ("thin-content", 1, "Little text", "There are fewer than 150 words on the page. Such pages are seldom found.", "Write more that is of use, put it together with another page, or keep it out of Google with noindex."),
+    ("images-missing-alt", 1, "Images without words", "Some images don't say what is on them. Blind people and search engines can't know.", "Write in the alt of each image what is on it. For decoration, leave the alt there and empty."),
+    ("orphan-page", 1, "No page links to it", "We only know this page from your sitemap. Visitors can't find it by clicking, and Google thinks little of it.", "Link to it from pages that fit, or take it out of the sitemap."),
+    ("no-outgoing-links", 1, "Dead end", "There isn't a single link on the page, so nobody can go on from it.", "Add links to pages about the same, to the section above it, or to the first page."),
+    ("title-too-long", 2, "Long title", "Google cuts titles off after about 60 characters.", "Make it 50 to 60 characters, with the most important words first."),
+    ("title-too-short", 2, "Short title", "With fewer than 10 characters it says little about the page.", "Make it a phrase of 30 to 60 characters."),
+    ("meta-description-too-long", 2, "Long description", "Google cuts it off after about 160 characters.", "Make it 70 to 160 characters, and keep the reason to click."),
+    ("meta-description-too-short", 2, "Short description", "With fewer than 70 characters you leave room unused, and Google often takes something else from the page.", "Make it 70 to 160 characters."),
+    ("heading-order-skip", 2, "Headings skip a level", "An H4 comes right after an H2, for example. Screen readers lose the thread.", "Go down one level at a time: H1, H2, H3."),
+    ("slow-response", 2, "Slow server", "It took more than 1.5 seconds before the page was there.", "Look at what the server does for this page, and keep the result for the next visitor."),
+    ("noindex-page", 2, "Kept out of Google", "The page asks search engines not to keep it. That is often on purpose.", "If people should find it, take the noindex away. If not, there is nothing to do."),
+    ("canonicalized-page", 2, "Another page counts", "The page names another address as the one that counts. That is fine if it is on purpose.", "If this page should be found itself, make its canonical its own address."),
+]
+
+/// This one is short, so it isn't in the list above.
+const DEEP: (str, u64, str, str, str) = ("deep-page", 2, "Far from the first page", "It takes five clicks or more to get here from the first page. Such pages are read less often.", "Link to it from a page higher up, such as a category.")
+
+pub fn rules() -> Vec<Rule> {
+    let out: Vec<Rule> = [Rule { kind: r.0.clone(), weight: r.1, name: r.2.clone(), why: r.3.clone(), fix: r.4.clone() } for r in RULES]
+    out.push(Rule { kind: DEEP.0.clone(), weight: DEEP.1, name: DEEP.2.clone(), why: DEEP.3.clone(), fix: DEEP.4.clone() })
+    out
+}
+
+pub fn rule_of(kind: str) -> Rule {
+    for r in rules() { if r.kind == kind { return r.clone() } }
+    Rule { kind: kind.clone(), weight: 2, name: kind.clone(), why: "", fix: "" }
+}
+
+pub fn weight_name(w: u64) -> str { match w { 0 => "Serious", 1 => "Worth doing", _ => "Good to know" } }
+
+/// Everything that is wrong, given all pages. `complete` is false if there are pages that we didn't get to.
+pub fn find_issues(pages: Vec<Page>, start: str, complete: bool) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    for p in pages { page_issues(mut out, p) }
+    twins(mut out, pages)
+    detours(mut out, pages)
+
+    // Links to pages of our own that give an error, one for each link.
+    let bad: Map<str, u64> = Map.new()
+    let known: Map<str, u64> = Map.new()
+    for i in 0..pages.len() {
+        let p = pages[i].clone()
+        known.insert(p.url.clone(), i)
+        if p.how == "ok" && p.status >= 400 { bad.insert(p.url, p.status) }
+    }
+    let linked: Set<str> = Set.new()
+    for p in pages {
+        if !p.fine() { continue }
+        for l in p.links {
+            if !l.inside { continue }
+            if l.to != p.url { let _ = linked.insert(l.to.clone()) }
+            if bad.get_cloned(l.to) is .Some(status) { out.push(Issue { kind: "broken-internal-link", url: p.url.clone(), what: "$status${if l.words.len() > 0 { ", behind “${clip(l.words, 60)}”" } else { "" }}", others: [l.to.clone()] }) }
+        }
+    }
+    // A link to an address that sends people on, is a link to where they end up.
+    for p in pages {
+        if p.to.len() == 0 || !linked.contains(p.url) { continue }
+        let at = p.to.clone()
+        for _ in 0..10u64 {
+            if !linked.insert(at.clone()) { break }
+            let .Some(i) = known.get_cloned(at) else { break }
+            if pages[i].to.len() == 0 { break }
+            at = pages[i].to.clone()
+        }
+    }
+    if complete && !pages.any({ p => p.shell }) {
+        for p in pages { if p.fine() && p.html && p.is_open() && p.url != start && !linked.contains(p.url) { out.push(Issue { kind: "orphan-page", url: p.url.clone(), what: "Only in the sitemap" }) } }
+    }
+    out
+}
+
+priv fn add_issue(mut out: Vec<Issue>, p: Page, kind: str, what: str) { out.push(Issue { kind: kind.clone(), url: p.url.clone(), what: what.clone() }) }
+
+priv fn page_issues(mut out: Vec<Issue>, p: Page) {
+    if p.how == "blocked" { return add_issue(mut out, p, "blocked-page", "${p.status}") }
+    if p.how == "busy" { return add_issue(mut out, p, "rate-limited-page", "${p.status}") }
+    if p.how != "ok" { return }
+    if p.status >= 500 { return add_issue(mut out, p, "server-error", "${p.status}") }
+    if p.status >= 400 { return add_issue(mut out, p, "broken-page", "${p.status}") }
+    if p.status >= 300 { return }
+    if p.ms > 1500 { add_issue(mut out, p, "slow-response", "${digits(p.ms.to_f64() / 1000.0, 1)} seconds") }
+    // A PDF can't have a title.
+    if !p.html { return }
+    if !p.is_open() { add_issue(mut out, p, "noindex-page", p.robots) }
+    if p.canonical.len() > 0 && p.header_canonical.len() > 0 && p.canonical != p.header_canonical { add_issue(mut out, p, "canonical-conflict", "${p.canonical} and ${p.header_canonical}") }
+    if p.main().len() > 0 && p.main() != p.url { add_issue(mut out, p, "canonicalized-page", p.main()) }
+    if p.depth is .Some(d) { if d >= 5 { add_issue(mut out, p, "deep-page", "$d clicks") } }
+    if p.shell { return add_issue(mut out, p, "javascript-rendering-suspected", count_of(p.words, "word", "words")) }
+    let title = p.title.clone() ?? ""
+    let n = letters(title)
+    if n == 0 { add_issue(mut out, p, "missing-title", "") } else if n > 60 { add_issue(mut out, p, "title-too-long", "$n characters: ${clip(title, 100)}") } else if n < 10 { add_issue(mut out, p, "title-too-short", "$n characters: $title") }
+    let about = p.about.clone() ?? ""
+    let m = letters(about)
+    if m == 0 { add_issue(mut out, p, "missing-meta-description", "") } else if m > 160 { add_issue(mut out, p, "meta-description-too-long", "$m characters: ${clip(about, 100)}") } else if m < 70 { add_issue(mut out, p, "meta-description-too-short", "$m characters: $about") }
+    let tops: u64 = 0
+    let skip = ""
+    for i in 0..p.levels.len() {
+        if p.levels[i] == 1 { tops += 1 }
+        if i > 0 && p.levels[i] > p.levels[i - 1] + 1 && skip.len() == 0 { skip = "H${p.levels[i]} after H${p.levels[i - 1]}" }
+    }
+    if tops == 0 { add_issue(mut out, p, "missing-h1", "") } else if tops > 1 { add_issue(mut out, p, "multiple-h1", "$tops of them") }
+    if skip.len() > 0 { add_issue(mut out, p, "heading-order-skip", skip) }
+    if p.is_open() && p.words < 150 { add_issue(mut out, p, "thin-content", count_of(p.words, "word", "words")) }
+    if p.blind > 0 { add_issue(mut out, p, "images-missing-alt", "${p.blind} of ${p.images}") }
+    if p.is_open() && p.links.len() == 0 { add_issue(mut out, p, "no-outgoing-links", "") }
+}
+
+/// Pages that say the same. A page that names another one as the one that counts was dealt with already.
+priv fn twins(mut out: Vec<Issue>, pages: Vec<Page>) {
+    for (kind, which) in [("duplicate-title", 0u64), ("duplicate-meta-description", 1), ("duplicate-content", 2)] {
+        let groups: std.OrderedMap<str, Vec<str>> = std.OrderedMap.new()
+        for p in pages {
+            if !p.fine() || !p.html || p.shell || !p.is_open() || (p.main().len() > 0 && p.main() != p.url) { continue }
+            let key = match which { 0 => p.title.clone() ?? "", 1 => p.about.clone() ?? "", _ => p.print.clone() }
+            if key.len() == 0 { continue }
+            let list = groups.get_cloned(key) ?? []
+            list.push(p.url.clone())
+            groups.insert(key, move list)
+        }
+        for (key, urls) in groups.entries() {
+            if urls.len() < 2 { continue }
+            for u in urls {
+                let others: Vec<str> = [o.clone() for o in urls if o != u]
+                if others.len() > 3 { others.truncate(3) }
+                out.push(Issue { kind: kind.clone(), url: u.clone(), what: "${urls.len()} pages${if which < 2 { ": ${clip(key, 100)}" } else { "" }}", others })
+            }
+        }
+    }
+}
+
+/// Addresses that send people on more than once, or around in a circle.
+priv fn detours(mut out: Vec<Issue>, pages: Vec<Page>) {
+    let next: Map<str, str> = Map.new()
+    let aims: Set<str> = Set.new()
+    for p in pages { if p.status >= 300 && p.status < 400 && p.to.len() > 0 {
+        next.insert(p.url.clone(), p.to.clone())
+        let _ = aims.insert(p.to.clone())
+    } }
+    let walked: Set<str> = Set.new()
+    // First from the addresses that nothing sends people to, so that a chain is told once. What is left are circles.
+    for heads in [true, false] {
+        for p in pages {
+            if !next.contains(p.url) || walked.contains(p.url) || (heads && aims.contains(p.url)) { continue }
+            let hops: Vec<str> = [p.url.clone()]
+            let _ = walked.insert(p.url.clone())
+            let circle = false
+            let at = p.url.clone()
+            while next.get_cloned(at) is .Some(to) {
+                circle = hops.contains(to)
+                hops.push(to.clone())
+                let _ = walked.insert(to.clone())
+                if circle { break }
+                at = to
+            }
+            let way = std.text.join(hops, " → ")
+            if circle { out.push(Issue { kind: "redirect-loop", url: p.url.clone(), what: way }) } else if hops.len() > 2 { out.push(Issue { kind: "redirect-chain", url: p.url.clone(), what: way }) }
+        }
+    }
+}
+
+/// How healthy a website is, from 0 to 100: the share of pages without anything serious or worth doing, where a serious
+/// problem takes all of a page and another one half.
+pub fn health(pages: Vec<Page>, issues: Vec<Issue>) -> f64 {
+    let n = pages.count({ p => p.status < 300 || p.status >= 400 })
+    if n == 0 { return 0.0 }
+    let worst: Map<str, f64> = Map.new()
+    for i in issues {
+        let w = match rule_of(i.kind).weight { 0 => 1.0, 1 => 0.5, _ => 0.0 }
+        if w > (worst.get_cloned(i.url) ?? 0.0) { worst.insert(i.url.clone(), w) }
+    }
+    let lost: f64 = 0.0
+    for p in pages { if p.status < 300 || p.status >= 400 { lost += worst.get_cloned(p.url) ?? 0.0 } }
+    ((1.0 - lost / n.to_f64()) * 100.0).round()
+}
+
+test "rules for one page and for pages together" {
+    let long = "A good description of a page about wooden stakes that is long enough for the rules to leave it alone."
+    let base = Page { status: 200, html: true, title: .Some("Wooden stakes for every night"), about: .Some(long), h1: ["x"], levels: [1, 2], words: 300, print: "p1", links: [PageLink { to: "https://a.example/gone", words: "Old stakes", inside: true }] }
+    let a = base.clone()
+    a.url = "https://a.example/"
+    let b = base.clone()
+    b.url = "https://a.example/b"
+    b.levels = [1, 3, 1]
+    b.blind = 2
+    b.images = 5
+    b.ms = 1600
+    b.depth = .Some(5)
+    let gone = Page { url: "https://a.example/gone", status: 404 }
+    let r1 = Page { url: "https://a.example/r1", status: 301, to: "https://a.example/r2" }
+    let r2 = Page { url: "https://a.example/r2", status: 301, to: "https://a.example/b" }
+    let c1 = Page { url: "https://a.example/c1", status: 302, to: "https://a.example/c2" }
+    let c2 = Page { url: "https://a.example/c2", status: 302, to: "https://a.example/c1" }
+    let all = find_issues([a, b, gone, r1, r2, c1, c2], "https://a.example/", true)
+    assert all.count({ i => i.kind == "duplicate-title" }) == 2 && all.count({ i => i.kind == "duplicate-meta-description" }) == 2 && all.count({ i => i.kind == "duplicate-content" }) == 2
+    assert all.count({ i => i.kind == "broken-internal-link" }) == 2 && all.count({ i => i.kind == "broken-page" }) == 1 && all.count({ i => i.kind == "redirect-chain" }) == 1 && all.count({ i => i.kind == "redirect-loop" }) == 1
+    assert all.any({ i => i.kind == "multiple-h1" }) && all.any({ i => i.kind == "heading-order-skip" && i.what == "H3 after H1" }) && all.any({ i => i.kind == "images-missing-alt" && i.what == "2 of 5" }) && all.any({ i => i.kind == "slow-response" }) && all.any({ i => i.kind == "deep-page" })
+    assert all.count({ i => i.kind == "orphan-page" }) == 1 && !all.any({ i => i.kind == "thin-content" || i.kind == "missing-title" })
+    for i in all { assert rule_of(i.kind).fix.len() > 10 }
+    assert rules().len() == 32
+}

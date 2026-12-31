@@ -1,0 +1,180 @@
+/// The audit of a website, written up as the result of a blood test: what we found next to what is normal.
+namespace bloodseo
+
+pub fn audit_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock } {
+    let bad: Option<str> = .None
+    if v.ask.post {
+        let id = v.ask.num("id", 0)
+        match v.ask.get("do") {
+            "stop" => {
+                let _: Option<()> = try change<Vec<Audit>, ()>(v.p.file("audits.json"), [], { mut all => for i in 0..all.len() { if all[i].id == id && (all[i].state == "running" || all[i].state == "waiting") { all[i].state = "stopping" } } })
+                return see_other("${v.to("/audit")}?id=$id")
+            }
+            "drop" => {
+                let _: Option<()> = try drop_audit(v.p, id)
+                return see_other(v.to("/audit"))
+            }
+            _ => {
+                let url = v.ask.get("url").trim()
+                if clean_url(if url.contains("://") { url } else { "https://$url" }, "").len() == 0 { bad = .Some("That isn't the address of a website.") } else {
+                    let made: Option<u64> = try start_audit(v.p, url, v.ask.num("most", 200), v.ask.num("speed", 0), v.ask.now)
+                    match made { .Some(n) => return see_other("${v.to("/audit")}?id=$n"), .None => bad = .Some("The disk didn't take it. Try again.") }
+                }
+            }
+        }
+    }
+    let all = audits(v.p)
+    let id = v.ask.num("id", 0)
+    for a in all { if a.id == id { return one_audit(v, a) } }
+    if v.ask.get("new").len() == 0 && !v.ask.post && all.len() > 0 && id == 0 { return one_audit(v, all[all.len() - 1]) }
+    v.page("Site audit", "/audit", "<div class=\"top\"><h1>Site audit</h1></div>${no_answer(bad)}<div class=\"stack\"><p class=\"say\">Blood SEO reads your website like a search engine does, and looks for 32 things that can be wrong with it. That is free. Only the speed test of Lighthouse costs money.</p>${audit_form(v)}</div>")
+}
+
+const SPEED_PRICE: f64 = 0.01
+
+priv fn audit_form(v: View) -> str {
+    let speeds: Vec<(str, str)> = [("0", "No speed test")]
+    for n in [1u64, 3, 5, 10] { speeds.push(("$n", "Speed of ${count_of(n, "page", "pages")}, ${dollars(n.to_f64() * SPEED_PRICE)}")) }
+    let sizes: Vec<(str, str)> = [("${n}", "At most ${with_commas(n)} pages") for n in [50u64, 200, 1000, 5000]]
+    "<form method=\"post\" class=\"line\"><input class=\"grow\" name=\"url\" value=\"${esc(if v.demo { "${v.ask.home}/shop" } else { v.p.site.clone() })}\" aria-label=\"The website\" required>${choose("most", "How many pages", sizes, "200")}${choose("speed", "Speed test", speeds, "0")}<button>Start</button></form>"
+}
+
+priv fn state_name(a: Audit) -> str { match a.state { "waiting" => "Starts in a moment", "running" => "Reading", "stopping" => "Stopping", "stopped" => "Stopped", "failed" => "Failed", _ => "Done" } }
+
+priv fn one_audit(v: View, a: Audit) -> http.Response needs { Vault } {
+    let here = "${v.to("/audit")}?id=${a.id}"
+    let out = "<div class=\"top\"><h1>${esc(clip(bare_site(a.url), 60))}</h1>"
+    let others: Vec<(str, str)> = []
+    let all = audits(v.p)
+    for i in 0..all.len() { if all.len() - i <= 4 { others.push(("${v.to("/audit")}?id=${all[i].id}", if all[i].id == a.id || iso_day(all[i].made) != iso_day(v.ask.now) { day_name(all[i].made, v.ask.now) } else { "${day_name(all[i].made, v.ask.now)} ${iso_time(all[i].made + 0)[11..16]}" })) } }
+    if others.len() > 1 { out.push(tabs(others, day_name(a.made, v.ask.now))) }
+    out.push("<a class=\"button\" href=\"${v.to("/audit")}?new=1\">New audit</a></div>")
+    if a.state == "waiting" || a.state == "running" || a.state == "stopping" {
+        let share = if a.known == 0 { 2.0 } else { std.f64.clamp(a.done.to_f64() / std.num.min(a.known, a.most).to_f64() * 100.0, 2.0, 100.0) }
+        out.push("<div class=\"stack\" data-again=\"1000\"><p class=\"say\">${state_name(a)}. ${count_of(a.done, "page", "pages")} read${if a.known > a.done { ", and ${with_commas(a.known - a.done)} more known" } else { "" }}.</p><div class=\"progress\" style=\"--k:${digits(share, 1)}%\"></div><form method=\"post\">${hidden("do", "stop")}${hidden("id", "${a.id}")}<button class=\"quiet\">Stop here</button></form></div>")
+        return v.page("Site audit", "/audit", out)
+    }
+    if a.state == "failed" {
+        out.push("<div class=\"stack\"><p class=\"wrong\">${esc(a.why)}</p>${audit_form(v)}</div>")
+        return v.page("Site audit", "/audit", out)
+    }
+    let f = findings(v.p, a.id)
+    let kind = v.ask.get("kind")
+    let page = v.ask.get("page")
+    if kind.len() > 0 { out.push(rule_part(v, a, f, kind, here)) } else if page.len() > 0 { out.push(page_part(f, page, here)) } else if v.ask.get("tab") == "pages" { out.push(audit_pages(f, here, v)) } else if v.ask.get("tab") == "speed" { out.push("${audit_tabs(f, here, "Speed")}${speed_part(f)}") } else { out.push(audit_sum(v, a, f, here)) }
+    v.page("Site audit", "/audit", out)
+}
+
+priv fn audit_tabs(f: Findings, here: str, now: str) -> str {
+    let list: Vec<(str, str)> = [(here.clone(), "Result"), ("$here&tab=pages", "Pages")]
+    if f.speeds.len() > 0 { list.push(("$here&tab=speed", "Speed")) }
+    "<div style=\"margin-bottom:22px\">${tabs(list, now)}</div>"
+}
+
+priv fn audit_sum(v: View, a: Audit, f: Findings, here: str) -> str {
+    let serious = a.counts[0]
+    let out = "${audit_tabs(f, here, "Result")}<div class=\"stack\"><div class=\"health\">${drop(a.health)}<div><b>${show_num(a.health)}</b><p class=\"say\">of 100 for its health. ${if serious > 0 { "<span class=\"down\">${count_of(serious, "serious problem", "serious problems")}</span>" } else { "Nothing serious" }} on ${count_of(a.done, "page", "pages")}, read in ${took(a.ended - a.made)}.</p></div></div>"
+    for w in 0..3u64 {
+        let rows = ""
+        for r in rules() {
+            if r.weight != w { continue }
+            let n = f.issues.count({ i => i.kind == r.kind })
+            // Rules about the crawl itself are only there if they say something.
+            if n == 0 && r.kind.starts_with("crawl-") { continue }
+            rows.push(if n > 0 { "<tr class=\"hit\" data-to=\"$here&kind=${r.kind}\"><td><a href=\"$here&kind=${r.kind}\">${esc(r.name)}</a></td><td class=\"n\">${with_commas(n)}</td><td class=\"n\">0</td></tr>" } else { "<tr class=\"fine\"><td>${esc(r.name)}</td><td class=\"n\">0</td><td class=\"n\">0</td></tr>" })
+        }
+        out.push("<section><table class=\"lab\"><thead><tr><th><h2 style=\"color:var(--ink)\">${weight_name(w)}</h2></th><th class=\"n\">Found</th><th class=\"n\">Normal</th></tr></thead><tbody>$rows</tbody></table></section>")
+    }
+    out.push("<form method=\"post\">${hidden("do", "drop")}${hidden("id", "${a.id}")}<button class=\"quiet\">Delete this audit</button></form></div>")
+    out
+}
+
+pub fn took(ms: i64) -> str {
+    let s = std.num.max(ms, 0) / 1000
+    if s < 60 { count_of(std.num.max(s, 1).to_u64(), "second", "seconds") } else { count_of(((s + 30) / 60).to_u64(), "minute", "minutes") }
+}
+
+priv fn rule_part(v: View, a: Audit, f: Findings, kind: str, here: str) -> str {
+    let r = rule_of(kind)
+    let hits = [i.clone() for i in f.issues if i.kind == kind]
+    let out = "<div class=\"stack\"><p><a class=\"more\" href=\"$here\">Back to the result</a></p><h2>${esc(r.name)}</h2><p class=\"say\">${esc(r.why)}</p><p class=\"say\">${esc(r.fix)}</p><div class=\"scroll\"><table class=\"table\"><thead><tr><th>Page</th><th>What we saw</th></tr></thead><tbody>"
+    for k in 0..std.num.min(hits.len(), 500) {
+        let i = hits[k].clone()
+        let more: Vec<str> = [link_out(o, clip(path_of(o), 70)) for o in i.others]
+        out.push("<tr><td><a href=\"${esc("$here&page=${encode(i.url)}")}\">${esc(clip(path_of(i.url), 90))}</a></td><td>${esc(i.what)}${if more.len() > 0 { "<br><span class=\"small\">${std.text.join(more, ", ")}</span>" } else { "" }}</td></tr>")
+    }
+    out.push("</tbody></table></div>${if hits.len() > 500 { "<p class=\"soft\">The first 500 of ${with_commas(hits.len())}</p>" } else { "" }}</div>")
+    let _ = (v.demo, a.id)
+    out
+}
+
+priv fn audit_pages(f: Findings, here: str, v: View) -> str {
+    let has = v.ask.get("has").lower()
+    let rows: Vec<Page> = [p.clone() for p in f.pages if has.len() == 0 || p.url.lower().contains(has) || (p.title.clone() ?? "").lower().contains(has)]
+    let out = "${audit_tabs(f, here, "Pages")}<form class=\"line\" style=\"margin-bottom:14px\">${hidden("id", v.ask.get("id"))}${hidden("tab", "pages")}<input name=\"has\" value=\"${esc(has)}\" placeholder=\"In the address or title\" aria-label=\"In the address or title\"><button class=\"quiet\">Filter</button></form><div class=\"scroll\"><table class=\"table\"><thead><tr><th>Page</th><th class=\"n\">Answer</th><th class=\"n\">Problems</th><th class=\"n wide\">Words</th><th class=\"n wide\">Clicks away</th><th class=\"n wide\">Time</th></tr></thead><tbody>"
+    for k in 0..std.num.min(rows.len(), 1000) {
+        let p = rows[k].clone()
+        let n = f.issues.count({ i => i.url == p.url && rule_of(i.kind).weight < 2 })
+        let to = esc("$here&page=${encode(p.url)}")
+        out.push("<tr data-to=\"$to\"><td><a href=\"$to\">${esc(clip(path_of(p.url), 80))}</a>${if p.title is .Some(t) { "<br><span class=\"small\">${esc(clip(t, 90))}</span>" } else { "" }}</td><td class=\"n\">${if p.status == 0 { "none" } else { "${p.status}" }}</td><td class=\"n\">${if n > 0 { "<span class=\"down\">$n</span>" } else { "0" }}</td><td class=\"n wide\">${if p.html { with_commas(p.words) } else { "" }}</td><td class=\"n wide\">${if p.depth is .Some(d) { "$d" } else { "" }}</td><td class=\"n wide\">${with_commas(p.ms)} ms</td></tr>")
+    }
+    out.push("</tbody></table></div><p class=\"soft\" style=\"margin-top:12px\">${count_of(rows.len(), "page", "pages")}</p>")
+    out
+}
+
+priv fn page_part(f: Findings, url: str, here: str) -> str {
+    let found = [p.clone() for p in f.pages if p.url == url]
+    if found.len() == 0 { return "<p class=\"say\">This page isn't in the audit.</p>" }
+    let p = found[0].clone()
+    let out = "<div class=\"stack\"><p><a class=\"more\" href=\"$here&tab=pages\">All pages</a></p><h2>${link_out(p.url, clip(p.url, 120))}</h2>"
+    let mine = [i.clone() for i in f.issues if i.kind.len() > 0 && i.url == url]
+    if mine.len() > 0 {
+        out.push("<table class=\"table\"><thead><tr><th>Problem</th><th>What we saw</th><th class=\"wide\">What to do</th></tr></thead><tbody>")
+        for i in mine {
+            let r = rule_of(i.kind)
+            out.push("<tr><td><a href=\"$here&kind=${i.kind}\">${esc(r.name)}</a></td><td>${esc(i.what)}${if i.others.len() > 0 { "<br><span class=\"small\">${std.text.join([link_out(o, clip(path_of(o), 60)) for o in i.others], ", ")}</span>" } else { "" }}</td><td class=\"wide small\">${esc(r.fix)}</td></tr>")
+        }
+        out.push("</tbody></table>")
+    } else { out.push("<p class=\"say\">Nothing is wrong with this page.</p>") }
+    let facts: Vec<(str, str)> = [("Answer", if p.status == 0 { p.why.clone() } else { "${p.status} in ${with_commas(p.ms)} ms, ${with_commas((p.bytes + 1023) / 1024)} KB" })]
+    if p.to.len() > 0 { facts.push(("Sends people to", p.to.clone())) }
+    if p.html {
+        facts.push(("Title", p.title.clone() ?? "none"))
+        facts.push(("Description", p.about.clone() ?? "none"))
+        facts.push(("Main heading", if p.h1.len() > 0 { std.text.join(p.h1, " / ") } else { "none" }))
+        facts.push(("Words", with_commas(p.words)))
+        facts.push(("Canonical", if p.main().len() > 0 { p.main() } else { "none" }))
+        facts.push(("Images", "${p.images}${if p.blind > 0 { ", ${p.blind} without words" } else { "" }}"))
+        facts.push(("Links", "${p.links.count({ l => l.inside })} inside, ${p.links.count({ l => !l.inside })} to others"))
+        if p.robots.len() > 0 { facts.push(("For robots", p.robots.clone())) }
+        if p.lang.len() > 0 { facts.push(("Language", p.lang.clone())) }
+        if p.schema.len() > 0 { facts.push(("Data for machines", std.text.join(p.schema, ", "))) }
+    }
+    out.push("<dl>${std.text.join(["<dt>${x.0}</dt><dd>${esc(x.1)}</dd>" for x in facts], "")}</dl>")
+    let from = [q.url.clone() for q in f.pages if q.links.any({ l => l.to == url })]
+    if from.len() > 0 {
+        out.push("<section><header><h2>Pages that link to it</h2></header><ul class=\"rows\">")
+        for i in 0..std.num.min(from.len(), 20) { out.push("<li><a href=\"${esc("$here&page=${encode(from[i])}")}\"><span>${esc(path_of(from[i]))}</span></a></li>") }
+        out.push("</ul></section>")
+    }
+    out.push("</div>")
+    out
+}
+
+priv fn grade(x: f64) -> str { "${show_num(x.round())}<span class=\"vial\" style=\"--k:${show_num(x.round())}%\"></span>" }
+
+priv fn speed_part(f: Findings) -> str {
+    let out = "<div class=\"scroll\"><table class=\"table\"><thead><tr><th>Page</th><th class=\"n\">Speed</th><th class=\"n wide\">For everybody</th><th class=\"n wide\">Search engines</th><th class=\"n\">Largest thing there</th><th class=\"n wide\">Jumps</th><th class=\"wide\">What helps most</th></tr></thead><tbody>"
+    for s in f.speeds {
+        out.push("<tr><td>${esc(clip(path_of(s.url), 60))}<br><span class=\"small\">${if s.phone { "On a phone" } else { "On a computer" }}</span></td>")
+        if s.why.len() > 0 {
+            out.push("<td colspan=\"6\" class=\"soft\">${esc(s.why)}</td></tr>")
+            continue
+        }
+        let help: Vec<str> = [esc(x.what) for x in s.savings]
+        if help.len() > 3 { help.truncate(3) }
+        out.push("<td class=\"n\">${grade(s.speed)}</td><td class=\"n wide\">${grade(s.access)}</td><td class=\"n wide\">${grade(s.search)}</td><td class=\"n\">${digits(s.lcp / 1000.0, 1)} s</td><td class=\"n wide\">${digits(s.cls, 2)}</td><td class=\"wide small\">${std.text.join(help, "<br>")}</td></tr>")
+    }
+    out.push("</tbody></table></div>")
+    out
+}

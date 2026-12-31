@@ -1,0 +1,372 @@
+/// The audit itself: it reads the pages of a website one after another, a few at a time, and writes down what it sees.
+namespace bloodseo
+
+@derive(std.Json, Eq)
+pub struct Audit {
+    pub id: u64 = 0
+    pub url: str = ""
+    /// At most so many pages.
+    pub most: u64 = 200
+    /// `waiting`, `running`, `done`, `stopping`, `stopped` or `failed`.
+    pub state: str = "waiting"
+    /// Why it failed, or why it stopped early.
+    pub why: str = ""
+    pub made: i64 = 0
+    pub ended: i64 = 0
+    pub done: u64 = 0
+    /// Pages that it knows of.
+    pub known: u64 = 0
+    /// From 0 to 100.
+    pub health: f64 = 0.0
+    /// How many things are serious, worth doing, and good to know.
+    pub counts: Vec<u64> = [0, 0, 0]
+    /// How many pages to test for speed with Lighthouse, each on a phone and on a computer.
+    pub speed: u64 = 0
+}
+
+/// Everything that an audit found. This is in a file of its own.
+@derive(std.Json, Eq)
+pub struct Findings {
+    pub pages: Vec<Page> = []
+    pub issues: Vec<Issue> = []
+    pub speeds: Vec<Speed> = []
+}
+
+@derive(std.Json, Eq)
+pub struct Saving { pub what: str = "", pub ms: f64 = 0.0 }
+
+/// What Lighthouse says about a page.
+@derive(std.Json, Eq)
+pub struct Speed {
+    pub url: str = ""
+    pub phone: bool = true
+    /// From 0 to 100: speed, how usable it is for everybody, good habits, and search engines.
+    pub speed: f64 = 0.0
+    pub access: f64 = 0.0
+    pub habits: f64 = 0.0
+    pub search: f64 = 0.0
+    /// Until the largest thing is there, how much things jump, and until the server answers. In milliseconds, except the jumps.
+    pub lcp: f64 = 0.0
+    pub cls: f64 = 0.0
+    pub tbt: f64 = 0.0
+    pub ttfb: f64 = 0.0
+    /// What would help most, with the milliseconds that it saves.
+    pub savings: Vec<Saving> = []
+    pub why: str = ""
+}
+
+pub fn audits(p: Project) -> Vec<Audit> needs { Vault } { load<Vec<Audit>>(p.file("audits.json"), []) }
+
+pub fn findings(p: Project, id: u64) -> Findings needs { Vault } { read_json<Findings>(Vault.read_packed(p.file("audits/$id.gz"))) ?? Findings {} }
+
+pub fn start_audit(p: Project, url: str, most: u64, speed: u64, now: i64) -> u64 needs { Vault } fails { std.sys.IoError } {
+    let id = next_id()?
+    let a = Audit { id, url: url.clone(), most: std.num.clamp(most, 1, 5000), speed: std.num.min(speed, 10), made: now }
+    change<Vec<Audit>, ()>(p.file("audits.json"), [], { mut all => all.push(a.clone()) })?
+    add_job("audit", p.id, id, 0)?
+    id
+}
+
+priv fn change_audit(p: Project, id: u64, f: (mut Audit) -> ()) needs { Vault } {
+    let _: Option<()> = try change<Vec<Audit>, ()>(p.file("audits.json"), [], { mut all => for i in 0..all.len() { if all[i].id == id { f(mut all[i]) } } })
+}
+
+pub fn drop_audit(p: Project, id: u64) needs { Vault } fails { std.sys.IoError } {
+    drop_jobs("audit", p.id, id)
+    change<Vec<Audit>, ()>(p.file("audits.json"), [], { mut all => all.retain({ a => a.id != id }) })?
+    Vault.remove(p.file("audits/$id.gz"))
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// One page
+
+priv struct Got { status: u64 = 0, headers: Vec<(str, str)> = [], body: str = "", ms: u64 = 0, why: str = "" }
+
+priv fn Got.header(g: Got, name: str) -> str {
+    for (k, v) in g.headers { if k == name { return v.clone() } }
+    ""
+}
+
+const BODY_MAX: u64 = 12 * 1024 * 1024
+
+/// Reads an address, without going on to where it sends us.
+priv fn get(url: str, secs: u64) -> Got needs { http.Client, Web, std.sys.Clock } {
+    let t0 = std.perf.now_ns()
+    let agent = "Mozilla/5.0 (compatible; $BOT/${VERSION}; +https://github.com/ogentoai/bloodseo)"
+    let kinds = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+    let made: Option<http.ClientRequest> = try { http.ClientRequest.get(url).with_header("User-Agent", agent)?.with_header("Accept", kinds)? }
+    let .Some(r) = made else { return Got { why: "This address can't be read" } }
+    let first: Result<http.ClientResponse, http.ClientError> = try http.Client.execute(r.with_timeout(http.ClientTimeout { connect_ms: 8000, headers_ms: secs * 1000, total_ms: secs * 1000, idle_ms: secs * 1000 }).with_max_response_bytes(BODY_MAX))
+    let ms = (std.perf.now_ns() - t0) / 1_000_000
+    match first {
+        .Ok(x) => {
+            let g = Got { status: x.status.to_u64(), ms, body: std.text.from_utf8_lossy(x.body) }
+            for name in ["location", "content-type", "x-robots-tag", "link", "retry-after", "cf-mitigated"] { if x.header(name) is .Some(v) { g.headers.push((name.clone(), v)) } }
+            g
+        }
+        .Err(e) => {
+            let why = e.describe()
+            // Blood only speaks the newest TLS. For older websites we ask curl.
+            if why.contains("tls handshake") {
+                let again: Result<Back, Unreachable> = try Web.send(Letter { url: url.clone(), secs, headers: [("User-Agent", agent), ("Accept", kinds)] })
+                return match again { .Ok(b) => Got { status: b.status, headers: b.headers.clone(), body: b.body.clone(), ms: (std.perf.now_ns() - t0) / 1_000_000 }, .Err(u) => Got { why: u.why.clone(), ms } }
+            }
+            let cut: Option<u64> = try why.find(": ")
+            Got { why: if cut is .Some(i) { why[i + 2..].clone() } else { why }, ms }
+        }
+    }
+}
+
+/// What people see when a website thinks that we are a bad robot.
+priv fn is_check(g: Got) -> bool {
+    if g.header("cf-mitigated").len() > 0 || g.status == 401 || g.status == 403 || g.status == 202 { return true }
+    let start = clip(g.body, 6000).lower()
+    let words = ["just a moment...", "attention required! | cloudflare", "cf-browser-verification", "challenge-platform", "verifying you are human", "checking your browser", "one moment, please..."]
+    if g.status == 503 { return words.any({ w => start.contains(w) }) }
+    g.status >= 200 && g.status < 300 && start.contains("<title>") && words.any({ w => start.contains("<title>$w") })
+}
+
+/// `<https://example.com/a>; rel="canonical"` in the headers.
+priv fn canonical_in(link: str, url: str) -> str {
+    for part in link.split(",") {
+        if !part.lower().contains("canonical") { continue }
+        let a: Option<u64> = try part.find("<")
+        let b: Option<u64> = try part.find(">")
+        if a is .Some(x) && b is .Some(y) && y > x { return clean_url(part[x + 1..y].clone(), url) }
+    }
+    ""
+}
+
+/// Reads a page and takes it apart.
+pub fn look_at(url: str, home: str, secs: u64) -> (Page, str) needs { http.Client, Web, std.sys.Clock } {
+    let g = get(url, secs)
+    let p = Page { url: url.clone(), status: g.status, ms: g.ms, bytes: g.body.len() }
+    if g.status == 0 {
+        p.how = "failed"
+        p.why = g.why
+        return (p, "")
+    }
+    if g.status == 429 {
+        p.how = "busy"
+        p.why = g.header("retry-after")
+        return (p, "")
+    }
+    if is_check(g) {
+        p.how = "blocked"
+        return (p, "")
+    }
+    if g.status >= 300 && g.status < 400 {
+        p.to = clean_url(g.header("location"), url)
+        return (p, "")
+    }
+    p.robots = g.header("x-robots-tag")
+    p.header_canonical = canonical_in(g.header("link"), url)
+    let kind = g.header("content-type").lower()
+    p.html = kind.contains("html") || (kind.len() == 0 && g.body.trim_start().starts_with("<"))
+    let text = if p.html { read_page(mut p, std.bytes.of_str(g.body), home) } else { g.body.clone() }
+    (p, text)
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The whole website
+
+/// How many pages we ask for at the same time. More wouldn't be polite.
+const AT_ONCE: u64 = 6
+
+priv struct Trip { url: str, depth: Option<u64>, listed: bool }
+
+/// Does an audit from the start to the end.
+pub fn run_audit(project_id: u64, id: u64) needs { Vault, Source, http.Client, Web, std.sys.Clock, std.tasks.Tasks } {
+    let .Some(p) = project(project_id) else { return }
+    let mine = [a.clone() for a in audits(p) if a.id == id]
+    if mine.len() == 0 { return }
+    let a = mine[0].clone()
+    if a.state == "stopping" { return change_audit(p, id, { mut x => x.state = "stopped" }) }
+    change_audit(p, id, { mut x => x.state = "running" })
+    let t0 = now_ms()
+
+    // The address that people type may send us on, for example from http to https or to www.
+    let start = clean_url(if a.url.contains("://") { a.url.clone() } else { "https://${a.url}" }, "")
+    let (first, _) = look_at(start, start, 30)
+    if first.status == 0 && !a.url.contains("://") {
+        start = clean_url("http://${a.url}", "")
+        let (again, _) = look_at(start, start, 30)
+        first = again
+    }
+    for _ in 0..5u64 {
+        if first.to.len() == 0 { break }
+        start = first.to.clone()
+        let (next, _) = look_at(start, start, 30)
+        first = next
+    }
+    if first.status == 0 {
+        return change_audit(p, id, { mut x =>
+            x.state = "failed"
+            x.why = "The website doesn't answer: ${first.why}"
+            x.ended = now_ms()
+        })
+    }
+    let home = origin_of(start)
+    let asked = get("$home/robots.txt", 15)
+    let robots = if asked.status == 200 && !asked.body.trim_start().starts_with("<") { read_robots(asked.body) } else { Robots {} }
+
+    let queue: Vec<Trip> = [Trip { url: start.clone(), depth: .Some(0), listed: false }]
+    let known: Map<str, u64> = Map.new()
+    known.insert(start.clone(), 0)
+    // Pages from the sitemaps come after the ones that we find by clicking.
+    let listed: Set<str> = Set.new()
+    let maps: Vec<str> = if robots.sitemaps.len() > 0 { robots.sitemaps.clone() } else { ["$home/sitemap.xml"] }
+    let m: u64 = 0
+    while m < maps.len() && m < 30 {
+        let g = get(clean_url(maps[m], "$home/"), 20)
+        m += 1
+        if g.status != 200 { continue }
+        let (pages, more) = read_sitemap(g.body)
+        for x in more { if !maps.contains(x) { maps.push(x.clone()) } }
+        for x in pages {
+            let u = clean_url(x, "$home/")
+            if u.len() > 0 && same_site(u, start) { let _ = listed.insert(u) }
+        }
+    }
+
+    let done: Vec<Page> = []
+    let at: u64 = 0
+    let poured = false
+    let why = ""
+    let busy: u64 = 0
+    let shown = now_ms()
+    loop {
+        if at >= queue.len() && !poured {
+            poured = true
+            for u in listed.items() { if !known.contains(u) {
+                known.insert(u.clone(), queue.len())
+                queue.push(Trip { url: u.clone(), depth: .None, listed: true })
+            } }
+        }
+        if at >= queue.len() { break }
+        if done.len() >= a.most {
+            why = "crawl-page-limit"
+            break
+        }
+        if now_ms() - t0 > 3_600_000 {
+            why = "crawl-time-limit"
+            break
+        }
+        let batch: Vec<Trip> = []
+        while batch.len() < AT_ONCE && at < queue.len() && done.len() + batch.len() < a.most {
+            let t = queue[at].url.clone()
+            if robots.allows(t) { batch.push(Trip { url: t, depth: queue[at].depth, listed: queue[at].listed }) }
+            at += 1
+        }
+        if batch.len() == 0 { continue }
+        let pages = std.tasks.run_workers(batch.len(), { i =>
+            let (page, _) = look_at(batch[i].url, start, 30)
+            if page.how == "busy" {
+                // It says how long to wait. Then we try once more.
+                let rest = std.num.clamp(std.num.parse_i64(page.why.trim()) ?? 3, 1, 30)
+                std.tasks.sleep(std.time.millis(rest * 1000)) ?? ()
+                let (again, _) = look_at(batch[i].url, start, 30)
+                page = again
+            }
+            page
+        })
+        for i in 0..pages.len() {
+            let page = pages[i].clone()
+            page.depth = batch[i].depth
+            page.in_sitemap = listed.contains(page.url)
+            busy = if page.how == "busy" { busy + 1 } else { 0 }
+            let next: Vec<str> = [l.to.clone() for l in page.links if l.inside]
+            if page.to.len() > 0 && same_site(page.to, start) { next.push(page.to.clone()) }
+            // A page that somebody is sent on to is as near as the one that sends them.
+            let depth: Option<u64> = if page.depth is .Some(d) { .Some(if page.to.len() > 0 { d } else { d + 1 }) } else { .None }
+            for u in next {
+                if known.contains(u) || known.len() > 200_000 { continue }
+                known.insert(u.clone(), queue.len())
+                queue.push(Trip { url: u.clone(), depth, listed: false })
+            }
+            done.push(move page)
+        }
+        if busy >= 5 {
+            why = "crawl-rate-limited"
+            break
+        }
+        if now_ms() - shown > 700 {
+            shown = now_ms()
+            let stop = audits(p).any({ x => x.id == id && x.state == "stopping" })
+            let (n, all) = (done.len(), known.len() + (if poured { 0 } else { listed.len() }))
+            change_audit(p, id, { mut x =>
+                x.done = n
+                x.known = std.num.max(all, n)
+            })
+            if stop {
+                why = "stopped"
+                break
+            }
+        }
+    }
+
+    let issues = find_issues(done, start, why.len() == 0)
+    if why.len() > 0 && why != "stopped" { issues.push(Issue { kind: why.clone(), url: start.clone(), what: "${count_of(done.len(), "page", "pages")} read, and at least ${with_commas(std.num.max(known.len(), listed.len()))} known" }) }
+    let f = Findings { pages: done, issues }
+    if a.speed > 0 && why != "stopped" { f.speeds = test_speed(f.pages, a.speed) }
+    let score = health(f.pages, f.issues)
+    let counts: Vec<u64> = [0, 0, 0]
+    for i in f.issues { counts[rule_of(i.kind).weight] += 1 }
+    let saved: Option<()> = try Vault.write_packed(p.file("audits/$id.gz"), std.json.encode(f))
+    let (n, all) = (f.pages.len(), std.num.max(known.len(), f.pages.len()))
+    change_audit(p, id, { mut x =>
+        x.state = if saved is .None { "failed" } else if why == "stopped" { "stopped" } else { "done" }
+        x.why = if saved is .None { "The disk didn't take it." } else { why.clone() }
+        x.ended = now_ms()
+        x.done = n
+        x.known = all
+        x.health = score
+        x.counts = counts.clone()
+    })
+}
+
+/// The first pages that people see, on a phone and on a computer.
+priv fn test_speed(pages: Vec<Page>, most: u64) -> Vec<Speed> needs { Vault, Source, std.sys.Clock } {
+    let out: Vec<Speed> = []
+    let n: u64 = 0
+    for p in pages {
+        if !p.fine() || !p.html || p.depth is .None { continue }
+        if n >= most { break }
+        n += 1
+        for phone in [true, false] { out.push(speed_of(p.url, phone)) }
+    }
+    out
+}
+
+pub fn speed_question(url: str, phone: bool) -> Question {
+    Question { path: "dataforseo/on_page/lighthouse/live/json", keep: HOUR_MS, why: "Speed of $url", secs: 150, body: "[{\"url\":${std.json.encode(url)},\"for_mobile\":$phone,\"categories\":[\"performance\",\"accessibility\",\"best_practices\",\"seo\"]}]" }
+}
+
+pub fn speed_of(url: str, phone: bool) -> Speed needs { Vault, Source, std.sys.Clock } {
+    let r: Result<Answered, NoAnswer> = try ask(speed_question(url, phone))
+    match r { .Ok(a) => read_speed(a.json, url, phone), .Err(e) => Speed { url: url.clone(), phone, why: e.say() } }
+}
+
+pub fn read_speed(j: Json, url: str, phone: bool) -> Speed {
+    let s = Speed { url: url.clone(), phone }
+    let at = j.find(0, RESULT) ?? {
+        s.why = "Lighthouse couldn't open the page"
+        return s
+    }
+    s.speed = j.num(at, "categories.performance.score") * 100.0
+    s.access = j.num(at, "categories.accessibility.score") * 100.0
+    s.habits = j.num(at, "categories.best-practices.score") * 100.0
+    s.search = j.num(at, "categories.seo.score") * 100.0
+    s.lcp = j.num(at, "audits.largest-contentful-paint.numericValue")
+    s.cls = j.num(at, "audits.cumulative-layout-shift.numericValue")
+    s.tbt = j.num(at, "audits.total-blocking-time.numericValue")
+    s.ttfb = j.num(at, "audits.server-response-time.numericValue")
+    for i in j.items(at, "audits") {
+        let ms = std.f64.max(j.num(i, "details.overallSavingsMs"), std.f64.max(j.num(i, "metricSavings.LCP"), j.num(i, "metricSavings.FCP")))
+        if ms >= 50.0 && j.num(i, "score") < 0.9 { s.savings.push(Saving { what: j.text(i, "title"), ms }) }
+    }
+    s.savings.sort_by({ a, b => b.ms.to_u64().cmp(a.ms.to_u64()) })
+    if s.savings.len() > 6 { s.savings.truncate(6) }
+    s
+}
+

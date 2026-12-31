@@ -1,0 +1,126 @@
+/// What a website asks of robots, in robots.txt, and which pages it lists in its sitemaps.
+namespace bloodseo
+
+pub const BOT: str = "BloodSEO-Audit"
+
+/// One line for us: the start of an address, and whether we may go there.
+priv struct RobotRule { allow: bool, path: str }
+
+pub struct Robots {
+    priv rules: Vec<RobotRule> = []
+    pub sitemaps: Vec<str> = []
+}
+
+/// Reads robots.txt. The lines for us count, and if there are none, those for everybody.
+pub fn read_robots(text: str) -> Robots {
+    let r = Robots {}
+    let ours: Vec<RobotRule> = []
+    let all: Vec<RobotRule> = []
+    let named = false
+    // Some lines with names, and then the rules for them.
+    let (for_us, for_all, in_names) = (false, false, false)
+    for raw in text.replace("\r", "\n").split("\n") {
+        let line = raw.split("#")[0].trim()
+        let cut: Option<u64> = try line.find(":")
+        let .Some(i) = cut else { continue }
+        let key = line[0..i].trim().lower()
+        let value = line[i + 1..].trim()
+        match key {
+            "user-agent" => {
+                if !in_names {
+                    for_us = false
+                    for_all = false
+                }
+                in_names = true
+                let who = value.lower()
+                if who == "*" { for_all = true } else if who.len() > 0 && BOT.lower().starts_with(who.split("/")[0]) {
+                    for_us = true
+                    named = true
+                }
+            }
+            "allow" | "disallow" => {
+                in_names = false
+                // An empty line forbids nothing.
+                if value.len() == 0 { continue }
+                let rule = RobotRule { allow: key == "allow", path: value.clone() }
+                if for_us { ours.push(RobotRule { allow: rule.allow, path: value.clone() }) }
+                if for_all { all.push(move rule) }
+            }
+            "sitemap" => if r.sitemaps.len() < 20 { r.sitemaps.push(value) }
+            _ => {}
+        }
+    }
+    r.rules = if named { ours } else { all }
+    r
+}
+
+/// Whether a pattern such as `/shop/*.pdf$` fits the start of an address.
+priv fn fits(pattern: str, path: str) -> bool {
+    let whole = pattern.ends_with("$$")
+    let parts = (if whole { pattern[0..pattern.len() - 1].clone() } else { pattern.clone() }).split("*")
+    if !path.starts_with(parts[0]) { return false }
+    let at = parts[0].len()
+    for i in 1..parts.len() {
+        let last = i + 1 == parts.len()
+        if whole && last {
+            // The last part has to be at the end.
+            return path.len() >= at + parts[i].len() && path.ends_with(parts[i])
+        }
+        let next: Option<u64> = try path.find_from(parts[i], at)
+        let .Some(k) = next else { return false }
+        at = k + parts[i].len()
+    }
+    !whole || at == path.len()
+}
+
+/// Whether we may read a page. The longest rule wins, and with two as long, the one that allows.
+pub fn Robots.allows(r: Robots, url: str) -> bool {
+    let home = origin_of(url)
+    let path = if url.len() > home.len() { url[home.len()..].clone() } else { "/" }
+    let best: u64 = 0
+    let yes = true
+    for x in r.rules {
+        if !fits(x.path, path) { continue }
+        if x.path.len() > best || (x.path.len() == best && x.allow) {
+            best = x.path.len()
+            yes = x.allow
+        }
+    }
+    yes
+}
+
+/// The addresses in a sitemap, and other sitemaps that it names.
+pub fn read_sitemap(xml: str) -> (Vec<str>, Vec<str>) {
+    let pages: Vec<str> = []
+    let more: Vec<str> = []
+    let index = xml.contains("<sitemapindex")
+    let at: u64 = 0
+    loop {
+        let from: Option<u64> = try xml.find_from("<loc>", at)
+        let .Some(a) = from else { break }
+        let to: Option<u64> = try xml.find_from("</loc>", a)
+        let .Some(b) = to else { break }
+        let url = html.decode_entities(xml[a + 5..b].clone().replace("<![CDATA[", "").replace("]]>", "").trim())
+        if index { more.push(url) } else if pages.len() < 50_000 { pages.push(url) }
+        at = b + 6
+    }
+    // A plain list of addresses is a sitemap too.
+    if pages.len() == 0 && more.len() == 0 && !xml.contains("<") { for l in xml.split("\n") { if l.trim().starts_with("http") { pages.push(l.trim()) } } }
+    (pages, more)
+}
+
+test "robots.txt" {
+    let r = read_robots("# hello\nUser-agent: *\nDisallow: /cellar\nAllow: /cellar/open$\nDisallow: /*.pdf$\nDisallow:\n\nUser-agent: SomeBot\nUser-agent: OtherBot\nDisallow: /\nSitemap: https://a.example/map.xml")
+    assert r.allows("https://a.example/") && !r.allows("https://a.example/cellar/x") && r.allows("https://a.example/cellar/open") && !r.allows("https://a.example/cellar/open/2")
+    assert !r.allows("https://a.example/a/list.pdf") && r.allows("https://a.example/a/list.pdf?x=1") && r.sitemaps == ["https://a.example/map.xml"]
+    let mine = read_robots("User-agent: *\nDisallow: /\nUser-agent: bloodseo-audit\nDisallow: /x*y")
+    assert mine.allows("https://a.example/") && !mine.allows("https://a.example/x/1/y/2") && mine.allows("https://a.example/x/1")
+    assert read_robots("").allows("https://a.example/x")
+}
+
+test "sitemaps" {
+    let (a, b) = read_sitemap("<urlset><url><loc> https://a.example/?x=1&amp;y=2 </loc></url><url><loc><![CDATA[https://a.example/b]]></loc></url></urlset>")
+    assert a == ["https://a.example/?x=1&y=2", "https://a.example/b"] && b.len() == 0
+    let (c, d) = read_sitemap("<sitemapindex><sitemap><loc>https://a.example/1.xml</loc></sitemap></sitemapindex>")
+    assert c.len() == 0 && d == ["https://a.example/1.xml"]
+}

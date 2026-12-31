@@ -1,0 +1,464 @@
+/// Answers for the demo, in the shape of DataForSEO's answers, so that everything after it works the same as with treg.
+namespace bloodseo
+
+pub layer Source.Demo: Source needs { std.sys.Clock, std.tasks.Tasks } {
+    fn fetch(path: str, body: str, _most: f64, _secs: u64) -> Fetched fails { NoAnswer } {
+        // As long as treg takes, so that the demo doesn't promise too much.
+        std.tasks.sleep(std.time.millis(350)) ?? ()
+        let j = Json.read(body) ?? Json {}
+        let rows = made_up(path.replace("dataforseo/", ""), j, now_ms())?
+        let (result, count) = rows
+        let cost = price_of(path, count)
+        if path.contains("serp/google/organic/live") { cost = search_price(j.count(0, "0.depth"), false) + (if j.yes(0, "0.load_async_ai_overview") { 0.002 } else { 0.0 }) }
+        let micro = (cost * 1_000_000.0).round().to_u64()
+        Fetched { micro, id: "demo", text: "{\"status_code\":20000,\"status_message\":\"Ok.\",\"cost\":${show_num(cost)},\"tasks\":[{\"id\":\"demo\",\"status_code\":20000,\"status_message\":\"Ok.\",\"cost\":${show_num(cost)},\"result\":$result}]}" }
+    }
+    fn is_demo() -> bool { true }
+}
+
+priv fn one(items: Vec<str>, more: str, total: u64) -> str { "[{$more\"total_count\":$total,\"items_count\":${items.len()},\"items\":[${std.text.join(items, ",")}]}]" }
+
+/// The answer to a question, and how many rows it has.
+priv fn made_up(path: str, j: Json, now: i64) -> (str, u64) fails { NoAnswer } {
+    let day = floor_div(now, DAY_MS)
+    let limit = std.num.max(if j.maybe(0, "0.limit") is .Some(_) { j.count(0, "0.limit") } else { 100 }, 1)
+    let from = j.count(0, "0.offset")
+    let target = j.text(0, "0.target")
+    let word = plain_word(j.text(0, "0.keyword"))
+    match path {
+        "dataforseo_labs/google/keyword_suggestions/live" => {
+            let all: Vec<Wish> = [w.clone() for w in ideas_for(word) if w.word.contains(word.replace("*", "").trim())]
+            let items: Vec<str> = [wish_json(all[i], now) for i in from..std.num.min(from + limit, all.len())]
+            (one(items, "\"seed_keyword\":${std.json.encode(word)},\"seed_keyword_data\":${wish_json(wish_for(word), now)},", all.len()), items.len())
+        }
+        "dataforseo_labs/google/related_keywords/live" => {
+            let all: Vec<Wish> = [w.clone() for w in ideas_for(word) if !w.word.contains(word)]
+            let items: Vec<str> = ["{\"keyword_data\":${wish_json(all[i], now)},\"depth\":1}" for i in 0..std.num.min(limit, all.len())]
+            (one(items, "\"seed_keyword\":${std.json.encode(word)},\"seed_keyword_data\":${wish_json(wish_for(word), now)},", all.len()), items.len())
+        }
+        "dataforseo_labs/google/keyword_overview/live" => {
+            let items: Vec<str> = [wish_json(wish_for(w), now) for w in j.texts(0, "0.keywords")]
+            (one(items, "", items.len()), items.len())
+        }
+        "keywords_data/google_ads/search_volume/live" => {
+            let share = 0.004 + roll(j.text(0, "0.location_name")) * 0.03
+            let items: Vec<str> = []
+            for x in j.texts(0, "0.keywords") {
+                let w = wish_for(x)
+                items.push("{\"keyword\":${std.json.encode(w.word)},\"search_volume\":${show_num((w.volume * share / 10.0).round() * 10.0)},\"cpc\":${show_num(w.cpc)},\"competition_index\":${show_num((roll(x) * 100.0).round())},\"monthly_searches\":${months_json(w, now, share)}}")
+            }
+            ("[${std.text.join(items, ",")}]", items.len())
+        }
+        "serp/google/organic/live/advanced" => {
+            let w = wish_for(word)
+            (one(results_page(w, day, j.text(0, "0.device") == "mobile", std.num.max(j.count(0, "0.depth"), 10)), "\"keyword\":${std.json.encode(word)},\"datetime\":\"${iso_time(now)}\",", 24), 1)
+        }
+        "dataforseo_labs/google/domain_rank_overview/live" => {
+            let ranks = ranks_of(target, day, 0)
+            (one(if ranks.len() == 0 { [] } else { ["{\"metrics\":{\"organic\":${standing_json(ranks, target, day)}}}"] }, "\"target\":${std.json.encode(target)},", 1), 1)
+        }
+        "dataforseo_labs/google/historical_rank_overview/live" => {
+            let items: Vec<str> = []
+            let c = Civil.of(now)
+            for back in 0..13i64 {
+                let m = c.year * 12 + c.month - 1 - (12 - back)
+                let ranks = ranks_of(target, days_from_civil(m / 12, m % 12 + 1, 28), (12 - back) * 30)
+                items.push("{\"year\":${m / 12},\"month\":${m % 12 + 1},\"metrics\":{\"organic\":${standing_json(ranks, target, day)}}}")
+            }
+            (one(items, "", 13), 13)
+        }
+        "dataforseo_labs/google/ranked_keywords/live" => {
+            let ranks = sorted_ranks(ranks_of(target, day, 0), j)
+            let items: Vec<str> = [rank_json(ranks[i], target, day, now) for i in from..std.num.min(from + limit, ranks.len())]
+            (one(items, "\"target\":${std.json.encode(target)},", ranks.len()), items.len())
+        }
+        "dataforseo_labs/google/relevant_pages/live" => {
+            let ranks = ranks_of(target, day, 0)
+            let pages: Vec<(str, Vec<Rank>)> = []
+            for r in ranks {
+                let at: Option<u64> = .None
+                for i in 0..pages.len() { if pages[i].0 == r.path { at = .Some(i) } }
+                match at { .Some(i) => pages[i].1.push(r.clone()), .None => pages.push((r.path.clone(), [r.clone()])) }
+            }
+            pages.sort_by({ a, b => visits_of(b.1).to_u64().cmp(visits_of(a.1).to_u64()) })
+            let items: Vec<str> = ["{\"page_address\":${std.json.encode("https://${bare_site(target)}${pages[i].0}")},\"metrics\":{\"organic\":${standing_json(pages[i].1, target, day)}}}" for i in 0..std.num.min(limit, pages.len())]
+            (one(items, "", pages.len()), items.len())
+        }
+        "dataforseo_labs/google/competitors_domain/live" => rivals_json(target, day, limit)
+        "dataforseo_labs/google/serp_competitors/live" => {
+            let words: Vec<Wish> = [wish_for(w) for w in j.texts(0, "0.keywords")]
+            let rows: Vec<(f64, str)> = []
+            for s in 0..SITES.len() {
+                let site = SITES[s].0.clone()
+                let n: f64 = 0.0
+                let sum: f64 = 0.0
+                let seen: f64 = 0.0
+                let visits: f64 = 0.0
+                for w in words {
+                    let p = place_of(standees(w, day, 0, false), site)
+                    if p == 0 || p > 20 { continue }
+                    n += 1.0
+                    sum += p.to_f64()
+                    seen += (21.0 - p.to_f64()) / 20.0
+                    visits += w.volume * clicks_at(p)
+                }
+                if n > 0.0 { rows.push((seen, "{\"domain\":\"$site\",\"avg_position\":${show_num(sum / n)},\"median_position\":${show_num((sum / n).round())},\"visibility\":${show_num(seen / words.len().to_f64())},\"keywords_count\":${show_num(n)},\"etv\":${show_num(visits)}}")) }
+            }
+            rows.sort_by({ a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } })
+            let items: Vec<str> = [rows[i].1.clone() for i in 0..std.num.min(limit, rows.len())]
+            (one(items, "", rows.len()), items.len())
+        }
+        "dataforseo_labs/google/domain_intersection/live" => {
+            let them = ranks_of(j.text(0, "0.target1"), day, 0)
+            let me = j.text(0, "0.target2")
+            let both = j.yes(0, "0.intersections")
+            let items: Vec<str> = []
+            for r in them {
+                if r.place > 20 { continue }
+                let mine = place_of(standees(r.w, day, 0, false), bare_site(me))
+                // Further down than this, Google's lists end.
+                if both != (mine > 0 && mine <= 14) { continue }
+                let second = if both { ",\"second_domain_serp_element\":{\"type\":\"organic\",\"rank_group\":$mine,\"url\":\"https://$me/\"}" } else { "" }
+                items.push("{\"keyword_data\":${wish_json(r.w, now)},\"first_domain_serp_element\":{\"type\":\"organic\",\"rank_group\":${r.place},\"title\":${std.json.encode(r.title)},\"url\":${std.json.encode("https://${bare_site(j.text(0, "0.target1"))}${r.path}")},\"etv\":${show_num(r.w.volume * clicks_at(r.place))}}$second}")
+            }
+            let total = items.len()
+            if total > limit { items.truncate(limit) }
+            (one(items, "", total), items.len())
+        }
+        _ => if path.starts_with("backlinks/") { made_up_links(path, target, j, limit, from, now) } else { fail NoAnswer.Refused { why: "The demo has no answer to this question." } }
+    }
+}
+
+/// Keywords around some words: with those words in them, or about the same thing.
+priv fn ideas_for(word: str) -> Vec<Wish> {
+    let seed = wish_for(word)
+    let all = wishes()
+    let out: Vec<Wish> = [w.clone() for w in all if w.word != word && (w.word.contains(word) || (seed.good < 99 && (w.good == seed.good || roll("${w.word}$word") < 0.1)) || (seed.good == 99 && roll("${w.word}$word") < 0.3))]
+    // Words that this world has never heard of get the usual ones around them.
+    if !all.any({ w => w.word.contains(word) }) && word.len() > 0 {
+        for (way, share, why) in WAYS { if share < 1.0 { out.push(Wish { word: way.replace("*", word), good: seed.good, volume: tens(seed.volume * share * (0.7 + roll("$way$word") * 0.6)), hard: std.f64.max(seed.hard - 10.0 * (1.0 - share), 1.0).round(), cpc: seed.cpc, why: why.clone() }) } }
+    }
+    out.sort_by({ a, b => if a.volume > b.volume { .Less } else if a.volume < b.volume { .Greater } else { a.word.cmp(b.word) } })
+    out
+}
+
+priv fn months_json(w: Wish, now: i64, share: f64) -> str {
+    let c = Civil.of(now)
+    let out: Vec<str> = []
+    for back in 1..13i64 {
+        let m = c.year * 12 + c.month - 1 - back
+        out.push("{\"year\":${m / 12},\"month\":${m % 12 + 1},\"search_volume\":${show_num(tens(w.volume * share * SEASON[(m % 12).to_u64()] * (0.93 + roll("${w.word}$m") * 0.14)))}}")
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn intent_name(why: str) -> str { match why { "t" => "transactional", "c" => "commercial", _ => "informational" } }
+
+priv fn wish_json(w: Wish, now: i64) -> str {
+    let extras = extras_of(w)
+    "{\"keyword\":${std.json.encode(w.word)},\"location_code\":2840,\"language_code\":\"en\",\"keyword_info\":{\"search_volume\":${show_num(w.volume)},\"cpc\":${show_num((w.cpc * 100.0).round() / 100.0)},\"competition\":${show_num((roll("${w.word}ads") * 100.0).round() / 100.0)},\"monthly_searches\":${months_json(w, now, 1.0)}},\"keyword_properties\":{\"keyword_difficulty\":${show_num(w.hard)}},\"serp_info\":{\"serp_item_types\":[${std.text.join(["\"$x\"" for x in extras], ",")}]},\"search_intent_info\":{\"main_intent\":\"${intent_name(w.why)}\"}}"
+}
+
+/// What else is on the page with results.
+priv fn extras_of(w: Wish) -> Vec<str> {
+    let out: Vec<str> = ["organic"]
+    if w.why == "i" || roll("${w.word}ai") > 0.6 { out.push("ai_overview") }
+    if roll("${w.word}paa") > 0.25 { out.push("people_also_ask") }
+    if w.word.contains("near me") || roll("${w.word}map") > 0.85 { out.push("local_pack") }
+    if w.why == "t" { out.push("shopping") }
+    if roll("${w.word}img") > 0.6 { out.push("images") }
+    if w.why == "i" && roll("${w.word}vid") > 0.5 { out.push("video") }
+    out.push("related_searches")
+    out
+}
+
+/// Everything on a page with results, from the top.
+pub fn results_page(w: Wish, day: i64, mobile: bool, depth: u64) -> Vec<str> {
+    let all = standees(w, day, 0, mobile)
+    let extras = extras_of(w)
+    let items: Vec<str> = []
+    let spot: u64 = 0
+    if extras.contains("ai_overview") {
+        spot += 1
+        let sources: Vec<str> = ["{\"type\":\"ai_overview_reference\",\"domain\":\"${all[i].site}\",\"url\":${std.json.encode("https://${all[i].site}${all[i].path}")},\"title\":${std.json.encode(all[i].title)}}" for i in [0u64, 2, 3]]
+        items.push("{\"type\":\"ai_overview\",\"rank_group\":1,\"rank_absolute\":$spot,\"markdown\":${std.json.encode(overview_text(w, all))},\"references\":[${std.text.join(sources, ",")}]}")
+    }
+    for i in 0..std.num.min(depth, all.len()) {
+        if i == 3 && extras.contains("people_also_ask") {
+            spot += 1
+            let asked: Vec<str> = ["{\"type\":\"people_also_ask_element\",\"title\":${std.json.encode(q)}}" for q in questions_about(w)]
+            items.push("{\"type\":\"people_also_ask\",\"rank_group\":1,\"rank_absolute\":$spot,\"items\":[${std.text.join(asked, ",")}]}")
+        }
+        if i == 1 && extras.contains("local_pack") {
+            spot += 1
+            items.push("{\"type\":\"local_pack\",\"rank_group\":1,\"rank_absolute\":$spot,\"title\":\"$SHOP_NAME\",\"domain\":\"$SHOP\"}")
+        }
+        spot += 1
+        let s = all[i].clone()
+        items.push("{\"type\":\"organic\",\"rank_group\":${i + 1},\"rank_absolute\":$spot,\"domain\":\"${s.site}\",\"title\":${std.json.encode(s.title)},\"url\":${std.json.encode("https://${s.site}${s.path}")},\"breadcrumb\":\"https://${s.site} › …\",\"description\":${std.json.encode(snippet(w, s))}}")
+    }
+    spot += 1
+    let next: Vec<str> = []
+    for x in ideas_for(w.word) { if next.len() < 6 { next.push(std.json.encode(x.word)) } }
+    items.push("{\"type\":\"related_searches\",\"rank_group\":1,\"rank_absolute\":$spot,\"items\":[${std.text.join(next, ",")}]}")
+    items
+}
+
+priv fn overview_text(w: Wish, all: Vec<Standee>) -> str {
+    let thing = if w.good < GOODS.len() { GOODS[w.good].0.clone() } else { "garlic" }
+    "Hunters mostly agree on ${w.word}: choose a $thing that you can carry with one hand, and try it out before the sun goes down. ${all[0].name} and ${all[2].name} both explain how to keep it ready for use."
+}
+
+priv fn questions_about(w: Wish) -> Vec<str> {
+    let thing = if w.good < GOODS.len() { GOODS[w.good].0.clone() } else { "garlic" }
+    ["Does $thing work on every vampire?", "Where do hunters keep their $thing?", "How long does $thing last?", "Is $thing allowed on a plane?"]
+}
+
+priv fn snippet(w: Wish, s: Standee) -> str {
+    match (roll("${s.site}${w.word}s") * 4.0).to_u64() {
+        0 => "Everything about ${w.word}, tested in the field by people who came back."
+        1 => "Looking for ${w.word}? ${s.name} has it in stock. Order before dusk."
+        2 => "We tried it for three moonless nights. This is what we learned about ${w.word}."
+        _ => "${capital(w.word)}: what works, what doesn't, and what to do when it is already in your bedroom."
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// How a website does
+
+/// A keyword that a website is found for.
+priv struct Rank { w: Wish, place: u64, was: u64, path: str, title: str }
+
+priv fn ranks_of(target: str, day: i64, age: i64) -> Vec<Rank> {
+    let site = bare_site(target)
+    let path = if is_page(target) { target.split(site)[1].clone() } else { "" }
+    let known = SITES.any({ s => s.0 == site })
+    let out: Vec<Rank> = []
+    for w in wishes() {
+        let all = standees(w, day, age, false)
+        // A website from outside takes the place of somebody here.
+        let i = place_of(all, if known { site.clone() } else { SITES[(roll(site) * 23.0).to_u64() + 1].0.clone() })
+        if i == 0 || (!known && roll("$site${w.word}") > 0.45) { continue }
+        let s = all[i - 1].clone()
+        if path.len() > 0 && s.path != path { continue }
+        // Nobody here is found below 24. In the real world they are.
+        let place = if i > 14 { 14 + (i - 14) * (4 + (roll("$site${w.word}p") * 5.0).to_u64()) } else { i }
+        if place > 60 { continue }
+        let before = place_of(standees(w, day - 30, age + 30, false), s.site)
+        out.push(Rank { w: w.clone(), place, was: if roll("$site${w.word}n") > 0.9 { 0 } else if before > 14 { 14 + (before - 14) * 6 } else { before }, path: s.path.clone(), title: s.title.clone() })
+    }
+    out
+}
+
+priv fn visits_of(ranks: Vec<Rank>) -> f64 {
+    let sum: f64 = 0.0
+    for r in ranks { sum += r.w.volume * clicks_at(r.place) }
+    sum
+}
+
+priv fn standing_json(ranks: Vec<Rank>, _target: str, _day: i64) -> str {
+    let n: Vec<u64> = Vec.filled(12, 0)
+    let worth: f64 = 0.0
+    let (up, down, fresh): (u64, u64, u64) = (0, 0, 0)
+    for r in ranks {
+        let k = if r.place == 1 { 0 } else if r.place <= 3 { 1 } else if r.place <= 10 { 2 } else { std.num.min((r.place - 1) / 10 + 2, 11) }
+        n[k] += 1
+        worth += r.w.volume * clicks_at(r.place) * r.w.cpc
+        if r.was == 0 { fresh += 1 } else if r.place < r.was { up += 1 } else if r.place > r.was { down += 1 }
+    }
+    let names = ["pos_1", "pos_2_3", "pos_4_10", "pos_11_20", "pos_21_30", "pos_31_40", "pos_41_50", "pos_51_60", "pos_61_70", "pos_71_80", "pos_81_90", "pos_91_100"]
+    "{${std.text.join(["\"${names[i]}\":${n[i]}" for i in 0..12u64], ",")},\"etv\":${show_num(visits_of(ranks))},\"count\":${ranks.len()},\"estimated_paid_traffic_cost\":${show_num(worth)},\"is_new\":$fresh,\"is_up\":$up,\"is_down\":$down,\"is_lost\":${fresh / 2}}"
+}
+
+priv fn sorted_ranks(all: Vec<Rank>, j: Json) -> Vec<Rank> {
+    let out: Vec<Rank> = []
+    for r in all {
+        let keep = true
+        for f in j.items(0, "0.filters") {
+            let (field, how, v) = (j.text(f, "0"), j.text(f, "1"), j.text(f, "2"))
+            if how == "like" { if !r.w.word.contains(v.replace("%", "")) { keep = false } } else if how == ">=" || how == "<=" {
+                let mine = if field.contains("search_volume") { r.w.volume } else { r.place.to_f64() }
+                let than = j.num(f, "2")
+                if (how == ">=" && mine < than) || (how == "<=" && mine > than) { keep = false }
+            }
+        }
+        if keep { out.push(r.clone()) }
+    }
+    let by = j.text(0, "0.order_by.0")
+    out.sort_by({ a, b =>
+        let (x, y) = if by.contains("search_volume") { (b.w.volume, a.w.volume) } else if by.contains("rank_group") { (a.place.to_f64(), b.place.to_f64()) } else if by.contains("difficulty") { (a.w.hard, b.w.hard) } else { (b.w.volume * clicks_at(b.place), a.w.volume * clicks_at(a.place)) }
+        if x < y { .Less } else if x > y { .Greater } else { a.w.word.cmp(b.w.word) }
+    })
+    out
+}
+
+priv fn rank_json(r: Rank, target: str, _day: i64, now: i64) -> str {
+    let site = bare_site(target)
+    "{\"keyword_data\":${wish_json(r.w, now)},\"ranked_serp_element\":{\"serp_item\":{\"type\":\"organic\",\"rank_group\":${r.place},\"rank_absolute\":${r.place + 1},\"domain\":\"$site\",\"title\":${std.json.encode(r.title)},\"url\":${std.json.encode("https://$site${r.path}")},\"relative_url\":${std.json.encode(r.path)},\"etv\":${show_num(r.w.volume * clicks_at(r.place))},\"rank_changes\":{\"previous_rank_absolute\":${if r.was == 0 { "null" } else { "${r.was}" }},\"is_new\":${r.was == 0},\"is_up\":${r.was > r.place},\"is_down\":${r.was > 0 && r.was < r.place}}}}}"
+}
+
+priv fn rivals_json(target: str, day: i64, limit: u64) -> (str, u64) {
+    let site = bare_site(target)
+    let mine = ranks_of(target, day, 0)
+    let rows: Vec<(u64, str)> = []
+    for s in 0..SITES.len() {
+        let other = SITES[s].0.clone()
+        if other == site { continue }
+        let theirs = ranks_of(other, day, 0)
+        let shared: Vec<Rank> = [t.clone() for t in theirs if t.place <= 20 && mine.any({ m => m.w.word == t.w.word && m.place <= 20 })]
+        if shared.len() == 0 { continue }
+        let sum: u64 = 0
+        for t in shared { sum += t.place }
+        rows.push((shared.len(), "{\"domain\":\"$other\",\"avg_position\":${show_num(sum.to_f64() / shared.len().to_f64())},\"intersections\":${shared.len()},\"metrics\":{\"organic\":${standing_json(shared, other, day)}},\"full_domain_metrics\":{\"organic\":${standing_json(theirs, other, day)}}}"))
+    }
+    rows.sort_by({ a, b => b.0.cmp(a.0) })
+    let items: Vec<str> = [rows[i].1.clone() for i in 0..std.num.min(limit, rows.len())]
+    (one(items, "", rows.len()), items.len())
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Links
+
+const LINKERS: [(str, f64); 28] = [
+    ("nightwatch-magazine.example", 63.0), ("vampire-wiki.example", 71.0), ("hunters-forum.example", 55.0), ("the-daily-coffin.example", 57.0), ("whitby-times.example", 61.0), ("university-of-szeged.example", 74.0),
+    ("transylvania-tourism.example", 58.0), ("midnight-diy.example", 51.0), ("monster-hunting-guide.example", 56.0), ("night-shift-nurses.example", 38.0), ("gravediggers-union.example", 44.0), ("full-moon-calendar.example", 47.0),
+    ("old-parish-network.example", 42.0), ("carpathian-hikers.example", 36.0), ("the-garlic-farmer.example", 33.0), ("blacksmiths-weekly.example", 40.0), ("abbey-history.example", 52.0), ("bat-conservation.example", 66.0),
+    ("mina-writes.example", 29.0), ("castle-inspectors.example", 31.0), ("sunrise-times.example", 54.0), ("tombstone-reviews.example", 35.0), ("church-supplies.example", 45.0), ("campfire-stories.example", 39.0),
+    ("cheap-links-4-u.example", 4.0), ("best-coffin-deals.example", 9.0), ("undead-dating.example", 27.0), ("night-train-guide.example", 48.0),
+]
+
+const ANCHORS: [str; 10] = ["Van Helsing Supplies", "vanhelsing.example", "wooden stakes", "this shop", "holy water by the bottle", "vampire hunting kit", "read more", "the best garlic necklace", "here", "their guide to vampires"]
+
+priv struct Tie { site: str, rank: f64, page: str, title: str, to: str, anchor: str, first: str, follow: bool, broken: bool, fresh: bool, spam: f64, links: u64 }
+
+priv fn ties(target: str, now: i64) -> Vec<Tie> {
+    let site = bare_site(target)
+    let share = if site == SHOP { 0.86 } else { 0.35 + roll(site) * 0.6 }
+    let own = site_name(site)
+    let out: Vec<Tie> = []
+    for i in 0..LINKERS.len() {
+        let (from, rank) = LINKERS[i]
+        if roll("$from>$site") > share || from == site { continue }
+        for n in 0..(1 + (roll("$from#$site") * 3.0).to_u64()) {
+            let r = roll("$from $site $n")
+            let anchor = ANCHORS[(r * 10.0).to_u64()].replace("Van Helsing Supplies", own).replace(SHOP, site)
+            let good = GOODS[(roll("$from$n to") * 12.0).to_u64()].clone()
+            let broken = roll("$from$n$site broken") > 0.9
+            let first = now - (3.0 + roll("$from$n first") * 900.0).to_i64() * DAY_MS
+            out.push(Tie {
+                site: from.clone(), rank: std.f64.max(rank - n.to_f64() * 6.0, 1.0), page: "/${if r > 0.5 { "stories" } else { "links" }}/${slug(good.0)}-${n + 1}", title: "${capital(good.0)} ${if r > 0.7 { "that saved my life" } else if r > 0.4 { "for the long nights" } else { "and where to find it" }}",
+                to: if broken { "/old/${slug(good.0)}" } else if r > 0.45 { "/" } else { good.1.clone() }, anchor, first: iso_time(first).replace("T", " ").replace("Z", " +00:00"),
+                follow: roll("$from follow") > 0.22, broken, fresh: now - first < 45 * DAY_MS, spam: if rank < 10.0 { 82.0 } else { (roll("$from spam") * 28.0).round() }, links: 1 + (roll("$from$n many") * 14.0).to_u64(),
+            })
+        }
+    }
+    out.sort_by({ a, b => if a.rank > b.rank { .Less } else if a.rank < b.rank { .Greater } else { a.page.cmp(b.page) } })
+    out
+}
+
+priv fn made_up_links(path: str, target: str, j: Json, limit: u64, from: u64, now: i64) -> (str, u64) {
+    let all = ties(target, now)
+    let sites: Set<str> = Set.new()
+    for t in all { let _ = sites.insert(t.site.clone()) }
+    let total: u64 = 0
+    for t in all { total += t.links }
+    let rank = std.f64.min((all.len().to_f64() * 0.9 + 14.0).round(), 95.0)
+    match path {
+        "backlinks/summary/live" => {
+            let broken: u64 = 0
+            let quiet: Set<str> = Set.new()
+            for t in all {
+                if t.broken { broken += 1 }
+                if !t.follow { let _ = quiet.insert(t.site.clone()) }
+            }
+            ("[{\"target\":${std.json.encode(target)},\"first_seen\":\"2022-10-31 00:00:00 +00:00\",\"rank\":${show_num(rank)},\"backlinks\":$total,\"backlinks_spam_score\":14,\"broken_backlinks\":$broken,\"broken_pages\":${(broken + 1) / 2},\"referring_domains\":${sites.len()},\"referring_domains_nofollow\":${quiet.len()},\"referring_ips\":${sites.len() * 9 / 10},\"referring_links_tld\":{\"example\":$total},\"referring_links_types\":{\"anchor\":${total * 8 / 10},\"image\":${total / 10},\"redirect\":${total / 20}},\"referring_links_countries\":{\"RO\":${total / 3},\"GB\":${total / 4},\"HU\":${total / 6},\"US\":${total / 8}}}]", 1)
+        }
+        "backlinks/history/live" => {
+            let items: Vec<str> = []
+            let c = Civil.of(now)
+            for back in 0..13i64 {
+                let m = c.year * 12 + c.month - 1 - (12 - back)
+                let at = days_from_civil(m / 12, m % 12 + 1, 1) * DAY_MS
+                let part = 0.55 + back.to_f64() * 0.0375
+                let n = sites.len().to_f64() * part
+                items.push("{\"date\":\"${iso_day(at)} 00:00:00 +00:00\",\"rank\":${show_num((rank * (0.8 + back.to_f64() / 60.0)).round())},\"backlinks\":${show_num((total.to_f64() * part).round())},\"referring_domains\":${show_num(n.round())},\"new_referring_domains\":${1 + (roll("$target$m+") * 4.0).to_u64()},\"lost_referring_domains\":${(roll("$target$m-") * 3.0).to_u64()}}")
+            }
+            (one(items, "", 13), 13)
+        }
+        "backlinks/referring_domains/live" => {
+            let rows: Vec<str> = []
+            let done: Set<str> = Set.new()
+            for t in all {
+                if !done.insert(t.site.clone()) { continue }
+                let n: u64 = 0
+                let broken: u64 = 0
+                for x in all { if x.site == t.site {
+                    n += x.links
+                    if x.broken { broken += 1 }
+                } }
+                rows.push("{\"domain\":\"${t.site}\",\"rank\":${show_num(t.rank)},\"backlinks\":$n,\"first_seen\":\"${t.first}\",\"backlinks_spam_score\":${show_num(t.spam)},\"broken_backlinks\":$broken}")
+            }
+            page_of(rows, limit, from)
+        }
+        "backlinks/anchors/live" | "backlinks/domain_pages_summary/live" => {
+            let pages = path.contains("pages")
+            let groups: Vec<(str, u64, u64, f64, u64)> = []
+            for t in all {
+                let name = if pages { "https://${bare_site(target)}${t.to}" } else { t.anchor.clone() }
+                let at: Option<u64> = .None
+                for i in 0..groups.len() { if groups[i].0 == name { at = .Some(i) } }
+                match at {
+                    .Some(i) => {
+                        groups[i].1 += t.links
+                        groups[i].2 += 1
+                        groups[i].4 += if t.broken { 1 } else { 0 }
+                    }
+                    .None => groups.push((name, t.links, 1, t.rank, if t.broken { 1 } else { 0 }))
+                }
+            }
+            groups.sort_by({ a, b => b.2.cmp(a.2) })
+            page_of(["{\"${if pages { "url" } else { "anchor" }}\":${std.json.encode(g.0)},\"backlinks\":${g.1},\"referring_domains\":${g.2},\"rank\":${show_num(g.3)},\"broken_backlinks\":${g.4}}" for g in groups], limit, from)
+        }
+        _ => {
+            let rows: Vec<str> = []
+            let done: Set<str> = Set.new()
+            for t in all {
+                if j.text(0, "0.mode") == "one_per_domain" && !done.insert(t.site.clone()) { continue }
+                if j.text(0, "0.filters.0") == "is_broken" && !t.broken { continue }
+                rows.push("{\"type\":\"backlink\",\"domain_from\":\"${t.site}\",\"url_from\":${std.json.encode("https://${t.site}${t.page}")},\"url_to\":${std.json.encode("https://${bare_site(target)}${t.to}")},\"rank\":${show_num(t.rank)},\"page_from_title\":${std.json.encode(t.title)},\"anchor\":${std.json.encode(t.anchor)},\"item_type\":\"anchor\",\"dofollow\":${t.follow},\"is_new\":${t.fresh},\"is_lost\":false,\"is_broken\":${t.broken},\"backlink_spam_score\":${show_num(t.spam)},\"first_seen\":\"${t.first}\"}")
+            }
+            page_of(rows, limit, from)
+        }
+    }
+}
+
+priv fn page_of(rows: Vec<str>, limit: u64, from: u64) -> (str, u64) {
+    let items: Vec<str> = [rows[i].clone() for i in std.num.min(from, rows.len())..std.num.min(from + limit, rows.len())]
+    (one(items, "", rows.len()), items.len())
+}
+
+test "the demo answers every question in the shape that the pages read" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { Vault.Disk("/d"), Source.Demo } {
+        let m = Market {}
+        let (a, b) = idea_questions("wooden stake", m, 100)
+        let ideas = read_ideas(ask(a)?.json, ask(b)?.json)
+        assert ideas.len() > 20 && ideas[0].w.volume is .Some(_) && ideas[0].w.months.len() == 12 && ideas.any({ i => i.related })
+        assert read_overview(ask(overview_question(["holy water", "a word of my own"], m))?.json).len() == 2
+        let hits = read_hits(ask(search_question("holy water", m, "desktop", 20))?.json)
+        assert hits.any({ h => h.place == 1 && h.site.ends_with(".example") }) && hits[hits.len() - 1].more.len() == 6
+        let s = read_standing(ask(standing_question(SHOP, m))?.json)
+        let r = read_ranked(ask(ranked_question(SHOP, m, Wanted { rows: 1000 }))?.json)
+        assert s.words > 50.0 && s.visits > 100.0 && r.total == r.rows.len() && r.total.to_f64() == s.words && r.rows[0].visits >= r.rows[1].visits
+        assert read_past(ask(past_question(SHOP, m, now_ms()))?.json).len() == 13
+        assert read_pages(ask(pages_question(SHOP, m, 20))?.json).rows.len() > 5
+        let rivals = read_rivals(ask(rivals_question(SHOP, m, 10))?.json, SHOP)
+        assert rivals.len() == 10 && rivals[0].shared >= rivals[9].shared && rivals[0].all.visits > 0.0
+        let gap = read_gap(ask(gap_question(rivals[0].site, SHOP, m, false, 50))?.json)
+        assert gap.rows.len() > 0 && gap.rows[0].me == 0 && gap.rows[0].them.place > 0
+        assert read_found_for(ask(found_for_question(["holy water", "wooden stake"], m, 10))?.json).len() == 10
+        let l = read_links(ask(links_question(SHOP))?.json)
+        assert l.sites > 10.0 && l.rank > 10.0 && read_link_sites(ask(link_sites_question(SHOP, 100, 0))?.json).rows.len().to_f64() == l.sites
+        assert read_links_past(ask(links_past_question(SHOP, now_ms()))?.json).len() == 13 && read_link_list(ask(link_list_question(SHOP, 50, 0, true, false))?.json).rows.len() > 10
+        assert read_link_groups(ask(anchors_question(SHOP, 20))?.json).rows.len() > 3 && read_link_groups(ask(linked_pages_question(SHOP, 20))?.json).rows[0].name.starts_with("https://")
+    } }
+}

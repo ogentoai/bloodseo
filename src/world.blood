@@ -1,0 +1,173 @@
+/// The made-up world of the demo: what vampire hunters search for, and the websites that want to be found for it.
+/// Everything follows from names and dates, so all pages agree with each other, and tomorrow is a little different.
+namespace bloodseo
+
+pub const SHOP: str = "vanhelsing.example"
+pub const SHOP_NAME: str = "Van Helsing Supplies"
+
+/// What it is, its page in the shop, searches in a month, how hard it is, and the price of a click.
+pub const GOODS: [(str, str, f64, f64, f64); 12] = [
+    ("wooden stake", "/stakes", 8100.0, 18.0, 0.9),
+    ("holy water", "/holy-water", 33100.0, 34.0, 0.6),
+    ("garlic necklace", "/garlic", 4400.0, 9.0, 0.7),
+    ("silver crucifix", "/crucifixes", 5400.0, 27.0, 1.1),
+    ("vampire hunting kit", "/kits", 14800.0, 41.0, 1.6),
+    ("silver bullets", "/silver-bullets", 6600.0, 38.0, 1.4),
+    ("uv flashlight", "/uv-lamps", 22200.0, 46.0, 1.2),
+    ("coffin nails", "/nails", 2400.0, 16.0, 0.5),
+    ("hunting mirror", "/mirrors", 880.0, 12.0, 0.4),
+    ("vampire repellent", "/repellent", 3600.0, 22.0, 0.8),
+    ("crossbow bolts", "/bolts", 9900.0, 44.0, 1.5),
+    ("bat detector", "/bat-detectors", 4400.0, 29.0, 1.0),
+]
+
+/// How people search for it, how often next to the thing itself, and why: `t`o buy, to `c`ompare, or to know (`i`).
+const WAYS: [(str, f64, str); 20] = [
+    ("*", 1.0, "c"), ("* for sale", 0.22, "t"), ("buy *", 0.18, "t"), ("best *", 0.3, "c"), ("cheap *", 0.08, "t"), ("* near me", 0.25, "t"), ("how to use a *", 0.15, "i"),
+    ("how to make a *", 0.2, "i"), ("* price", 0.1, "c"), ("* set", 0.12, "c"), ("* review", 0.07, "c"), ("real *", 0.14, "c"), ("blessed *", 0.06, "t"), ("does a * work", 0.16, "i"),
+    ("what is a *", 0.2, "i"), ("* for beginners", 0.05, "i"), ("antique *", 0.05, "t"), ("* gift", 0.04, "t"), ("large *", 0.03, "t"), ("* same day delivery", 0.03, "t"),
+]
+
+/// Things people want to know, with searches in a month and how hard it is.
+const ASKED: [(str, f64, f64); 18] = [
+    ("are vampires real", 60500.0, 52.0), ("how to kill a vampire", 27100.0, 37.0), ("vampire weaknesses", 12100.0, 28.0), ("why do vampires hate garlic", 8100.0, 21.0),
+    ("vampire hunter", 40500.0, 58.0), ("vampire hunter shop", 1300.0, 11.0), ("how to become a vampire hunter", 5400.0, 19.0), ("signs of a vampire", 4400.0, 17.0),
+    ("vampire bite symptoms", 2900.0, 15.0), ("can vampires enter without invitation", 1300.0, 8.0), ("do vampires sleep in coffins", 1900.0, 10.0), ("vampire proof your home", 720.0, 6.0),
+    ("transylvania travel tips", 6600.0, 33.0), ("how to find a coffin", 480.0, 5.0), ("vampire hunting license", 390.0, 4.0), ("dracula castle opening hours", 9900.0, 24.0),
+    ("bat or vampire", 1600.0, 7.0), ("what to do when a vampire is at the door", 590.0, 5.0),
+]
+
+/// Everybody who wants to be found: how strong they are, and what they are best at (a number in the list of goods, or 99 for questions).
+const SITES: [(str, f64, u64, str); 24] = [
+    (SHOP, 46.0, 0, SHOP_NAME), ("stakesandmore.example", 52.0, 0, "Stakes & More"), ("transylvania-outfitters.example", 58.0, 4, "Transylvania Outfitters"),
+    ("holywaterdirect.example", 44.0, 1, "Holy Water Direct"), ("garlicworld.example", 41.0, 2, "Garlic World"), ("silverbulletco.example", 49.0, 5, "Silver Bullet Co."),
+    ("nightwatch-magazine.example", 63.0, 99, "Nightwatch Magazine"), ("vampire-wiki.example", 71.0, 99, "Vampire Wiki"), ("hunters-forum.example", 55.0, 99, "Hunters Forum"),
+    ("everything-store.example", 78.0, 6, "Everything Store"), ("auctionhouse.example", 69.0, 7, "Auction House"), ("crucifix-atelier.example", 43.0, 3, "Crucifix Atelier"),
+    ("draculacastle.example", 47.0, 99, "Dracula's Castle"), ("uvlampen.example", 45.0, 6, "UV Lampen"), ("bolt-and-bow.example", 50.0, 10, "Bolt & Bow"),
+    ("batwatch.example", 42.0, 11, "Bat Watch"), ("mirrormirror.example", 40.0, 8, "Mirror Mirror"), ("the-daily-coffin.example", 57.0, 99, "The Daily Coffin"),
+    ("midnight-diy.example", 51.0, 99, "Midnight DIY"), ("repelall.example", 41.0, 9, "RepelAll"), ("oldparish-shop.example", 44.0, 1, "Old Parish Shop"),
+    ("whitby-abbey-gifts.example", 39.0, 3, "Whitby Abbey Gifts"), ("coffinmakers-guild.example", 45.0, 7, "Coffin Makers' Guild"), ("monster-hunting-guide.example", 56.0, 99, "Monster Hunting Guide"),
+]
+
+/// A number from 0 to 1 that always belongs to the same text.
+@overflow(wrap)
+pub fn roll(s: str) -> f64 {
+    let h: u64 = 14_695_981_039_346_656_037
+    for b in std.bytes.of_str(s) { h = (h ^ b.to_u64()) * 1_099_511_628_211 }
+    h = (h ^ (h >> 33)) * 0xff51afd7ed558ccd
+    h = (h ^ (h >> 33)) * 0xc4ceb9fe1a85ec53
+    ((h ^ (h >> 33)) >> 11).to_f64() / 9_007_199_254_740_992.0
+}
+
+/// A keyword of the made-up world.
+@derive(Eq)
+pub struct Wish { pub word: str, pub good: u64 = 99, pub volume: f64, pub hard: f64, pub cpc: f64 = 0.2, pub why: str = "i" }
+
+pub fn wishes() -> Vec<Wish> {
+    let out: Vec<Wish> = []
+    for g in 0..GOODS.len() {
+        let (name, _, volume, hard, cpc) = GOODS[g]
+        for (way, share, why) in WAYS {
+            // People say "a wooden stake" and "holy water".
+            let many = is_one_of(["holy water", "silver bullets", "coffin nails", "vampire repellent", "crossbow bolts"], name)
+            let word = way.replace("*", name)
+            if many { word = word.replace(" a $name", " $name").replace("does $name", if name.ends_with("s") { "do $name" } else { "does $name" }).replace("what is $name", if name.ends_with("s") { "what are $name" } else { "what is $name" }) }
+            let r = roll(word)
+            out.push(Wish { word, good: g, volume: tens(volume * share * (0.7 + r * 0.6)), hard: std.f64.clamp((hard - (1.0 - share) * 14.0 + r * 8.0).round(), 0.0, 100.0), cpc: cpc * (if why == "t" { 1.4 } else if why == "c" { 1.0 } else { 0.4 }) * (0.8 + r * 0.5), why: why.clone() })
+        }
+    }
+    for (word, volume, hard) in ASKED { out.push(Wish { word: word.clone(), volume, hard, why: "i" }) }
+    out
+}
+
+/// Google never says 1,873. It says 1,900.
+priv fn tens(x: f64) -> f64 {
+    if x < 10.0 { return 10.0 }
+    let unit = std.f64.pow(10.0, std.f64.log10(x).floor() - 1.0)
+    (x / unit).round() * unit
+}
+
+/// A keyword that somebody typed. If the world doesn't know it, it makes something up that fits.
+pub fn wish_for(word: str) -> Wish {
+    let w = plain_word(word)
+    for x in wishes() { if x.word == w { return x.clone() } }
+    let good: u64 = 99
+    for g in 0..GOODS.len() { if w.contains(GOODS[g].0) || w.contains(GOODS[g].0.split(" ")[0]) { good = g } }
+    let long = w.split(" ").len().to_f64()
+    let r = roll(w)
+    Wish { word: w, good, volume: tens(24_000.0 * std.f64.pow(0.42, long) * (0.3 + r * 1.4)), hard: std.f64.clamp((52.0 - long * 7.0 + r * 22.0).round(), 1.0, 97.0), cpc: 0.2 + r, why: if r > 0.6 { "c" } else { "i" } }
+}
+
+/// The share of a year's searches that is in each month: hunters are busy in the autumn.
+const SEASON: [f64; 12] = [0.82, 0.8, 0.84, 0.86, 0.9, 0.86, 0.84, 0.95, 1.15, 1.75, 1.2, 0.95]
+
+/// A place in the results.
+@derive(Eq)
+pub struct Standee { pub site: str, pub name: str, pub path: str, pub title: str }
+
+priv fn slug(s: str) -> str { s.replace(" ", "-").replace("'", "") }
+
+/// Who is found for a keyword on some day, the first one first. `age` is how many days ago that was.
+pub fn standees(w: Wish, day: i64, age: i64, mobile: bool) -> Vec<Standee> {
+    let scored: Vec<(f64, u64)> = []
+    for i in 0..SITES.len() {
+        let (site, power, best, _) = SITES[i]
+        let fit = if w.good == best { 30.0 } else if w.good == 99 || best == 99 { if w.why == "i" { 12.0 } else { -14.0 } } else { 0.0 }
+        // A word moves a little every few days, and on a phone it is a bit different.
+        let sway = (roll("$site ${w.word} ${(day + (roll("${w.word}$i") * 4.0).to_i64()) / 4}") - 0.5) * 7.0
+        let score = power + fit + (roll("$site ${w.word}") - 0.5) * 46.0 + sway + (if mobile { (roll("$site ${w.word} m") - 0.5) * 6.0 } else { 0.0 })
+        // The shop works on it: every month it does better.
+        if i == 0 { score += std.f64.max(10.0 - age.to_f64() / 9.0, -20.0) }
+        scored.push((score, i))
+    }
+    scored.sort_by({ a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } })
+    [standee(w, s.1) for s in scored]
+}
+
+priv fn standee(w: Wish, i: u64) -> Standee {
+    let (site, _, _, name) = SITES[i]
+    let titled = capital(w.word)
+    if i == 0 {
+        let path = if w.good < GOODS.len() { if w.why == "i" { "/guides/${slug(w.word)}" } else { GOODS[w.good].1.clone() } } else { "/guides/${slug(w.word)}" }
+        return Standee { site: site.clone(), name: name.clone(), path, title: if w.why == "i" { "$titled, explained | $name" } else { "${capital(if w.good < GOODS.len() { GOODS[w.good].0.clone() } else { w.word.clone() })} | $name" } }
+    }
+    let r = roll("$site${w.word}t")
+    let path = if w.why == "i" { "/${slug(w.word)}" } else { "/shop/${slug(w.word)}" }
+    let title = if w.why == "i" { if r > 0.5 { "$titled: all you need to know" } else { "$titled – $name" } } else if r > 0.6 { "$titled, delivered before sunset – $name" } else if r > 0.3 { "The 10 best: $titled – $name" } else { "$titled – $name" }
+    Standee { site: site.clone(), name: name.clone(), path, title }
+}
+
+pub fn capital(s: str) -> str { if s.len() > 0 && s.is_char_boundary(1) { "${s[0..1].upper()}${s[1..]}" } else { s.clone() } }
+
+/// The place of a website for a keyword, or 0.
+pub fn place_of(all: Vec<Standee>, site: str) -> u64 {
+    for i in 0..all.len() { if all[i].site == site { return i + 1 } }
+    0
+}
+
+/// The share of people who click on a place.
+pub fn clicks_at(place: u64) -> f64 {
+    match place { 0 => 0.0, 1 => 0.304, 2 => 0.162, 3 => 0.102, 4 => 0.071, 5 => 0.053, 6 => 0.041, 7 => 0.033, 8 => 0.027, 9 => 0.022, 10 => 0.019, p if p <= 20 => 0.006, _ => 0.001 }
+}
+
+pub fn site_name(site: str) -> str {
+    for (s, _, _, name) in SITES { if s == site { return name.clone() } }
+    site.clone()
+}
+
+test "the world agrees with itself" {
+    let all = wishes()
+    assert all.len() == 258
+    let w = wish_for("Wooden  Stake")
+    let a = standees(w, 20_800, 0, false)
+    assert w.volume > 1000.0
+    assert a.len() == 24 && a == standees(w, 20_800, 0, false) && place_of(a, SHOP) > 0 && place_of(a, "nobody.example") == 0
+    // The shop does better than half a year before.
+    let now: u64 = 0
+    let then: u64 = 0
+    for x in all {
+        now += place_of(standees(x, 20_818, 0, false), SHOP)
+        then += place_of(standees(x, 20_638, 180, false), SHOP)
+    }
+    assert now < then
+}

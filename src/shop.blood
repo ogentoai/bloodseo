@@ -1,0 +1,90 @@
+/// The little shop of the demo. Its pages have mistakes on purpose, so that the audit has something to find.
+namespace bloodseo
+
+/// Fills the folder of the demo for the first time.
+pub fn set_up_demo(port: u64, now: i64) needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let p = Project { name: SHOP_NAME, site: SHOP, brand: "Van Helsing Supplies", rivals: [Known { site: "stakesandmore.example", note: "The biggest one for stakes" }, Known { site: "transylvania-outfitters.example", note: "Sells whole kits, and travels" }, Known { site: "holywaterdirect.example" }] }
+    set_note(mut p, "business_overview", "A web shop for vampire hunters, from beginners to people who do it every night. It sells stakes, holy water, garlic and whole kits, and delivers before sunset.")
+    set_note(mut p, "current_goal", "Be in the first three for wooden stakes and holy water before the next full moon.")
+    let id = make_project(p.clone(), now)?
+    let q = project(id) ?? p.clone()
+    let v = View { ask: Ask { now, home: "http://localhost:$port" }, p: q.clone(), demo: true }
+    let list = first_look(v)
+    list.push(links_past_question(SHOP, now))
+    list.push(link_list_question(SHOP, ROWS, 0, true, false))
+    for r in q.rivals { list.push(standing_question(r.site, q.market)) }
+    let _ = ask_together(list, false)
+    let r: Option<(Vec<Idea>, f64)> = try ask_ideas("wooden stake", q.market, IDEAS, false)
+    if r is .Some(x) {
+        let words: Vec<Word> = [x.0[i].w.clone() for i in 0..std.num.min(x.0.len(), 8)]
+        let _ = save_words(q, words, ["stakes"], q.market, now)?
+    }
+    let _ = start_audit(q, "http://localhost:$port/shop", 200, 0, now)?
+}
+
+priv struct Shelf { title: str, about: str = "", h1: str, text: str = "", links: Vec<(str, str)> = [], head: str = "" }
+
+const FILLER: [str; 8] = [
+    "Every hunter remembers the first night. The wind drops, the dogs go quiet, and you wish that you had packed a little better.",
+    "We have been selling to hunters since 1897, and we only sell what we would take along ourselves. If something breaks before sunrise, you get your money back, provided that you do too.",
+    "All of our stock is kept in a dry cellar with good locks. Nothing leaves the shop before it was tried out by somebody who has done this for more than ten years.",
+    "Order before three in the afternoon and it is with you before dark. In winter that means that you have to order before noon, because the days are short.",
+    "People often ask us what they really need. Start small: one good stake, a bottle of holy water, and garlic that doesn't smell of the supermarket.",
+    "Keep it where you can reach it with your eyes closed. Most accidents happen because somebody had to look for the light first.",
+    "Read the notes that come with it, also if you have used one before. The angle matters more than your strength, and your shoes matter more than both.",
+    "If you live near a castle, tell us. We send along a map with the graveyards in your region, and the opening hours of the nearest church.",
+]
+
+priv fn words_for(name: str, n: u64) -> str {
+    let out = ""
+    let from = (roll(name) * 8.0).to_u64()
+    for i in 0..n { out.push("<p>${FILLER[(from + i) % 8]}</p>") }
+    out
+}
+
+/// A page of the shop, or a mistake on purpose.
+pub fn shop_page(path: str, ask: Ask) -> http.Response needs { std.sys.Clock, std.tasks.Tasks } {
+    let home = "/shop"
+    let at = if path == "/shop" || path == "/shop/" { "/" } else { path[5..].clone() }
+    let main: Vec<(str, str)> = [("$home/stakes", "Stakes"), ("$home/holy-water", "Holy water"), ("$home/garlic", "Garlic"), ("$home/kits", "Kits"), ("$home/guides", "Guides"), ("$home/about", "About us")]
+    let good = "Everything a vampire hunter needs for a long night, tried out by people who came back. Delivered before sunset."
+    let s = match at {
+        "/" => Shelf { title: "Van Helsing Supplies: all you need after dark", about: good, h1: "All you need after dark", text: words_for("home", 5) }
+        "/stakes" => Shelf { title: "Wooden stakes of ash, oak and hawthorn", about: "Wooden stakes in three kinds of wood and four sizes. Sharpened by hand, and light enough to carry two.", h1: "Wooden stakes", text: words_for("stakes", 4), links: [("$home/stakes/ash", "Ash"), ("$home/stakes/oak", "Oak"), ("$home/stakes/hawthorn", "Hawthorn"), ("$home/stakes/silver-tip", "With a silver tip")] }
+        "/stakes/ash" => Shelf { title: "Wooden stake, 40 cm", about: "A stake of ash, the wood that most hunters start with. It is light, straight, and doesn't split in the cold.", h1: "Ash stake", text: words_for("ash", 4) }
+        // The same title as the one above.
+        "/stakes/oak" => Shelf { title: "Wooden stake, 40 cm", about: "A stake of oak for heavier work. It lasts for years if you keep it out of the rain and away from beetles.", h1: "Oak stake", text: words_for("oak", 4) }
+        "/stakes/hawthorn" => Shelf { title: "Hawthorn stake, 35 cm, for the old ones", h1: "Hawthorn stake", text: "<h4>For the old ones</h4>${words_for("hawthorn", 4)}" }
+        "/holy-water" => Shelf { title: "Holy water by the bottle, the crate or the barrel, blessed on the day that it leaves our cellar", about: "Holy water, blessed on the day that it leaves our cellar.", h1: "Holy water", text: words_for("water", 4), links: [("$home/holy-water/spray", "In a spray can")] }
+        "/holy-water/spray" => Shelf { title: "Spray", h1: "Holy water in a spray can", text: "<p>Shake it well.</p>" }
+        "/garlic" => Shelf { title: "Garlic necklaces and loose garlic, fresh from the field", about: "Fresh garlic, on a string or loose. Grown without anything that a vampire could get used to.", h1: "Garlic", text: "<img src=\"/icon.svg\" width=\"40\"><img src=\"/icon.svg\" width=\"40\"><img src=\"/icon.svg\" width=\"40\" alt=\"A string of garlic\">${words_for("garlic", 4)}" }
+        "/kits" => Shelf { title: "Vampire hunting kits for beginners and for every night", about: "A case with everything in the right place: stakes, water, garlic, a mirror and a lamp.", h1: "Hunting kits", text: "${words_for("kits", 4)}<h1>Which kit is for me?</h1>${words_for("which", 1)}", links: [("$home/kit", "The old page"), ("$home/kits/deluxe", "The deluxe kit")] }
+        // A long way round to the kits.
+        "/kit" => return see_other("$home/kits/old").with_header("Location", "$home/kits/old")
+        "/kits/old" => return see_other("$home/kits")
+        "/kits/deluxe" => return http.Response.text(500, "The coffin is jammed.")
+        "/guides" => Shelf { title: "Guides for the long nights, by people who came back", about: "What to do, what to bring, and what never to open. Short guides by people who came back to write them down.", h1: "Guides", text: words_for("guides", 3), links: [("$home/guides/first-night", "Your first night"), ("$home/guides/print", "The same, to print"), ("$home/guides/coffins", "How to open a coffin")] }
+        "/guides/first-night" => Shelf { title: "Your first night: a guide for new vampire hunters", about: "What to pack, when to leave, and when to run. Read this before your first night out.", h1: "Your first night", text: words_for("first", 5) }
+        // The same text on a second address.
+        "/guides/print" => Shelf { title: "Your first night, to print and take along", about: "What to pack, when to leave, and when to run. The same guide, on paper that doesn't rustle.", h1: "Your first night", text: words_for("first", 5) }
+        "/guides/coffins" => {
+            std.tasks.sleep(std.time.millis(1700)) ?? ()
+            Shelf { title: "How to open a coffin without waking anybody up", about: "Slowly. This guide tells you which side to start on, what to oil, and what to do if it is empty.", h1: "How to open a coffin", text: words_for("coffins", 4), links: [("$home/guides/step/1", "Step by step")] }
+        }
+        "/guides/step/1" | "/guides/step/2" | "/guides/step/3" => {
+            let n = (std.text.byte(at, at.len() - 1) - '0').to_u64()
+            Shelf { title: "How to open a coffin, step $n of 4", about: "Step $n of opening a coffin the quiet way, with a drawing and the mistakes that people make most.", h1: "Step $n", text: words_for("step$n", 4), links: [("$home/guides/step/${n + 1}", "The next step")] }
+        }
+        "/guides/step/4" => Shelf { title: "How to open a coffin, step 4 of 4", about: "The last step of opening a coffin the quiet way: how to close it again, and how to leave.", h1: "Step 4", text: words_for("step4", 4) }
+        "/about" => Shelf { title: "", about: good, h1: "Since 1897", text: words_for("about", 4), links: [("$home/jobs", "Work with us")] }
+        "/jobs" => Shelf { title: "Work with us: night shifts only, good coffee", about: "We are looking for people who don't mind the dark. Garlic with every lunch.", h1: "Work with us", text: words_for("jobs", 4), head: "<meta name=\"robots\" content=\"noindex\">" }
+        // Only the sitemap knows this one.
+        "/sale" => Shelf { title: "The sale of last winter, while stocks last", about: "What was left after the longest night of the year, for half the price.", h1: "Winter sale", text: words_for("sale", 4) }
+        "/sitemap.xml" => return http.Response.text(200, "<urlset>${std.text.join(["<url><loc>${ask.home}$home$x</loc></url>" for x in ["/", "/stakes", "/holy-water", "/sale", "/gone"]], "")}</urlset>").with_content_type("application/xml")
+        _ => return http.Response.text(404, "<!doctype html><title>Not here</title><h1>It was here a moment ago</h1>").with_content_type("text/html; charset=utf-8")
+    }
+    let nav = std.text.join(["<a href=\"${l.0}\">${l.1}</a> " for l in main], "")
+    let more = std.text.join(["<li><a href=\"${l.0}\">${l.1}</a></li>" for l in s.links], "")
+    let body = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">${if s.title.len() > 0 { "<title>${s.title}</title>" } else { "" }}${if s.about.len() > 0 { "<meta name=\"description\" content=\"${s.about}\">" } else { "" }}${s.head}<style>body{font:17px/1.6 Georgia,serif;max-width:680px;margin:40px auto;padding:0 20px;color:#2b0b2e;background:#f8f6fc}a{color:#c8102e}nav{margin-bottom:40px}</style></head><body><nav><a href=\"$home/\">Van Helsing Supplies</a> $nav</nav><main><h1>${s.h1}</h1>${s.text}${if more.len() > 0 { "<ul>$more</ul>" } else { "" }}</main></body></html>"
+    http.Response.text(200, body).with_content_type("text/html; charset=utf-8")
+}

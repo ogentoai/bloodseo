@@ -1,0 +1,177 @@
+/// Any website: how it does in Google, what it is found for, its best pages, its competitors, and how it compares to you.
+namespace bloodseo
+
+const SITE_TABS: [(str, str); 5] = [("", "Overview"), ("words", "Keywords"), ("pages", "Pages"), ("rivals", "Competitors"), ("compare", "Next to you")]
+
+/// How many rows we ask for.
+const ROWS: u64 = 100
+
+/// The questions behind a part of the page.
+priv fn site_questions(tab: str, q: str, m: Market, v: View) -> Vec<Question> {
+    match tab {
+        "words" => [ranked_question(q, m, wanted(v))]
+        "pages" => [pages_question(q, m, ROWS)]
+        "rivals" => [rivals_question(q, m, 30)]
+        "compare" => [gap_question(bare_site(q), v.p.site, m, v.ask.get("both") == "1", ROWS)]
+        "past" => [past_question(q, m, v.ask.now)]
+        _ => [standing_question(q, m), ranked_question(q, m, Wanted { rows: ROWS })]
+    }
+}
+
+priv fn wanted(v: View) -> Wanted {
+    let by = v.ask.get("by")
+    Wanted { rows: ROWS, by: if by.len() > 0 { by } else { "visits" }, has: v.ask.get("has"), best: v.ask.num("best", 0), worst: v.ask.num("worst", 0), least: v.ask.num("least", 0) }
+}
+
+/// Asks some questions at the same time. The first that goes wrong is the answer.
+pub fn ask_together(list: Vec<Question>, again: bool) -> Option<str> needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
+    let all = std.tasks.run_workers(list.len(), { i =>
+        let q = list[i].clone()
+        q.again = again
+        let r: Result<Answered, NoAnswer> = try ask(q)
+        match r { .Ok(_) => "", .Err(e) => e.say() }
+    })
+    for x in all { if x.len() > 0 { return .Some(x.clone()) } }
+    .None
+}
+
+pub fn sites_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } {
+    let q = target_of(v.ask.get("q"))
+    let m = v.market()
+    let tab = v.ask.get("tab")
+    if q.len() == 0 { return start_sites(v, m) }
+    let site = bare_site(q)
+    let mine = is_on(site, v.p.site)
+    if tab == "compare" && mine { tab = "" }
+    let list = site_questions(tab, q, m, v)
+    let query = "q=${encode(q)}${market_query(m)}&tab=$tab&by=${v.ask.get("by")}&has=${encode(v.ask.get("has"))}&best=${v.ask.get("best")}&worst=${v.ask.get("worst")}&least=${v.ask.get("least")}&both=${v.ask.get("both")}"
+    let bad: Option<str> = .None
+    if v.ask.post {
+        if v.ask.get("do") == "keep" {
+            let _: Option<bool> = try change_project(v.p.id, { mut p => if !p.rivals.any({ r => r.site == site }) { p.rivals.push(Known { site: site.clone() }) } })
+            return see_other("${v.to("/sites")}?$query")
+        }
+        bad = ask_together(if v.ask.get("do") == "past" { site_questions("past", q, m, v) } else { list }, v.ask.get("again") == "1")
+        if bad is .None { return see_other("${v.to("/sites")}?$query") }
+    }
+    let here = "${v.to("/sites")}?q=${encode(q)}${market_query(m)}"
+    let links: Vec<(str, str)> = [("$here&tab=${t.0}", t.1.clone()) for t in SITE_TABS if !(t.0 == "compare" && mine)]
+    let name = "Overview"
+    for (k, n) in SITE_TABS { if k == tab { name = n.clone() } }
+    let kept = mine || v.p.rivals.any({ r => r.site == site })
+    let out = "<div class=\"top\"><h1>${esc(clip(if is_page(q) { q } else { site }, 80))}</h1>${if kept { "" } else { "<form method=\"post\" action=\"${esc("${v.to("/sites")}?$query")}\">${hidden("do", "keep")}<button class=\"quiet\">Keep as a competitor</button></form>" }}<form class=\"line\"><input name=\"q\" placeholder=\"Another website\" aria-label=\"Another website\" required><button class=\"quiet\">Look</button></form></div><div style=\"margin-bottom:22px\">${tabs(links, name)}</div>${no_answer(bad)}"
+    let answers: Vec<Answered> = []
+    let price: f64 = 0.0
+    for x in list {
+        if known(x) is .Some(a) { answers.push(a) } else { price += x.cost() }
+    }
+    let ready = answers.len() == list.len()
+    if ready {
+        out.push(match tab {
+            "words" => ranked_part(v, q, m, read_ranked(answers[0].json), here)
+            "pages" => pages_part(v, m, read_pages(answers[0].json))
+            "rivals" => rivals_part(v, m, read_rivals(answers[0].json, site))
+            "compare" => compare_part(v, site, m, read_gap(answers[0].json), here)
+            _ => standing_part(v, q, m, read_standing(answers[0].json), read_ranked(answers[1].json), here)
+        })
+    } else if price == 0.0 { for x in list { price += x.cost() } }
+    let old = if ready { v.ask.now - answers[0].at } else { 0 }
+    let label = if ready { "Ask again" } else { match tab { "words" => "Ask for its keywords", "pages" => "Ask for its pages", "rivals" => "Ask who its competitors are", "compare" => "Compare", _ => "Look it up" } }
+    if ready { for x in list { price += x.cost() } }
+    if !ready || old > DAY_MS { out.push("<form method=\"post\" action=\"${esc("${v.to("/sites")}?$query")}\" class=\"line\" style=\"margin-top:22px\">${hidden("again", if ready { "1" } else { "0" })}${pay(label, price)}${if ready { asked_at(answers[0].at, v.ask.now) } else { "<span class=\"soft\">In ${esc(m.name())}</span>" }}</form>") }
+    v.page(site, "/sites", out)
+}
+
+/// The page without a website: the ones that you follow.
+priv fn start_sites(v: View, m: Market) -> http.Response needs { Vault } {
+    let out = "<div class=\"top\"><h1>Competitors</h1></div><form class=\"line ask\"><input class=\"grow\" name=\"q\" placeholder=\"example.com\" aria-label=\"A website\" required>${choose_market(m)}<button>Look</button></form><div class=\"stack\">"
+    let list: Vec<str> = [v.p.site.clone()]
+    for r in v.p.rivals { list.push(r.site.clone()) }
+    out.push("<div class=\"scroll\"><table class=\"table\"><thead><tr><th>Website</th><th class=\"n\">Visits a month</th><th class=\"n\">Keywords</th><th class=\"n wide\">First ten</th><th class=\"wide\">Note</th></tr></thead><tbody>")
+    for i in 0..list.len() {
+        let to = "${v.to("/sites")}?q=${encode(list[i])}${market_query(m)}"
+        let a = known(standing_question(list[i], m))
+        let s = if a is .Some(x) { read_standing(x.json) } else { Standing {} }
+        let top = if s.places.len() == 5 { s.places[0] + s.places[1] + s.places[2] } else { 0.0 }
+        out.push("<tr data-to=\"${esc(to)}\"${if i == 0 { " class=\"me\"" } else { "" }}><td><a href=\"${esc(to)}\">${esc(list[i])}</a></td><td class=\"n\">${if a is .Some(_) { short(s.visits.round()) } else { "<span class=\"soft\">not asked</span>" }}</td><td class=\"n\">${if a is .Some(_) { short(s.words) } else { "" }}</td><td class=\"n wide\">${if a is .Some(_) { short(top) } else { "" }}</td><td class=\"wide small\">${if i == 0 { "You" } else { esc(v.p.rivals[i - 1].note) }}</td></tr>")
+    }
+    out.push("</tbody></table></div>")
+    if v.p.rivals.len() == 0 { out.push("<p>You follow nobody yet. <a href=\"${v.to("/sites")}?q=${encode(v.p.site)}${market_query(m)}&tab=rivals\">See who is found for the same keywords as you</a></p>") }
+    out.push("</div>")
+    v.page("Competitors", "/sites", out)
+}
+
+priv fn standing_part(v: View, q: str, m: Market, s: Standing, r: Found<Ranked>, here: str) -> str needs { Vault } {
+    if s.words == 0.0 { return "<p class=\"say\">This website isn't found for anything in ${esc(m.name())} that DataForSEO knows of.</p>" }
+    let out = "<div class=\"stack\"><div class=\"figures\">${figure(short(s.visits.round()), "visits a month from Google")}${figure(short(s.words), "keywords it is found for")}${figure(dollars(s.worth), "is what those visits cost as ads")}${figure("<span class=\"up\" style=\"font-size:inherit\">+${short(s.up)}</span> <span class=\"down\" style=\"font-size:inherit\">-${short(s.down)}</span>", "keywords went up and down")}</div>${places_bar(s)}"
+    let past = known(past_question(q, m, v.ask.now))
+    if past is .Some(a) {
+        let months = read_past(a.json)
+        let line = Series { unit: "visits a month" }
+        for i in 0..months.len() {
+            let (y, mo, x) = months[i].clone()
+            line.values.push(x.visits.round())
+            line.labels.push("${month_name(mo.to_i64())} $y")
+            if i % 3 == 0 || i + 1 == months.len() { line.marks.push((i, month_name(mo.to_i64()))) }
+        }
+        out.push("<section><header><h2>The past year</h2></header>${line_chart(line)}</section>")
+    } else { out.push("<form method=\"post\" action=\"${esc(here)}\" class=\"line\">${hidden("do", "past")}${pay("See the past year", past_question(q, m, v.ask.now).cost())}</form>") }
+    out.push("<section><header><h2>Best keywords</h2><a href=\"${esc("$here&tab=words")}\">All ${with_commas(r.total)}</a></header>${ranked_table(v, m, r.rows, 12)}</section></div>")
+    out
+}
+
+pub fn ranked_table(v: View, m: Market, rows: Vec<Ranked>, most: u64) -> str {
+    let out = "<div class=\"scroll\"><table class=\"table\"><thead><tr><th>Keyword</th><th class=\"n\">Place</th><th></th><th class=\"n\">Visits</th><th class=\"n\">Searches a month</th><th class=\"n wide\">Difficulty</th><th class=\"wide\">Page</th></tr></thead><tbody>"
+    for i in 0..std.num.min(rows.len(), most) {
+        let r = rows[i].clone()
+        let to = esc("${v.to("/keyword")}?q=${encode(r.w.word)}${market_query(m)}")
+        out.push("<tr data-to=\"$to\"><td><a href=\"$to\">${esc(r.w.word)}</a></td><td class=\"n\">${r.place}</td><td>${if r.fresh { "<span class=\"soft\">new</span>" } else { moved(r.place, r.was) }}</td><td class=\"n\">${short(r.visits.round())}</td><td class=\"n\">${show_volume(r.w.volume)}</td><td class=\"n wide\">${vial(r.w.hard)}</td><td class=\"wide small\">${link_out(r.url, clip(path_of(r.url), 60))}</td></tr>")
+    }
+    out.push("</tbody></table></div>")
+    out
+}
+
+priv fn ranked_part(v: View, q: str, m: Market, r: Found<Ranked>, here: str) -> str {
+    let w = wanted(v)
+    let choices: Vec<(str, str)> = [("visits", "Most visits"), ("volume", "Most searches"), ("place", "Best place"), ("easy", "Easiest")]
+    let out = "<form class=\"line\" style=\"margin-bottom:16px\">${hidden("q", q)}${hidden("country", "${m.country}")}${hidden("lang", m.lang)}${hidden("tab", "words")}${choose("by", "Order", choices, w.by)}<input name=\"has\" value=\"${esc(w.has)}\" placeholder=\"With this word\" aria-label=\"With this word\" size=\"14\"><input name=\"best\" type=\"number\" min=\"1\" value=\"${if w.best > 0 { "${w.best}" } else { "" }}\" placeholder=\"Place from\" aria-label=\"Place from\" style=\"width:110px\"><input name=\"worst\" type=\"number\" min=\"1\" value=\"${if w.worst > 0 { "${w.worst}" } else { "" }}\" placeholder=\"Place to\" aria-label=\"Place to\" style=\"width:100px\"><button class=\"quiet\">Choose</button></form>"
+    if r.rows.len() == 0 { return "$out<p class=\"say\">There are no keywords like that.</p>" }
+    out.push(ranked_table(v, m, r.rows, 1000))
+    out.push("<p class=\"soft\" style=\"margin-top:12px\">${count_of(r.rows.len(), "keyword", "keywords")} of ${with_commas(r.total)}</p>")
+    out
+}
+
+priv fn pages_part(v: View, m: Market, r: Found<SitePage>) -> str {
+    if r.rows.len() == 0 { return "<p class=\"say\">No page of this website is found in ${esc(m.name())}.</p>" }
+    let out = "<div class=\"scroll\"><table class=\"table\"><thead><tr><th>Page</th><th class=\"n\">Visits a month</th><th class=\"n\">Keywords</th><th class=\"n wide\">First ten</th><th></th></tr></thead><tbody>"
+    for p in r.rows {
+        let top = if p.s.places.len() == 5 { p.s.places[0] + p.s.places[1] + p.s.places[2] } else { 0.0 }
+        out.push("<tr><td>${link_out(p.url, clip(path_of(p.url), 90))}</td><td class=\"n\">${short(p.s.visits.round())}</td><td class=\"n\">${short(p.s.words)}</td><td class=\"n wide\">${short(top)}</td><td><a class=\"more\" href=\"${esc("${v.to("/sites")}?q=${encode(p.url)}${market_query(m)}&tab=words")}\">Its keywords</a></td></tr>")
+    }
+    out.push("</tbody></table></div>")
+    out
+}
+
+priv fn rivals_part(v: View, m: Market, rows: Vec<Rival>) -> str {
+    if rows.len() == 0 { return "<p class=\"say\">Nobody else is found for the same keywords.</p>" }
+    let out = "<div class=\"scroll\"><table class=\"table\"><thead><tr><th>Website</th><th class=\"n\">Keywords you share</th><th class=\"n wide\">Average place there</th><th class=\"n\">Visits a month</th><th class=\"n wide\">Keywords</th><th></th></tr></thead><tbody>"
+    for r in rows {
+        let to = "${v.to("/sites")}?q=${encode(r.site)}${market_query(m)}"
+        out.push("<tr data-to=\"${esc(to)}\"><td><a href=\"${esc(to)}\">${esc(r.site)}</a></td><td class=\"n\">${short(r.shared)}</td><td class=\"n wide\">${digits(r.place, 1)}</td><td class=\"n\">${short(r.all.visits.round())}</td><td class=\"n wide\">${short(r.all.words)}</td><td><a class=\"more\" href=\"${esc("$to&tab=compare")}\">Next to you</a></td></tr>")
+    }
+    out.push("</tbody></table></div>")
+    out
+}
+
+priv fn compare_part(v: View, site: str, m: Market, r: Found<Gap>, here: str) -> str {
+    let both = v.ask.get("both") == "1"
+    let out = "<div style=\"margin-bottom:16px\">${tabs([("$here&tab=compare", "Only they are found"), ("$here&tab=compare&both=1", "Both are found")], if both { "Both are found" } else { "Only they are found" })}</div>"
+    if r.rows.len() == 0 { return "$out<p class=\"say\">${if both { "There is no keyword that you are both found for." } else { "There is nothing that they are found for and you aren't." }}</p>" }
+    out.push("<p class=\"say\" style=\"margin-bottom:16px\">${esc(site)} is in the first twenty for ${with_commas(r.total)} ${if both { "keywords that you are found for too." } else { "keywords that you aren't found for." }}</p><form method=\"post\" action=\"${v.to("/saved")}\">${hidden("do", "add")}${hidden("country", "${m.country}")}${hidden("lang", m.lang)}<div class=\"scroll\"><table class=\"table\"><thead><tr><th><input type=\"checkbox\" data-all aria-label=\"Tick all\"></th><th>Keyword</th><th class=\"n\">Searches a month</th><th class=\"n\">Difficulty</th><th class=\"n\">Their place</th>${if both { "<th class=\"n\">Yours</th>" } else { "" }}<th class=\"wide\">Their page</th></tr></thead><tbody>")
+    for g in r.rows {
+        let to = esc("${v.to("/keyword")}?q=${encode(g.them.w.word)}${market_query(m)}")
+        out.push("<tr data-to=\"$to\"><td><input type=\"checkbox\" name=\"w\" value=\"${esc(g.them.w.word)}\" aria-label=\"Tick ${esc(g.them.w.word)}\"></td><td><a href=\"$to\">${esc(g.them.w.word)}</a></td><td class=\"n\">${show_volume(g.them.w.volume)}</td><td class=\"n\">${vial(g.them.w.hard)}</td><td class=\"n\">${g.them.place}</td>${if both { "<td class=\"n\">${g.me}</td>" } else { "" }}<td class=\"wide small\">${link_out(g.them.url, clip(path_of(g.them.url), 60))}</td></tr>")
+    }
+    out.push("</tbody></table></div><div class=\"line\" style=\"margin-top:14px\"><input name=\"tags\" placeholder=\"Tags, with commas\" aria-label=\"Tags\"><button>Save the ticked ones</button></div></form>")
+    out
+}

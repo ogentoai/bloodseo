@@ -1,0 +1,251 @@
+/// What we know about a keyword, and which other ones people search for.
+namespace bloodseo
+
+@derive(std.Json, Eq)
+pub struct Word {
+    pub word: str = ""
+    /// Searches in a month, on average.
+    pub volume: Option<f64> = .None
+    /// How hard it is to get into the first ten, from 0 to 100.
+    pub hard: Option<f64> = .None
+    /// What an advertiser pays for a click, in dollars.
+    pub cpc: Option<f64> = .None
+    /// How many advertisers want it, from 0 to 1.
+    pub ads: Option<f64> = .None
+    /// `informational`, `navigational`, `commercial` or `transactional`.
+    pub intent: str = ""
+    /// Searches in each of the last twelve months, the oldest first.
+    pub months: Vec<f64> = []
+    /// The month of the last one: 12 for December.
+    pub month: u64 = 0
+    /// What is on the page with results, besides the ten links: `ai_overview`, `local_pack` …
+    pub extras: Vec<str> = []
+}
+
+/// Reads what the Labs of DataForSEO say about one keyword.
+pub fn word_at(j: Json, at: u64) -> Word {
+    let w = Word {
+        word: j.text(at, "keyword"),
+        volume: j.maybe(at, "keyword_info.search_volume"),
+        hard: j.maybe(at, "keyword_properties.keyword_difficulty"),
+        cpc: j.maybe(at, "keyword_info.cpc"),
+        ads: j.maybe(at, "keyword_info.competition"),
+        intent: j.text(at, "search_intent_info.main_intent"),
+        extras: j.texts(at, "serp_info.serp_item_types"),
+    }
+    read_months(j, at, "keyword_info.monthly_searches", mut w)
+    w
+}
+
+/// The list has the latest month first, but nobody promises that.
+priv fn read_months(j: Json, at: u64, path: str, mut w: Word) {
+    let all: Vec<(u64, f64)> = [(j.count(m, "year") * 12 + j.count(m, "month"), j.num(m, "search_volume")) for m in j.items(at, path)]
+    if all.len() == 0 { return }
+    all.sort_by({ a, b => a.0.cmp(b.0) })
+    let from = if all.len() > 12 { all.len() - 12 } else { 0 }
+    w.months = [all[i].1 for i in from..all.len()]
+    w.month = (all[all.len() - 1].0 + 11) % 12 + 1
+}
+
+pub fn words_json(words: Vec<str>) -> str { "[${std.text.join([std.json.encode(w) for w in words], ",")}]" }
+
+/// How people look for a keyword in our own lists: small letters, and one space between words.
+pub fn plain_word(s: str) -> str { tidy(s).lower() }
+
+pub struct Found<T> {
+    pub rows: Vec<T> = []
+    /// How many there are in total, of which we may have asked only some.
+    pub total: u64 = 0
+    pub cost: f64 = 0.0
+    pub at: i64 = 0
+}
+
+/// The two questions behind a search for ideas: longer keywords with these words in them, and what people search for next.
+pub fn idea_questions(seed: str, m: Market, rows: u64) -> (Question, Question) {
+    let s = plain_word(seed)
+    let why = "Ideas for “${clip(s, 60)}”"
+    let near = std.num.max(rows / 2, 50)
+    let longer = Question { path: "dataforseo/dataforseo_labs/google/keyword_suggestions/live", rows, keep: 30 * DAY_MS, why: why.clone(), body: "[{\"keyword\":${std.json.encode(s)},${m.country_json()},\"limit\":$rows,\"include_seed_keyword\":true,\"include_serp_info\":true,\"order_by\":[\"keyword_info.search_volume,desc\"]}]" }
+    let next = Question { path: "dataforseo/dataforseo_labs/google/related_keywords/live", rows: near, keep: 30 * DAY_MS, why, body: "[{\"keyword\":${std.json.encode(s)},${m.country_json()},\"limit\":$near,\"depth\":3,\"include_seed_keyword\":true,\"include_serp_info\":true}]" }
+    (longer, next)
+}
+
+/// An idea, and where it came from.
+pub struct Idea { pub w: Word, pub related: bool = false }
+
+/// Puts both answers in one list, every keyword once.
+pub fn read_ideas(longer: Json, next: Json) -> Vec<Idea> {
+    let out: Vec<Idea> = []
+    let have: Set<str> = Set.new()
+    add_ideas(mut out, mut have, longer, false)
+    add_ideas(mut out, mut have, next, true)
+    out
+}
+
+priv fn add_ideas(mut out: Vec<Idea>, mut have: Set<str>, j: Json, related: bool) {
+    let places: Vec<u64> = [if related { j.find(i, "keyword_data") ?? i } else { i } for i in j.items(0, "$RESULT.items")]
+    if j.find(0, "$RESULT.seed_keyword_data") is .Some(at) { places.push(at) }
+    for at in places {
+        let w = word_at(j, at)
+        if w.word.len() > 0 && have.insert(w.word.clone()) { out.push(Idea { w, related }) }
+    }
+}
+
+pub fn overview_question(words: Vec<str>, m: Market) -> Question {
+    Question {
+        path: "dataforseo/dataforseo_labs/google/keyword_overview/live", rows: words.len(), keep: 30 * DAY_MS,
+        why: if words.len() == 1 { "Numbers for “${clip(words[0], 60)}”" } else { "Numbers for ${words.len()} keywords" },
+        body: "[{\"keywords\":${words_json(words)},${m.country_json()},\"include_serp_info\":true}]",
+    }
+}
+
+/// How often words are searched in a city or region, or in a country about which nothing else is known.
+pub fn volume_question(words: Vec<str>, m: Market) -> Question {
+    Question {
+        path: "dataforseo/keywords_data/google_ads/search_volume/live", keep: 30 * DAY_MS,
+        why: "Searches in ${m.name()} for ${count_of(words.len(), "keyword", "keywords")}",
+        body: "[{\"keywords\":${words_json(words)},${m.json()}}]",
+    }
+}
+
+pub fn read_overview(j: Json) -> Vec<Word> { [word_at(j, i) for i in j.items(0, "$RESULT.items")] }
+
+/// Google's own numbers: these have no difficulty and no intent.
+pub fn read_volumes(j: Json) -> Vec<Word> {
+    let out: Vec<Word> = []
+    for i in j.items(0, "tasks.0.result") {
+        let w = Word { word: j.text(i, "keyword"), volume: j.maybe(i, "search_volume"), cpc: j.maybe(i, "cpc"), ads: .None }
+        if j.maybe(i, "competition_index") is .Some(x) { w.ads = .Some(x / 100.0) }
+        read_months(j, i, "monthly_searches", mut w)
+        out.push(w)
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// A page with results
+
+/// Something on a page with results, in the order of the page.
+@derive(std.Json, Eq)
+pub struct Hit {
+    /// `organic`, `ai_overview`, `people_also_ask` …
+    pub kind: str = ""
+    /// Its place among the normal links, or 0 for something else.
+    pub place: u64 = 0
+    /// Its place among everything on the page.
+    pub spot: u64 = 0
+    pub site: str = ""
+    pub url: str = ""
+    pub title: str = ""
+    pub text: str = ""
+    /// Questions, searches or sources that are in it.
+    pub more: Vec<str> = []
+}
+
+pub fn search_question(word: str, m: Market, device: str, depth: u64) -> Question {
+    Question {
+        path: "dataforseo/serp/google/organic/live/advanced", price: .Some(search_price(depth, false) + 0.002), keep: DAY_MS, why: "Google results for “${clip(word, 60)}”",
+        body: "[{\"keyword\":${std.json.encode(tidy(word))},${m.json()},\"device\":\"$device\",\"os\":\"${if device == "mobile" { "android" } else { "windows" }}\",\"depth\":$depth,\"load_async_ai_overview\":true}]",
+    }
+}
+
+pub fn read_hits(j: Json) -> Vec<Hit> { hits_in(j, 0, "$RESULT.items") }
+
+pub fn hits_in(j: Json, at: u64, path: str) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    for i in j.items(at, path) {
+        let kind = j.text(i, "type")
+        let h = Hit { kind: kind.clone(), spot: j.count(i, "rank_absolute"), url: j.text(i, "url"), title: j.text(i, "title"), text: j.text(i, "description") }
+        if kind == "organic" { h.place = j.count(i, "rank_group") }
+        h.site = site_of(j, i)
+        // Google hides the address of a page behind one of its own now and then.
+        if is_veiled(h.url) { h.url = if h.site.len() > 0 { "https://${h.site}/" } else { "" } }
+        match kind {
+            "people_also_ask" => h.more = [j.text(x, "title") for x in j.items(i, "items")]
+            "related_searches" | "people_also_search" => h.more = j.texts(i, "items")
+            "ai_overview" => {
+                h.more = [j.text(x, "url") for x in j.items(i, "references") if j.text(x, "url").len() > 0]
+                let said: Vec<str> = [j.text(x, "text") for x in j.items(i, "items") if j.text(x, "text").len() > 0]
+                h.text = if j.text(i, "markdown").len() > 0 { j.text(i, "markdown") } else { std.text.join(said, "\n") }
+            }
+            "local_pack" | "map" => h.title = j.text(i, "title")
+            _ => {}
+        }
+        out.push(h)
+    }
+    out
+}
+
+priv fn is_veiled(url: str) -> bool { url.contains("google.com/goto") || url.contains("google.com/url?") }
+
+/// Whose page it is. If Google hides the address, the line above the title says it: `https://example.com › blog`.
+priv fn site_of(j: Json, at: u64) -> str {
+    let site = bare_site(j.text(at, "domain"))
+    if !is_veiled(j.text(at, "url")) { return site }
+    let crumb = j.text(at, "breadcrumb")
+    if crumb.starts_with("http") { bare_site(crumb.split(" ")[0].clone()) } else { "" }
+}
+
+/// `https://www.Example.com/shop?x=1` as `example.com`.
+pub fn bare_site(s: str) -> str {
+    let t = s.trim().lower()
+    for start in ["https://", "http://", "//"] { if t.starts_with(start) { t = t[start.len()..].clone() } }
+    let end = t.len()
+    for i in 0..t.len() {
+        let c = std.text.byte(t, i)
+        if c == '/' || c == '?' || c == '#' || c == ':' {
+            end = i
+            break
+        }
+    }
+    t = t[0..end].clone()
+    if t.starts_with("www.") { t = t[4..].clone() }
+    while t.ends_with(".") { t = t[0..t.len() - 1].clone() }
+    t
+}
+
+/// Whether a page belongs to a website or to one of its parts, such as `shop.example.com`.
+pub fn is_on(site: str, home: str) -> bool { home.len() > 0 && (site == home || site.ends_with(".$home")) }
+
+/// What the kinds of things on a page with results are called.
+pub fn extra_name(kind: str) -> str {
+    match kind {
+        "organic" => "Links"
+        "paid" => "Ads"
+        "ai_overview" => "AI answer"
+        "people_also_ask" => "Questions"
+        "people_also_search" | "related_searches" => "Related searches"
+        "featured_snippet" | "answer_box" => "Answer on top"
+        "local_pack" => "Map"
+        "images" => "Pictures"
+        "video" | "short_videos" => "Videos"
+        "top_stories" | "google_news" => "News"
+        "shopping" | "popular_products" | "google_shopping" => "Products"
+        "knowledge_graph" => "Panel"
+        "discussions_and_forums" => "Forums"
+        "google_reviews" => "Reviews"
+        "sitelinks" => "Site links"
+        _ => {
+            let t = kind.replace("_", " ")
+            if t.len() > 0 && t.is_char_boundary(1) { "${t[0..1].upper()}${t[1..]}" } else { t }
+        }
+    }
+}
+
+test "ideas from two answers, every keyword once" {
+    let a = Json.read(r#"{"tasks":[{"result":[{"seed_keyword_data":{"keyword":"garlic","keyword_info":{"search_volume":9000}},"items":[{"keyword":"garlic necklace","keyword_info":{"search_volume":1900,"cpc":0.8,"competition":0.4,"monthly_searches":[{"year":2026,"month":11,"search_volume":2400},{"year":2026,"month":10,"search_volume":3600}]},"keyword_properties":{"keyword_difficulty":12},"search_intent_info":{"main_intent":"transactional"}}]}]}]}"#) ?? Json {}
+    let b = Json.read(r#"{"tasks":[{"result":[{"items":[{"keyword_data":{"keyword":"garlic necklace"},"depth":1},{"keyword_data":{"keyword":"holy water","keyword_info":{"search_volume":null}},"depth":1}]}]}]}"#) ?? Json {}
+    let all = read_ideas(a, b)
+    assert all.len() == 3 && all[0].w.word == "garlic necklace" && !all[0].related && all[2].w.word == "holy water" && all[2].related
+    let w = all[0].w.clone()
+    assert w.volume == .Some(1900.0) && w.hard == .Some(12.0) && w.months == [3600.0, 2400.0] && w.month == 11 && all[2].w.volume == .None
+}
+
+test "whose page it is" {
+    assert bare_site("https://www.Example.com/shop?x=1") == "example.com" && bare_site("shop.example.co.uk.") == "shop.example.co.uk"
+    assert is_on("shop.example.com", "example.com") && !is_on("badexample.com", "example.com") && !is_on("example.com", "")
+    let j = Json.read(r#"{"items":[{"type":"organic","rank_group":3,"rank_absolute":5,"domain":"www.google.com","url":"https://www.google.com/goto?url=abc","breadcrumb":"https://www.stakes.example › shop","title":"Stakes"},{"type":"people_also_ask","rank_absolute":6,"items":[{"title":"Do stakes work?"}]}]}"#) ?? Json {}
+    let h = hits_in(j, 0, "items")
+    assert h[0].site == "stakes.example" && h[0].place == 3 && h[0].url == "https://stakes.example/" && h[1].more == ["Do stakes work?"] && h[1].place == 0
+    assert extra_name("jobs_box") == "Jobs box" && extra_name("ai_overview") == "AI answer"
+}

@@ -1,0 +1,11 @@
+{
+  "name": "bloodseo-tools",
+  "private": true,
+  "type": "module",
+  "description": "Only needed to rebuild src/assets.blood after changing web/",
+  "devDependencies": {
+    "@gfx/zopfli": "1.0.15",
+    "esbuild": "0.27.2",
+    "playwright-core": "1.65.2"
+  }
+}

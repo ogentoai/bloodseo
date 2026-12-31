@@ -1,0 +1,386 @@
+/// Takes a page apart: what a search engine sees when it reads it.
+namespace bloodseo
+
+@derive(std.Json, Eq)
+pub struct PageLink {
+    pub to: str = ""
+    /// The words that people click on.
+    pub words: str = ""
+    pub nofollow: bool = false
+    /// It stays on the website.
+    pub inside: bool = false
+}
+
+/// A page as the crawler saw it.
+@derive(std.Json, Eq)
+pub struct Page {
+    pub url: str = ""
+    /// 0 if there was no answer.
+    pub status: u64 = 0
+    /// `ok`, `blocked`, `busy` for too many questions, or `failed`.
+    pub how: str = "ok"
+    pub why: str = ""
+    /// Where it sends people on to.
+    pub to: str = ""
+    pub ms: u64 = 0
+    pub bytes: u64 = 0
+    pub html: bool = false
+    pub title: Option<str> = .None
+    pub about: Option<str> = .None
+    pub canonical: str = ""
+    /// The canonical in the headers of the answer.
+    pub header_canonical: str = ""
+    /// What it asks robots to do, from the page and from the headers.
+    pub robots: str = ""
+    pub h1: Vec<str> = []
+    /// The levels of all headings, in the order of the page.
+    pub levels: Vec<u64> = []
+    pub words: u64 = 0
+    /// Equal for pages with the same text.
+    pub print: str = ""
+    pub images: u64 = 0
+    /// Images without any word about what is on them.
+    pub blind: u64 = 0
+    pub links: Vec<PageLink> = []
+    pub lang: str = ""
+    pub langs: Vec<str> = []
+    /// Kinds of data for machines that are in it, such as `Product`.
+    pub schema: Vec<str> = []
+    pub social: bool = false
+    /// It looks like an empty shell that a script has to fill.
+    pub shell: bool = false
+    /// Clicks from the first page, or nothing if no page links to it.
+    pub depth: Option<u64> = .None
+    pub in_sitemap: bool = false
+}
+
+/// Whether a search engine may keep it.
+pub fn Page.is_open(p: Page) -> bool { !(p.robots.lower().contains("noindex") || p.robots.lower().split(",").any({ x => x.trim() == "none" })) }
+
+pub fn Page.main(p: Page) -> str { if p.canonical.len() > 0 { p.canonical.clone() } else { p.header_canonical.clone() } }
+
+pub fn Page.fine(p: Page) -> bool { p.how == "ok" && p.status >= 200 && p.status < 300 }
+
+/// These never change what a page says, and only make copies of it.
+const TRACKING: [str; 13] = ["_pos", "_sid", "_ss", "_kx", "srsltid", "fbclid", "gclid", "gbraid", "wbraid", "dclid", "msclkid", "mc_cid", "mc_eid"]
+
+/// An address in the one way that we write it: complete, without the part after `#` and without tracking, and with the
+/// rest of the question in order. Nothing if it isn't a page of the web.
+pub fn clean_url(link: str, base: str) -> str {
+    let u: Option<std.url.Url> = if base.len() > 0 { try std.url.resolve(base, link.trim()) } else { try std.url.parse(link.trim()) }
+    let .Some(x) = u else { return "" }
+    if x.scheme != "http" && x.scheme != "https" || x.host.len() == 0 { return "" }
+    let path = if x.path.len() == 0 { "/" } else { x.path.clone() }
+    let parts: Vec<str> = []
+    if x.query is .Some(q) {
+        for p in q.split("&") {
+            let name = p.split("=")[0].clone()
+            if p.len() > 0 && !name.starts_with("utm_") && !is_one_of(TRACKING, name) { parts.push(p.clone()) }
+        }
+    }
+    parts.sort()
+    let port = match x.port { .Some(n) if !(n == 80 && x.scheme == "http") && !(n == 443 && x.scheme == "https") => ":$n", _ => "" }
+    "${x.scheme}://${x.host.lower()}$port$path${if parts.len() > 0 { "?${std.text.join(parts, "&")}" } else { "" }}"
+}
+
+/// `https://example.com:8080` of an address.
+pub fn origin_of(url: str) -> str {
+    let u: Option<std.url.Url> = try std.url.parse(url)
+    let .Some(x) = u else { return "" }
+    let port = match x.port { .Some(n) if !(n == 80 && x.scheme == "http") && !(n == 443 && x.scheme == "https") => ":$n", _ => "" }
+    "${x.scheme}://${x.host.lower()}$port"
+}
+
+/// Whether a page is part of the website that `home` is on. `www` makes no difference, and http may become https.
+pub fn same_site(url: str, home: str) -> bool {
+    let (a, b) = (origin_of(url), origin_of(home))
+    if a.len() == 0 || b.len() == 0 { return false }
+    let x = a.replace("://www.", "://")
+    let y = b.replace("://www.", "://")
+    x == y || (y.starts_with("http://") && x == "https://${y[7..]}" && !y[7..].contains(":"))
+}
+
+/// A tag with what is in it.
+priv struct Tag { name: str = "", ends: bool = false, attrs: Vec<(str, str)> = [] }
+
+priv fn Tag.get(t: Tag, key: str) -> Option<str> {
+    for (k, v) in t.attrs { if k == key { return .Some(v.clone()) } }
+    .None
+}
+
+priv fn is_space(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' || b == 12 }
+
+/// Reads a tag that starts at `at`, right after its `<`, and leaves `at` after its `>`.
+priv fn read_tag(b: [u8], mut at: u64) -> Tag {
+    let t = Tag {}
+    if at < b.len() && b[at] == '/' {
+        t.ends = true
+        at += 1
+    }
+    let from = at
+    while at < b.len() && !is_space(b[at]) && b[at] != '>' && b[at] != '/' { at += 1 }
+    t.name = std.text.from_utf8_lossy(b[from..at]).lower()
+    loop {
+        while at < b.len() && (is_space(b[at]) || b[at] == '/') { at += 1 }
+        if at >= b.len() { return t }
+        if b[at] == '>' {
+            at += 1
+            return t
+        }
+        let k = at
+        while at < b.len() && !is_space(b[at]) && b[at] != '=' && b[at] != '>' && b[at] != '/' { at += 1 }
+        // A lonely `=` is skipped.
+        if at == k {
+            at += 1
+            continue
+        }
+        let key = std.text.from_utf8_lossy(b[k..at]).lower()
+        while at < b.len() && is_space(b[at]) { at += 1 }
+        let value = ""
+        if at < b.len() && b[at] == '=' {
+            at += 1
+            while at < b.len() && is_space(b[at]) { at += 1 }
+            if at < b.len() && (b[at] == '"' || b[at] == '\'') {
+                let q = b[at]
+                at += 1
+                let v = at
+                while at < b.len() && b[at] != q { at += 1 }
+                value = std.text.from_utf8_lossy(b[v..at])
+                at = std.num.min(at + 1, b.len())
+            } else {
+                let v = at
+                while at < b.len() && !is_space(b[at]) && b[at] != '>' { at += 1 }
+                value = std.text.from_utf8_lossy(b[v..at])
+            }
+        }
+        if !t.attrs.any({ a => a.0 == key }) { t.attrs.push((key, html.decode_entities(value))) }
+    }
+}
+
+/// The place where a closing tag such as `</script` starts, or the end of the page.
+priv fn find_end(b: [u8], from: u64, name: str) -> u64 {
+    let n = std.bytes.of_str(name)
+    let i = from
+    while i + 2 + n.len() <= b.len() {
+        if b[i] == '<' && b[i + 1] == '/' {
+            let same = true
+            for k in 0..n.len() { if std.text.ascii_lower(b[i + 2 + k]) != n[k] { same = false } }
+            if same { return i }
+        }
+        i += 1
+    }
+    b.len()
+}
+
+/// A browser puts these on a line of their own, so the words around them aren't one word.
+const BLOCKS: [str; 42] = ["address", "article", "aside", "blockquote", "br", "caption", "dd", "details", "dialog", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "li", "main", "nav", "ol", "p", "pre", "section", "summary", "table", "td", "th", "tr", "ul", "option", "button", "label"]
+
+const LINKS_MAX: u64 = 1000
+
+/// Reads a page into `p`. Its address has to be in there already.
+pub fn read_page(mut p: Page, body: [u8], home: str) -> str {
+    let b = body
+    let at: u64 = 0
+    if b.len() >= 3 && b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf { at = 3 }
+    let inside = std.bytes.Bytes.new()
+    let outside = std.bytes.Bytes.new()
+    let (in_head, in_body, saw_body, hidden) = (false, false, false, 0u64)
+    let base = p.url.clone()
+    // The heading and the link that we are in, with the words so far.
+    let (in_h1, h1) = (false, "")
+    let (in_link, link, words) = (false, PageLink {}, "")
+    let have: Set<str> = Set.new()
+    let app = false
+    let scripts = false
+    while at < b.len() {
+        if b[at] != '<' {
+            let from = at
+            while at < b.len() && b[at] != '<' { at += 1 }
+            if hidden > 0 { continue }
+            let text = html.decode_entities(std.text.from_utf8_lossy(b[from..at]))
+            if in_h1 { h1.push(text) }
+            if in_link { words.push(text) }
+            if in_body { inside.push_str(text) } else if !in_head { outside.push_str(text) }
+            continue
+        }
+        // Not a tag: a comment, `<!doctype html>`, or a loose `<`.
+        if at + 3 < b.len() && b[at + 1] == '!' && b[at + 2] == '-' && b[at + 3] == '-' {
+            at += 4
+            while at < b.len() && !(b[at] == '>' && b[at - 1] == '-' && b[at - 2] == '-') { at += 1 }
+            at = std.num.min(at + 1, b.len())
+            continue
+        }
+        let next = if at + 1 < b.len() { b[at + 1] } else { ' ' }
+        if next == '!' || next == '?' {
+            while at < b.len() && b[at] != '>' { at += 1 }
+            at = std.num.min(at + 1, b.len())
+            continue
+        }
+        if !(next == '/' || std.text.is_ascii_alpha(next)) {
+            if in_body && hidden == 0 { inside.push_str("<") }
+            at += 1
+            continue
+        }
+        at += 1
+        let t = read_tag(b, mut at)
+        let name = t.name.clone()
+        if name == "svg" || name == "template" { hidden = if t.ends { std.num.max(hidden, 1) - 1 } else { hidden + 1 } }
+        if is_one_of(BLOCKS, name) && hidden == 0 {
+            if in_body { inside.push_str(" ") } else if !in_head { outside.push_str(" ") }
+            if in_h1 { h1.push(" ") }
+            if in_link { words.push(" ") }
+        }
+        if t.ends {
+            match name {
+                "head" => in_head = false
+                "body" => in_body = false
+                "h1" => {
+                    if in_h1 { p.h1.push(clip(tidy(h1), 300)) }
+                    in_h1 = false
+                }
+                "a" => {
+                    if in_link { keep_link(mut p, mut have, link, words) }
+                    in_link = false
+                }
+                _ => {}
+            }
+            continue
+        }
+        match name {
+            "script" | "style" | "noscript" | "title" | "textarea" => {
+                let end = find_end(b, at, name)
+                let said = std.text.from_utf8_lossy(b[at..end])
+                if name == "title" && hidden == 0 && p.title is .None { p.title = .Some(tidy(html.decode_entities(said))) }
+                if name == "script" {
+                    let kind = (t.get("type") ?? "").lower()
+                    if kind == "application/ld+json" { add_schema(mut p.schema, said) }
+                    if is_one_of(["", "module", "text/javascript", "application/javascript"], kind) { scripts = true }
+                }
+                at = end
+                while at < b.len() && b[at] != '>' { at += 1 }
+                at = std.num.min(at + 1, b.len())
+            }
+            "head" => in_head = true
+            "body" => {
+                in_head = false
+                in_body = true
+                saw_body = true
+            }
+            "html" => p.lang = t.get("lang") ?? ""
+            "base" => if t.get("href") is .Some(h) {
+                let u = clean_url(h, base)
+                if u.len() > 0 { base = u }
+            }
+            "meta" => {
+                let content = t.get("content") ?? ""
+                match (t.get("name") ?? "").lower() {
+                    "description" => if p.about is .None { p.about = .Some(tidy(content)) }
+                    "robots" | "googlebot" => p.robots = if p.robots.len() > 0 { "${p.robots}, $content" } else { content }
+                    _ => {}
+                }
+                if (t.get("property") ?? "").starts_with("og:") { p.social = true }
+            }
+            "link" => {
+                let rel = (t.get("rel") ?? "").lower()
+                if rel == "canonical" && p.canonical.len() == 0 { p.canonical = clean_url(t.get("href") ?? "", base) }
+                if rel == "alternate" { if t.get("hreflang") is .Some(l) { p.langs.push(l) } }
+            }
+            "img" => {
+                p.images += 1
+                if t.get("alt") is .None { p.blind += 1 }
+            }
+            "a" => {
+                if in_link { keep_link(mut p, mut have, link, words) }
+                in_link = false
+                let href = (t.get("href") ?? "").trim()
+                let low = href.lower()
+                if href.len() > 0 && !href.starts_with("#") && !low.starts_with("javascript:") && !low.starts_with("mailto:") && !low.starts_with("tel:") {
+                    let to = clean_url(href, base)
+                    if to.len() > 0 {
+                        in_link = true
+                        words = ""
+                        link = PageLink { to: to.clone(), nofollow: (t.get("rel") ?? "").lower().split(" ").any({ r => r == "nofollow" }), inside: same_site(to, home) }
+                    }
+                }
+            }
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                p.levels.push((std.text.byte(name, 1) - '0').to_u64())
+                if name == "h1" {
+                    in_h1 = true
+                    h1 = ""
+                }
+            }
+            _ => {}
+        }
+        if in_body && hidden == 0 && (is_one_of(["root", "app", "__next", "__nuxt"], t.get("id") ?? "") || name == "app-root") { app = true }
+    }
+    if in_link { keep_link(mut p, mut have, link, words) }
+    let text = tidy(std.bytes.Bytes.into_str_lossy(if saw_body { inside } else { outside }))
+    p.words = count_words(text)
+    if p.words > 0 { p.print = std.enc.hex_str(std.hash.blake3(text))[0..24].clone() }
+    // The page has an empty place for an app, and a script to fill it.
+    p.shell = app && scripts && p.words < 50 && p.levels.len() == 0 && p.links.len() == 0 && p.images == 0
+    text
+}
+
+priv fn keep_link(mut p: Page, mut have: Set<str>, link: PageLink, words: str) {
+    if p.links.len() >= LINKS_MAX || !have.insert(link.to.clone()) { return }
+    let l = link.clone()
+    l.words = clip(tidy(words), 200)
+    p.links.push(move l)
+}
+
+/// The kinds of data for machines: every `@type` in it.
+priv fn add_schema(mut out: Vec<str>, json: str) {
+    let j = Json.read(json) ?? return
+    for i in 0..j.parts.len() {
+        if j.parts[i].key != "@type" { continue }
+        let names: Vec<str> = if j.parts[i].kind == .Text { [j.parts[i].text.clone()] } else { j.texts(i, "") }
+        for n in names { if !out.contains(n) && out.len() < 30 { out.push(n.clone()) } }
+    }
+}
+
+/// Words between spaces. Chinese, Japanese, Korean and Thai have none, so there about two letters are a word.
+pub fn count_words(text: str) -> u64 {
+    let n: u64 = 0
+    let letters: u64 = 0
+    let in_word = false
+    for c in text.chars() {
+        let x: u32 = c
+        if x == 32 {
+            in_word = false
+        } else if (x >= 0x3040 && x <= 0x30ff) || (x >= 0x3400 && x <= 0x9fff) || (x >= 0x0e00 && x <= 0x0eff) || (x >= 0x1000 && x <= 0x109f) || (x >= 0x1780 && x <= 0x17ff) || (x >= 0x20000 && x <= 0x3ffff) {
+            letters += 1
+            in_word = false
+        } else if !in_word {
+            in_word = true
+            n += 1
+        }
+    }
+    n + (letters + 1) / 2
+}
+
+test "a page taken apart" {
+    let body = r#"<!DOCTYPE html><html lang=en><head><title>Stakes &amp; more</title><meta name=Description content="  Ash,  oak &#8211; all sharp "><link rel=canonical href="/stakes?utm_source=x&b=2&a=1#top"><meta property="og:title" content="x"><script type="application/ld+json">{"@graph":[{"@type":"Product"},{"@type":["Organization","Store"]}]}</script></head>
+<body><!-- <h1>no</h1> --><nav><a href="/">Home</a><a href="/">Again</a><a href="HTTPS://Other.example/x" rel="nofollow noopener">Other <b>shop</b></a><a href="mailto:a">Mail</a></nav><h1>Wooden <i>stakes</i></h1><h3>Why?</h3><p>one</p><p>two</p><script>var a = "<p>three</p>"</script><img src=a.png><img src=b.png alt=""><svg><title>Icon</title></svg></body></html>"#
+    let p = Page { url: "https://vanhelsing.example/shop/" }
+    let text = read_page(mut p, std.bytes.of_str(body), "https://www.vanhelsing.example/")
+    assert p.title == .Some("Stakes & more") && p.about == .Some("Ash, oak – all sharp") && p.canonical == "https://vanhelsing.example/stakes?a=1&b=2" && p.lang == "en"
+    assert text == "Home Again Other shop Mail Wooden stakes Why? one two" || text == "HomeAgainOther shopMail Wooden stakes Why? one two"
+    assert p.h1 == ["Wooden stakes"] && p.levels == [1, 3] && p.images == 2 && p.blind == 1 && p.social && p.schema == ["Product", "Organization", "Store"]
+    assert p.links.len() == 2 && p.links[0] == PageLink { to: "https://vanhelsing.example/", words: "Home", inside: true } && p.links[1].nofollow && !p.links[1].inside && p.links[1].words == "Other shop"
+    assert p.words == 9 || p.words == 10
+}
+
+test "an empty shell, and words without spaces" {
+    let p = Page { url: "https://a.example/" }
+    let _ = read_page(mut p, std.bytes.of_str("<html><body><div id=\"root\"></div><script src=\"/app.js\"></script></body></html>"), "https://a.example/")
+    assert p.shell && p.words == 0 && p.title is .None && p.print == ""
+    assert count_words("one two") == 2 && count_words("吸血鬼狩り") == 3 && count_words("") == 0
+}
+
+test "addresses" {
+    assert clean_url("../x?utm_source=a&b=1#c", "https://A.example/shop/y/") == "https://a.example/shop/x?b=1" && clean_url("javascript:alert(1)", "https://a.example/") == "" && clean_url("https://a.example", "") == "https://a.example/"
+    assert same_site("https://www.a.example/x", "https://a.example/") && same_site("https://a.example/", "http://a.example/") && !same_site("http://a.example/", "https://a.example/") && !same_site("https://b.a.example/", "https://a.example/")
+    assert same_site("http://localhost:3000/x", "http://localhost:3000") && !same_site("http://localhost:3001/", "http://localhost:3000")
+}

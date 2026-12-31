@@ -1,0 +1,9 @@
+node_modules/
+/bloodseo
+/dist/
+/bloodseo-data/
+/bloodseo-demo/
+*.log
+.DS_Store
+/dev.sh
+/run.sh

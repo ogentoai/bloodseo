@@ -1,0 +1,71 @@
+/// Work that takes longer than a page may take: audits, checks of rankings, and questions to AI. A job is a small file
+/// until it is done, so that it goes on after a restart.
+namespace bloodseo
+
+@derive(std.Json, Eq)
+pub struct Job {
+    pub id: u64 = 0
+    /// `audit`, `ranks`, `ai` or `map`.
+    pub kind: str = ""
+    pub project: u64 = 0
+    /// The number of the audit or the tracker.
+    pub what: u64 = 0
+    /// Not before this moment.
+    pub after: i64 = 0
+}
+
+/// Which jobs somebody is working on in this program.
+pub shareable service Claims {
+    fn take(name: str) -> bool
+    fn give_back(name: str)
+}
+
+pub layer Claims.Here: Claims {
+    let taken: Shared<Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
+
+    fn take(name: str) -> bool {
+        std.sync.Shared.with_mutex(taken, { mut t =>
+            if t.contains(name) { false } else {
+                t.push(name.clone())
+                true
+            }
+        })
+    }
+    fn give_back(name: str) { std.sync.Shared.with_mutex(taken, { mut t => t.retain({ x => x != name }) }) }
+}
+
+priv fn job_file(id: u64) -> str {
+    let n = "$id"
+    "todo/${"0".repeat(12 - std.num.min(n.len(), 12))}$n.json"
+}
+
+pub fn add_job(kind: str, project: u64, what: u64, after: i64) needs { Vault } fails { std.sys.IoError } {
+    let id = next_id()?
+    let _ = Vault.swap(job_file(id), "", std.json.encode(Job { id, kind: kind.clone(), project, what, after }))?
+}
+
+/// The jobs that wait or are being done.
+pub fn all_jobs() -> Vec<Job> needs { Vault } {
+    let out: Vec<Job> = []
+    for name in Vault.list("todo") { if read_json<Job>(Vault.read("todo/$name")) is .Some(j) { out.push(j) } }
+    out
+}
+
+pub fn has_job(kind: str, project: u64, what: u64) -> bool needs { Vault } { all_jobs().any({ j => j.kind == kind && j.project == project && j.what == what }) }
+
+/// Drops the jobs of something that is gone.
+pub fn drop_jobs(kind: str, project: u64, what: u64) needs { Vault } { for j in all_jobs() { if j.kind == kind && j.project == project && j.what == what { Vault.remove(job_file(j.id)) } } }
+
+test "a job is done once, and stays until it is" {
+    provide { std.sys.MemFs } { provide { Vault.Disk("/d"), Claims.Here } {
+        add_job("audit", 1, 7, 0)?
+        add_job("ranks", 1, 8, 50)?
+        let all = all_jobs()
+        assert all.len() == 2 && all[0].what == 7 && all[1].after == 50 && has_job("ranks", 1, 8) && !has_job("ranks", 2, 8)
+        assert Claims.take("a") && !Claims.take("a")
+        Claims.give_back("a")
+        assert Claims.take("a")
+        drop_jobs("audit", 1, 7)
+        assert all_jobs().len() == 1
+    } }
+}

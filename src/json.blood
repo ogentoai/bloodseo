@@ -1,0 +1,155 @@
+/// Reading JSON that others made. What isn't there, or isn't what we expect, counts as nothing: an answer with a
+/// field more or less is still an answer.
+namespace bloodseo
+
+@derive(Copy, Eq)
+pub enum JsonKind { Nothing, Yes, No, Number, Text, List, Object }
+
+priv struct JsonPart {
+    kind: JsonKind = .Nothing
+    /// Its name in the object it is in.
+    key: str = ""
+    text: str = ""
+    num: f64 = 0.0
+    /// The place after everything that is in it.
+    end: u64 = 0
+}
+
+/// A whole answer. Everything in it has a number, and what is inside something comes right after it. The answer
+/// itself is number 0.
+pub struct Json { priv parts: Vec<JsonPart> = [] }
+
+pub fn Json.read(text: str) -> Option<Json> {
+    let doc: Option<std.json.Doc> = try std.json.Doc.parse(text)
+    let .Some(d) = doc else { return .None }
+    let j = Json {}
+    j.add(d.root(), "")
+    .Some(j)
+}
+
+priv fn Json.add(mut j: Json, n: std.json.DocNode, key: str) {
+    let i = j.parts.len()
+    let p = JsonPart { key: key.clone() }
+    match n.kind() {
+        .Null => {}
+        .Bool => p.kind = if n.as_bool() ?? false { .Yes } else { .No }
+        .Number => {
+            p.num = n.as_f64() ?? 0.0
+            p.kind = if p.num.is_nan() || p.num.abs() > FAR { .Nothing } else { .Number }
+        }
+        .Str => {
+            p.kind = .Text
+            p.text = n.as_str() ?? ""
+        }
+        .Array => p.kind = .List
+        .Object => p.kind = .Object
+    }
+    j.parts.push(move p)
+    if n.is_array() {
+        let it = n.elems()
+        while it.next(n) is .Some(x) { j.add(x, "") }
+    } else if n.is_object() {
+        let it = n.fields()
+        while it.next(n) is .Some(f) { j.add(f.value, f.key_str()) }
+    }
+    j.parts[i].end = j.parts.len()
+}
+
+/// What a path such as `keyword_info.search_volume` or `items.0.type` leads to, seen from `at`.
+pub fn Json.find(j: Json, at: u64, path: str) -> Option<u64> {
+    if at >= j.parts.len() { return .None }
+    let i = at
+    let from: u64 = 0
+    while from < path.len() {
+        let end = from
+        while end < path.len() && std.text.byte(path, end) != '.' { end += 1 }
+        let step = path[from..end].clone()
+        let next = i + 1
+        let last = j.parts[i].end
+        if j.parts[i].kind == .List {
+            let skip: u64 = std.num.parse_u64(step) ?? return .None
+            while skip > 0 && next < last {
+                next = j.parts[next].end
+                skip -= 1
+            }
+        } else if j.parts[i].kind == .Object {
+            while next < last && j.parts[next].key != step { next = j.parts[next].end }
+        } else { return .None }
+        if next >= last { return .None }
+        i = next
+        from = end + 1
+    }
+    .Some(i)
+}
+
+pub fn Json.kind(j: Json, at: u64, path: str) -> JsonKind {
+    let .Some(i) = j.find(at, path) else { return .Nothing }
+    j.parts[i].kind
+}
+
+/// Text, or a number as text.
+pub fn Json.text(j: Json, at: u64, path: str) -> str {
+    let .Some(i) = j.find(at, path) else { return "" }
+    match j.parts[i].kind { .Text => j.parts[i].text.clone(), .Number => show_num(j.parts[i].num), _ => "" }
+}
+
+pub fn Json.maybe(j: Json, at: u64, path: str) -> Option<f64> {
+    let .Some(i) = j.find(at, path) else { return .None }
+    if j.parts[i].kind == .Number { return .Some(j.parts[i].num) }
+    if j.parts[i].kind == .Text { return try std.num.parse_f64(j.parts[i].text.trim()) }
+    .None
+}
+
+pub fn Json.num(j: Json, at: u64, path: str) -> f64 { j.maybe(at, path) ?? 0.0 }
+
+/// A number of things: whole, and not below zero.
+pub fn Json.count(j: Json, at: u64, path: str) -> u64 { std.f64.clamp(j.num(at, path), 0.0, FAR).to_u64() }
+
+pub fn Json.yes(j: Json, at: u64, path: str) -> bool { j.kind(at, path) == .Yes }
+
+/// What is in a list, or in an object.
+pub fn Json.items(j: Json, at: u64, path: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let .Some(i) = j.find(at, path) else { return out }
+    let next = i + 1
+    while next < j.parts[i].end {
+        out.push(next)
+        next = j.parts[next].end
+    }
+    out
+}
+
+pub fn Json.key(j: Json, at: u64) -> str { if at < j.parts.len() { j.parts[at].key.clone() } else { "" } }
+
+pub fn Json.texts(j: Json, at: u64, path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in j.items(at, path) { if j.parts[i].kind == .Text { out.push(j.parts[i].text.clone()) } }
+    out
+}
+
+/// JSON with what is under a path.
+pub fn Json.raw(j: Json, at: u64, path: str) -> str {
+    let .Some(i) = j.find(at, path) else { return "null" }
+    match j.parts[i].kind {
+        .Nothing => "null"
+        .Yes => "true"
+        .No => "false"
+        .Number => show_num(j.parts[i].num)
+        .Text => std.json.encode(j.parts[i].text)
+        .List => "[${std.text.join([j.raw(x, "") for x in j.items(i, "")], ",")}]"
+        .Object => "{${std.text.join(["${std.json.encode(j.key(x))}:${j.raw(x, "")}" for x in j.items(i, "")], ",")}}"
+    }
+}
+
+/// Something of our own as JSON again, or nothing.
+pub fn read_json<T: std.Json>(text: str) -> Option<T> { try std.json.decode<T>(text) }
+
+test "answers with holes in them" {
+    let j = Json.read(r#"{"a":{"b":[{"c":"holy water","n":12.5,"yes":true},{"c":null}],"s":["x",3,"y"]},"z":"7"}"#) ?? Json {}
+    assert j.text(0, "a.b.0.c") == "holy water" && j.num(0, "a.b.0.n") == 12.5 && j.yes(0, "a.b.0.yes") && j.num(0, "z") == 7.0
+    assert j.text(0, "a.b.1.c") == "" && j.text(0, "a.b.7.c") == "" && j.text(0, "a.x.y") == "" && j.maybe(0, "a.b.0.c") == .None
+    assert j.items(0, "a.b").len() == 2 && j.texts(0, "a.s") == ["x", "y"] && j.text(0, "a.b.0.n") == "12.5"
+    let names: Vec<str> = [j.text(i, "c") for i in j.items(0, "a.b")]
+    assert names == ["holy water", ""] && j.raw(0, "a.b") == r#"[{"c":"holy water","n":12.5,"yes":true},{"c":null}]"#
+    assert Json.read("{oops") is .None && Json {}.text(0, "a") == ""
+}
