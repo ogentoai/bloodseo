@@ -25,7 +25,7 @@ const files = [
   ['gabarito.woff2', 'font/woff2', fs.readFileSync(web('gabarito.woff2')), false],
 ];
 
-const literal = b => { let s = ''; for (const c of b) s += c === 34 ? '\\"' : c === 92 ? '\\\\' : c >= 32 && c < 127 ? String.fromCharCode(c) : '\\x' + c.toString(16).padStart(2, '0'); return s; };
+const literal = b => { let s = ''; for (const c of b) s += c === 34 ? '\\"' : c === 92 ? '\\\\' : c >= 32 && c < 127 && c !== 36 ? String.fromCharCode(c) : '\\x' + c.toString(16).padStart(2, '0'); return s; };
 let out = `/// Made by tools/assets.mjs from web/ and skills/. Don't edit this file.\nnamespace bloodseo\n\n/// The name, drawn in Gabarito.\npub const NAME_PATH: str = "${fs.readFileSync(web('wordmark.txt'), 'utf8').trim()}"\n\n`, table = '', total = 0;
 const hash = crypto.createHash('sha256');
 // Zopfli takes a second for each file, and makes the same gzip a few percent smaller.
