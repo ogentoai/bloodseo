@@ -267,7 +267,7 @@ priv fn mind_answer(path: str, prompt: str, day: i64) -> str {
     let w = wish_for(prompt)
     let engine = path.split("/")[1].clone()
     if prompt.starts_with("Write 10 questions") {
-        let list = ["Where can I buy a stake that doesn't split?", "What do I need for my first night as a vampire hunter?", "How much holy water should I take along?", "Is supermarket garlic strong enough against vampires?", "Which shop delivers hunting gear before dark?", "What is the lightest vampire hunting kit?", "How do I keep my silver from turning black?", "Can I send a crossbow by post?", "What do professional vampire hunters wear in winter?", "Where do I learn to use a wooden stake?"]
+        let list: Vec<str> = ["Where can I buy a stake that doesn't split?", "What do I need for my first night as a vampire hunter?", "How much holy water should I take along?", "Is supermarket garlic strong enough against vampires?", "Which shop delivers hunting gear before dark?", "What is the lightest vampire hunting kit?", "How do I keep my silver from turning black?", "Can I send a crossbow by post?", "What do professional vampire hunters wear in winter?", "Where do I learn to use a wooden stake?"]
         return "{\"model\":\"$engine\",\"markdown\":${std.json.encode(std.text.join(list, "\n"))},\"sources\":null}"
     }
     let all = standees(Wish { word: "${w.word} $engine", good: w.good, volume: w.volume, hard: w.hard, why: "c" }, day / 7 * 7, 0, false)
