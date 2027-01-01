@@ -250,25 +250,83 @@ priv fn kind_of_path(path: str) -> str {
 // ---------------------------------------------------------------------------------------------------------
 // Setting up
 
-pub fn setup_page(ask: Ask, demo: bool) -> http.Response needs { Vault, Source, std.sys.Clock } {
+pub fn setup_page(ask: Ask, demo: bool) -> http.Response needs { Vault, Source, Web, std.sys.Clock } {
     let bad: Option<str> = .None
     if ask.post {
-        let token = ask.get("token").trim()
-        if ask.get("do") == "forget" { token = "" } else if demo { bad = .Some("The demo doesn't need a token. Start Blood SEO without the word demo to use your own.") } else {
-            let r: Result<Purse, NoAnswer> = try Source.purse(token)
-            if r is .Err(e) { bad = .Some(e.say()) }
-        }
-        if bad is .None {
-            let _: Option<()> = try change<Settings, ()>("settings.json", Settings {}, { mut s => s.token = token.clone() })
-            return see_other("/setup")
+        match ask.get("do") {
+            "forget" => {
+                let _: Option<()> = try change<Settings, ()>("settings.json", Settings {}, { mut s => s.token = "" })
+                return see_other("/setup")
+            }
+            "forget_dfs" => {
+                let _: Option<()> = try change<Settings, ()>("settings.json", Settings {}, { mut s =>
+                    s.dfs_login = ""
+                    s.dfs_password = ""
+                    s.provider = "treg"
+                })
+                return see_other("/setup")
+            }
+            "dfs" => {
+                let login = ask.get("dfs_login").trim()
+                let password = ask.get("dfs_password").trim()
+                if demo { bad = .Some("The demo doesn't need a DataForSEO login. Start Blood SEO without the word demo to use your own.") }
+                else if login.len() == 0 || password.len() == 0 { bad = .Some("Paste both your DataForSEO login and password.") }
+                else {
+                    // Source.DataForSEO takes the saved credentials first, so clear them while checking these.
+                    let old = settings()
+                    if old.dfs_login.len() > 0 || old.dfs_password.len() > 0 {
+                        let _: Option<()> = try change<Settings, ()>("settings.json", Settings {}, { mut s =>
+                            s.dfs_login = ""
+                            s.dfs_password = ""
+                        })
+                    }
+                    let r: Result<Purse, NoAnswer> = provide { Source.DataForSEO(login.clone(), password.clone(), DFS.clone()) } { try Source.purse("") }
+                    if r is .Err(e) {
+                        bad = .Some(e.say())
+                        if old.dfs_login.len() > 0 || old.dfs_password.len() > 0 {
+                            let _: Option<()> = try change<Settings, ()>("settings.json", Settings {}, { mut s =>
+                                s.dfs_login = old.dfs_login.clone()
+                                s.dfs_password = old.dfs_password.clone()
+                            })
+                        }
+                    } else {
+                        let _: Option<()> = try change<Settings, ()>("settings.json", Settings {}, { mut s =>
+                            s.dfs_login = login.clone()
+                            s.dfs_password = password.clone()
+                            s.provider = "dataforseo"
+                        })
+                        return see_other("/setup")
+                    }
+                }
+            }
+            _ => {
+                let token = ask.get("token").trim()
+                if demo { bad = .Some("The demo doesn't need a token. Start Blood SEO without the word demo to use your own.") } else {
+                    let r: Result<Purse, NoAnswer> = try Source.purse(token)
+                    if r is .Err(e) { bad = .Some(e.say()) }
+                }
+                if bad is .None {
+                    let _: Option<()> = try change<Settings, ()>("settings.json", Settings {}, { mut s =>
+                        s.token = token.clone()
+                        s.provider = "treg"
+                    })
+                    return see_other("/setup")
+                }
+            }
         }
     }
     let s = settings()
     let out = "<div class=\"stack\"><h1>Set up</h1>${no_answer(bad)}<ol class=\"steps\"><li><h2>Your token of treg</h2>"
     if s.token.len() > 0 {
-        out.push("<p>Blood SEO has a token that ends with <code>${esc(s.token[std.num.max(s.token.len(), 4) - 4..].clone())}</code>. It is in <code>settings.json</code> in your folder, and goes to treg only.</p><form method=\"post\">${hidden("do", "forget")}<button class=\"quiet\">Forget it</button></form>")
+        out.push("<p>Blood SEO has a token that ends with <code>${esc(s.token[std.num.max(s.token.len(), 4) - 4..].clone())}</code>. It is in <code>settings.json</code> in your folder, and goes to treg only. Google Search Console, Google Analytics and the research routes still need treg.</p><form method=\"post\">${hidden("do", "forget")}<button class=\"quiet\">Forget it</button></form>")
     } else {
-        out.push("<p>All data comes from <a href=\"https://treg.to\" rel=\"noreferrer noopener\" target=\"_blank\">treg.to</a>, where you pay for every question and nothing by the month. Make an account there, and copy the API key of your team from <a href=\"https://treg.to/app\" rel=\"noreferrer noopener\" target=\"_blank\">your dashboard</a>.</p><form method=\"post\" class=\"line\"><input class=\"grow\" name=\"token\" type=\"password\" placeholder=\"Paste it here\" aria-label=\"The token of treg\" autocomplete=\"off\" required><button>Save</button></form>")
+        out.push("<p>Google Search Console, Google Analytics and the research routes go through <a href=\"https://treg.to\" rel=\"noreferrer noopener\" target=\"_blank\">treg.to</a>, where you pay for every question and nothing by the month. Make an account there, and copy the API key of your team from <a href=\"https://treg.to/app\" rel=\"noreferrer noopener\" target=\"_blank\">your dashboard</a>.</p><form method=\"post\" class=\"line\"><input class=\"grow\" name=\"token\" type=\"password\" placeholder=\"Paste it here\" aria-label=\"The token of treg\" autocomplete=\"off\" required><button>Save</button></form>")
+    }
+    out.push("</li><li><h2>Your DataForSEO login and password</h2>")
+    if s.provider == "dataforseo" && s.dfs_login.len() > 0 {
+        out.push("<p>Blood SEO uses DataForSEO directly, with the login that ends with <code>${esc(s.dfs_login[std.num.max(s.dfs_login.len(), 4) - 4..].clone())}</code>. The login and password are in <code>settings.json</code> in your folder, and go to DataForSEO only. Restart Blood SEO to use it.</p><form method=\"post\">${hidden("do", "forget_dfs")}<button class=\"quiet\">Forget it</button></form>")
+    } else {
+        out.push("<p>Direct DataForSEO covers all the SEO data: ideas for keywords, rankings, links, audits, AI answers and Google Maps, at DataForSEO's own prices. Google Search Console and Google Analytics, and the research routes, still need the token of treg above. Make an account at <a href=\"https://dataforseo.com\" rel=\"noreferrer noopener\" target=\"_blank\">dataforseo.com</a>, and paste your API login and password here.</p><form method=\"post\" class=\"line\">${hidden("do", "dfs")}<input class=\"grow\" name=\"dfs_login\" placeholder=\"API login\" aria-label=\"The DataForSEO login\" autocomplete=\"off\" required><input class=\"grow\" name=\"dfs_password\" type=\"password\" placeholder=\"API password\" aria-label=\"The DataForSEO password\" autocomplete=\"off\" required><button>Save</button></form>")
     }
     out.push("</li><li><h2>Your agent</h2><p>Claude Code, Codex and other agents can do everything that you can here. Give your agent this address and key:</p><pre id=\"code\">claude mcp add --transport http bloodseo ${esc(ask.home)}/mcp \\\n  --header \"Authorization: Bearer ${esc(s.key)}\"</pre><div><button class=\"quiet\" data-copy=\"#code\">Copy</button></div><p>Then ask for what you want, such as “Audit my website”. Your agent also gets these ways of working. In Claude Code, type / and then bloodseo to pick one:</p><p class=\"soft\">${std.text.join([esc(s.name.replace("-", " ").replace("seo ", "SEO ").replace(" seo", " SEO").replace("ai ", "AI ")) for s in skills()], ", ")}</p></li><li><h2>Signing in</h2><p>This key opens Blood SEO in another browser too: <code>${esc(s.key)}</code></p><p><a href=\"/logout\">Sign out here</a></p></li></ol></div>")
     plain_page("Set up", "/setup", out, demo, ask.now)

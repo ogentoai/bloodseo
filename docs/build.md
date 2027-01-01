@@ -25,7 +25,7 @@ cd tools && npm install && node openseo.mjs ../open-seo
 
 ## Try the real mode without paying
 
-The demo answers questions in the way of treg too. Start it, and let another Blood SEO ask it:
+The demo answers questions in the way of treg too, so you can try it without an account: start it, and let another Blood SEO ask it. For real data, put the token of treg or your DataForSEO login and password on the page **Set up**, or pass them as environment variables.
 
 ```bash
 ./bloodseo demo --port 7779 &

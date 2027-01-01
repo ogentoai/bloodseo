@@ -2,7 +2,7 @@
 
 > The open source alternative to Semrush and Ahrefs that is one program and a 3 MB download. Written in [Blood](https://blood-lang.org).
 
-Blood SEO is [OpenSEO](https://github.com/every-app/open-seo), rebuilt. It has the same workflows, and the same 106 tools and 12 skills for AI agents. Its data comes from [treg.to](https://treg.to), where you pay cents for what you ask, and nothing by the month.
+Blood SEO is [OpenSEO](https://github.com/every-app/open-seo), rebuilt. It has the same workflows, and the same 106 tools and 12 skills for AI agents. Its data comes from [DataForSEO](https://dataforseo.com), directly with your own account or through [treg.to](https://treg.to), where you pay cents for what you ask, and nothing by the month.
 
 - Find out what people search for, and which of it you can win.
 - Follow your places in Google, and see who stands above you.
@@ -52,7 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/ogentoai/bloodseo/main/install.sh |
 This opens a made-up shop for vampire hunters, where you can press every button without paying. For your own website:
 
 1. Run `./bloodseo` and open the address that it shows.
-2. Make an account at [treg.to](https://treg.to), and paste its API key on the page **Set up**. A new account starts with $1.
+2. Make an account at [DataForSEO](https://dataforseo.com), and paste your API login and password on the page **Set up**. Direct DataForSEO covers all the SEO data. Google Search Console, Google Analytics and the research routes still go through [treg.to](https://treg.to), where you can make an account and paste its API key on the same page. A new account at treg starts with $1.
 3. Type your website, and press the first red button.
 
 It runs on Macs with Apple silicon and macOS 15, and on Linux with glibc 2.34, such as Ubuntu 22.04 and Debian 12, or newer. For a team or for checks at night, put it [on a server](docs/server.md). There is a [Dockerfile](Dockerfile) too.

@@ -39,6 +39,10 @@ These are the prices of 31 December 2026. treg decides about them, and its answe
 - **An answer that gets lost isn't paid twice.** Every question has a label. If the line breaks or the program stops halfway, it asks again with the same label, and treg gives the answer that you paid for. What was going on by itself does that by itself. Something that you asked yourself, you ask again within 20 hours: after that treg forgets the label. Until then it is on the page **Costs** as maybe paid. If treg is gone for longer than that, nothing asks it again without you. [A script](../bench/live.py) loses one answer in twenty and kills the program seven times, and in the end every question was paid once.
 - **The audit is its own.** It reads websites from your computer, so nobody charges for it.
 
+## Direct DataForSEO
+
+You can also use your own account at [DataForSEO](https://dataforseo.com) instead of treg. On the page **Set up**, paste your API login and password, or start with `BLOODSEO_PROVIDER=dataforseo DATAFORSEO_LOGIN=... DATAFORSEO_PASSWORD=...`. The prices above are the same, and there is no markup and no balance API, so the page **Costs** shows no balance number. There is no idempotent replay either: if the line breaks in the middle of a question, Blood SEO's ledger still keeps local answers and marks open questions as maybe paid, but DataForSEO cannot give back an answer that it already billed. Google Search Console, Google Analytics and the research routes still need treg.
+
 ## Good to know
 
 - **Claude has no fixed price.** It is mostly about $0.025, and now and then up to $0.30. Blood SEO puts $0.06 aside for it, so with Claude a day can end a little over your limit. In small that goes for every question whose price depends on the answer: treg checks the ceiling against what it expects, and not against the bill.
