@@ -9,7 +9,7 @@ Blood SEO has the same tools with the same inputs, and the same workflows. This 
 - **An agent inside the app.** Connect your own.
 - **Notices**, and a report by e-mail every week. The result is there when you look.
 - **Reports inside another website**, and changes that go straight to Webflow.
-- **Other sources of data.** Everything comes through treg. You can't use a key of DataForSEO, Moz or cloro, and Analytics is only Google's, not Plausible, Umami or PostHog.
+- **Other sources of data than DataForSEO and treg.** SEO data comes directly from DataForSEO or through treg. You can't use a key of Moz or cloro, and Analytics is only Google's, not Plausible, Umami or PostHog. Search Console, Analytics and the research routes still go through treg.
 - **A look back at the year**, which OpenSEO calls Wrapped.
 
 ## The same, in another way

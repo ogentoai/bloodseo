@@ -4,7 +4,7 @@ pub const VERSION: str = "0.1.1"
 pub const PORT: u64 = 7778
 
 const HELP: str = "Blood SEO finds out what people search for, where you stand, and what is wrong with your website.
-Its data comes from treg.to: you pay treg for every question, and nobody else.
+Its data comes from DataForSEO, directly or through treg.to: you pay for every question, and nobody else.
 
   bloodseo                start, and keep everything in ./bloodseo-data
   bloodseo demo           start with a made-up shop and made-up numbers, to look around
@@ -14,7 +14,9 @@ Its data comes from treg.to: you pay treg for every question, and nobody else.
   --public        accept connections from outside, not only from this computer
   --version
 
-Set BLOODSEO_KEY to choose the key to the pages yourself, and TREG_API_TOKEN to give the token of treg.
+Set BLOODSEO_KEY to choose the key to the pages yourself.
+TREG_API_TOKEN gives the token of treg; DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD give
+a direct DataForSEO account. Choose one with BLOODSEO_PROVIDER=treg or dataforseo.
 "
 
 priv struct Options {
@@ -139,11 +141,18 @@ priv fn choose_source(o: Options, token: str, signals: std.sys.SignalWatcher) ne
             listen(o, signals)?
         }
     } else {
-        // treg can run on your own server too. Its own tools read the same name.
-        let door = (std.sys.Env.var("TREG_URL") ?? "").trim()
-        if door.ends_with("/") { door = door[0..door.len() - 1].clone() }
-        if door.len() == 0 { door = TREG }
-        provide { Source.Treg(token.trim(), door) } { listen(o, signals)? }
+        let provider = (std.sys.Env.var("BLOODSEO_PROVIDER") ?? settings().provider).trim().lower()
+        if provider == "dataforseo" {
+            let login = (std.sys.Env.var("DATAFORSEO_LOGIN") ?? settings().dfs_login).trim()
+            let password = (std.sys.Env.var("DATAFORSEO_PASSWORD") ?? settings().dfs_password).trim()
+            provide { Source.DataForSEO(login, password, DFS.clone()) } { listen(o, signals)? }
+        } else {
+            // treg can run on your own server too. Its own tools read the same name.
+            let door = (std.sys.Env.var("TREG_URL") ?? "").trim()
+            if door.ends_with("/") { door = door[0..door.len() - 1].clone() }
+            if door.len() == 0 { door = TREG }
+            provide { Source.Treg(token.trim(), door) } { listen(o, signals)? }
+        }
     }
 }
 

@@ -5,6 +5,8 @@ namespace bloodseo
 pub const TREG: str = "https://treg.to"
 /// Where people let treg into their Google account.
 pub const CONNECT: str = "https://treg.to/app#connections"
+/// Where DataForSEO answers directly.
+pub const DFS: str = "https://api.dataforseo.com"
 pub const HOUR_MS: i64 = 3_600_000
 
 pub struct Question {
@@ -341,7 +343,7 @@ pub fn ask(q: Question) -> Answered needs { Vault, Source, std.sys.Clock } fails
     let r: Result<Json, NoAnswer> = try {
         if f.wrong is .Some(e) { fail again(e) }
         let j = Json.read(f.text) ?? fail NoAnswer.Down { why: "treg answered with something that isn't JSON" }
-        if q.path.starts_with("dataforseo/") { check_answer(j, q.path.contains("/task_get/"))? }
+        if q.path.starts_with("dataforseo/") { check_answer(j, q.path.clone(), q.path.contains("/task_get/"))? }
         j
     }
     match r {
@@ -370,8 +372,10 @@ priv fn again(e: NoAnswer) -> NoAnswer {
 
 /// DataForSEO says inside its answer whether it worked. "No results" is an answer too. What comes out of the queue
 /// broken stays broken: `last` is for that.
-priv fn check_answer(j: Json, last: bool) fails { NoAnswer } {
+priv fn check_answer(j: Json, path: str, last: bool) fails { NoAnswer } {
     let top = j.count(0, "status_code")
+    // DataForSEO answers an accepted task_post with 20100 at the top; treg used to normalize that to 20000.
+    if top == 20100 && path.ends_with("/task_post") { return }
     if top != 20000 { fail NoAnswer.Down { why: if is_busy(top) { BUSY } else { "DataForSEO says: ${j.text(0, "status_message")}" } } }
     let tasks = j.items(0, "tasks")
     if tasks.len() != 1 { return }
@@ -515,6 +519,116 @@ priv fn read_treg(b: Back, path: str) -> Fetched fails { NoAnswer } {
 }
 
 // ---------------------------------------------------------------------------------------------------------
+// DataForSEO directly
+
+/// The path of a question on the door of DataForSEO, without the `dataforseo/` prefix.
+pub fn dfs_path(path: str) -> str {
+    if path.starts_with("dataforseo/") { return path[11..].clone() }
+    path.clone()
+}
+
+/// The header value for basic authentication.
+pub fn dfs_basic(login: str, password: str) -> str {
+    "Basic ${std.enc.base64_str(std.bytes.of_str("${login}:${password}"), .Standard)}"
+}
+
+/// What DataForSEO says that this answer cost, in millionths of a dollar.
+pub fn dfs_cost_micro(j: Json) -> u64 {
+    if j.kind(0, "cost") != .Number { return 0 }
+    let cost = j.num(0, "cost")
+    if !(cost > 0.0) { return 0 }
+    std.f64.clamp(cost * 1_000_000.0, 0.0, FAR).round().to_u64()
+}
+
+/// After how many seconds it makes sense to ask DataForSEO again. 0 is never.
+pub fn wait_dfs(b: Back, tries: u64) -> u64 {
+    let soon = match b.status {
+        429 => true
+        s if s == 502 || s == 503 || s == 504 || (s >= 520 && s <= 527) => true
+        _ => false
+    }
+    if !soon { return 0 }
+    let secs: u64 = std.num.parse_u64(b.header("retry-after")) ?? tries * 2
+    if secs > 20 { 0 } else { std.num.max(secs, 1) }
+}
+
+/// Reads an answer from DataForSEO. Its own `cost` is the bill, and `most` is what Blood SEO expected.
+pub fn read_dfs(b: Back, _path: str, most: f64) -> Fetched fails { NoAnswer } {
+    let j = Json.read(b.body) ?? Json {}
+    if b.status >= 200 && b.status < 300 {
+        let f = Fetched { text: b.body.clone(), micro: dfs_cost_micro(j), id: "" }
+        if f.micro > 0 && f.micro.to_f64() / 1_000_000.0 > most {
+            f.wrong = .Some(NoAnswer.Refused { why: "DataForSEO answered, but it cost more than Blood SEO expected, so it was not kept." })
+        }
+        return f
+    }
+    let msg = if j.text(0, "status_message").len() > 0 { j.text(0, "status_message") } else { j.text(0, "message") }
+    let said = if msg.len() > 0 { ": ${clip(tidy(msg), 300)}" } else { "" }
+    let no: NoAnswer = match b.status {
+        401 => .NoToken { why: "DataForSEO does not take this login and password. Check them on the page Set up." }
+        402 | 403 => .NoMoney
+        s if s == 429 || s >= 500 => .Down { why: "DataForSEO can't answer right now ($s). Try again in a minute." }
+        s => .Refused { why: "DataForSEO says no ($s)${said}" }
+    }
+    fail no
+}
+
+/// The login and password in the settings win over the ones given at startup.
+priv fn dfs_creds(login: str, password: str) -> (str, str) needs { Vault } {
+    let s = settings()
+    let user = if s.dfs_login.len() > 0 { s.dfs_login.clone() } else { login.clone() }
+    let pass = if s.dfs_password.len() > 0 { s.dfs_password.clone() } else { password.clone() }
+    (user, pass)
+}
+
+/// Answers every `dataforseo/` question directly, with your own account at DataForSEO.
+pub layer Source.DataForSEO(move login: str, move password: str, move door: str): Source needs { Vault, Web, std.sys.Clock } {
+    fn fetch(path: str, body: str, most: f64, secs: u64, label: str) -> Fetched fails { NoAnswer } {
+        let (user, pass) = dfs_creds(login, password)
+        if user.len() == 0 || pass.len() == 0 { fail NoAnswer.NoToken { why: "Blood SEO needs a DataForSEO login and password for this. Paste them on the page Set up." } }
+        if !path.starts_with("dataforseo/") { fail NoAnswer.Refused { why: "This question only works through treg.to, which keeps your Google account and the research routes. Set the source back to treg on the page Set up." } }
+        let l = Letter { method: if body.len() > 0 { "POST" } else { "GET" }, url: "$door/v3/${dfs_path(path)}", body: body.clone(), secs, headers: [("Authorization", dfs_basic(user, pass)), ("Accept", "application/json")] }
+        if body.len() > 0 { l.headers.push(("Content-Type", "application/json")) }
+        let tries: u64 = 0
+        let sent = false
+        loop {
+            tries += 1
+            let r: Result<Back, Unreachable> = try Web.send(l)
+            match r {
+                .Ok(b) => {
+                    sent = true
+                    let wait = wait_dfs(b, tries)
+                    if wait == 0 || tries >= 5 { return read_dfs(b, path, most)? }
+                    std.sys.Clock.sleep(std.time.millis(wait.to_i64() * 1000))
+                }
+                .Err(e) => {
+                    if !e.never { sent = true }
+                    // Without a label we can't know whether it is paid twice.
+                    if tries >= 3 || e.late || label.len() == 0 { fail NoAnswer.Broken { sent, why: if e.late { "DataForSEO took longer than $secs seconds. Ask again: the answer may have come, and it is kept for a day." } else { "DataForSEO can't be reached: ${e.why}" } } }
+                    std.sys.Clock.sleep(std.time.millis(1000))
+                }
+            }
+        }
+    }
+    fn purse(_token: str) -> Purse fails { NoAnswer } {
+        let (user, pass) = dfs_creds(login, password)
+        if user.len() == 0 || pass.len() == 0 { fail NoAnswer.NoToken { why: "There is no DataForSEO login yet." } }
+        let l = Letter { url: "$door/v3/serp/google/locations/en", secs: 15, headers: [("Authorization", dfs_basic(user, pass)), ("Accept", "application/json")] }
+        let r: Result<Back, Unreachable> = try Web.send(l)
+        match r {
+            .Ok(b) => {
+                if b.status == 401 || b.status == 403 { fail NoAnswer.NoToken { why: "DataForSEO does not take this login and password." } }
+                if b.status != 200 { fail NoAnswer.Down { why: "DataForSEO answered with ${b.status}. Try again in a minute." } }
+            }
+            .Err(e) => fail NoAnswer.Down { why: "DataForSEO can't be reached: ${e.why}" }
+        }
+        // DataForSEO has no balance API, so there is no amount left to show.
+        Purse { team: user, money: .None }
+    }
+    fn is_demo() -> bool { false }
+}
+
+// ---------------------------------------------------------------------------------------------------------
 // Settings
 
 @derive(std.Json, Eq)
@@ -523,6 +637,12 @@ pub struct Settings {
     pub key: str = ""
     /// The token of treg.to.
     pub token: str = ""
+    /// Which source answers: `treg` or `dataforseo`.
+    pub provider: str = "treg"
+    /// The API login of DataForSEO, when answering directly.
+    pub dfs_login: str = ""
+    /// The API password of DataForSEO, when answering directly.
+    pub dfs_password: str = ""
     /// What may be spent in a day, in dollars.
     pub limit: f64 = 5.0
     /// The highest number that something ever had.
@@ -704,4 +824,50 @@ test "prices" {
     assert search_price(10, false) == 0.004 && dollars(search_price(30, false)) == "$$0.0080" && dollars(search_price(100, true)) == "$$0.0066"
     assert has_operator("site:a.example stakes") && has_operator("stakes -inurl:shop") && !has_operator("dracula: untold") && !has_operator("stakes")
     assert dollars(word_price("site:a.example stakes", 10, false)) == "$$0.012"
+}
+
+/// A stand-in for DataForSEO, to try the direct source without a network.
+priv layer Web.DfsSays(body: str, status: u64): Web needs { Vault } {
+    fn reads(_bytes: [u8], _name: str) -> Option<str> { .None }
+    fn send(l: Letter) -> Back fails { Unreachable } {
+        let auth = ""
+        for (k, v) in l.headers { if k == "Authorization" { auth = v.clone() } }
+        if auth.len() == 0 { fail Unreachable { why: "No Authorization", never: true } }
+        Vault.append("sent", l.url) ?? ()
+        Back { status, body: body.clone() }
+    }
+}
+
+test "direct DataForSEO" {
+    assert dfs_path("dataforseo/backlinks/summary/live") == "backlinks/summary/live" && dfs_path("serp/google/organic/task_post") == "serp/google/organic/task_post"
+    assert dfs_basic("u", "p") == "Basic dTpw"
+    assert dfs_cost_micro(Json.read(r#"{"cost":0.006}"#) ?? Json {}) == 6000 && dfs_cost_micro(Json {}) == 0
+    let b: fn(u64, str) -> Back = { status, secs => Back { status, headers: [("retry-after", secs.clone())] } }
+    assert wait_dfs(b(429, "3"), 1) == 3 && wait_dfs(b(503, ""), 2) == 4 && wait_dfs(b(200, ""), 1) == 0 && wait_dfs(b(429, "60"), 1) == 0
+    let good = r#"{"status_code":20000,"cost":0.006,"tasks":[{"status_code":20000,"result":[{"n":7}]}]}"#
+    let f = read_dfs(Back { status: 200, body: good.clone() }, "dataforseo/backlinks/summary/live", 0.02)?
+    assert f.micro == 6000 && f.wrong is .None
+    let high = read_dfs(Back { status: 200, body: good.clone() }, "dataforseo/backlinks/summary/live", 0.001)?
+    assert high.micro == 6000 && high.wrong is .Some(NoAnswer.Refused { .. })
+    let no: fn(u64) -> Result<Fetched, NoAnswer> = { status => try read_dfs(Back { status, body: r#"{"status_message":"No money"}"# }, "dataforseo/x", 1.0) }
+    assert no(401) is .Err(NoAnswer.NoToken { .. }) && no(402) is .Err(NoAnswer.NoMoney) && no(429) is .Err(NoAnswer.Down { .. })
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        provide { Vault.Disk("/d"), Web.DfsSays(good, 200) } {
+            provide { Source.DataForSEO("u", "p", DFS.clone()) } {
+                let got = Source.fetch("dataforseo/backlinks/summary/live", "[]", 0.02, 30, "")?
+                assert got.micro == 6000 && got.wrong is .None
+                assert Vault.read("sent").trim() == "$DFS/v3/backlinks/summary/live"
+                let r: Result<Fetched, NoAnswer> = try Source.fetch("google-search-console/webmasters/v3/sites", "", 0.02, 30, "")
+                assert r is .Err(NoAnswer.Refused { why }) && why.contains("treg.to")
+                let p = Source.purse("")?
+                assert p.team == "u" && p.money is .None
+            }
+        }
+        provide { Vault.Disk("/d") } {
+            provide { Source.Says(r#"{"status_code":20100,"tasks":[{"status_code":20100,"id":"t1"}]}"#, 0) } {
+                let a = ask(Question { path: "dataforseo/serp/google/organic/task_post", body: "[]", price: .Some(0.0) })?
+                assert a.json.count(0, "tasks.0.status_code") == 20100
+            }
+        }
+    }
 }
