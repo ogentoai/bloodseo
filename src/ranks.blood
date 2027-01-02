@@ -313,8 +313,10 @@ priv fn put_in_queue(p: Project, t: Tracker, mut c: Checking, list: Vec<Queued>)
         }
         let q = Question { path: "dataforseo/serp/google/organic/task_post", body: c.body.clone(), price: .Some(c.price), keep: 0, hold: true, salt: "${c.id}", once: true, why: "Places of ${t.site} for ${count_of(c.batch.len(), "keyword", "keywords")}" }
         let r: Result<Answered, NoAnswer> = try ask(q)
+        let taken = false
         let ids: Vec<str> = match r {
             .Ok(a) => {
+                taken = true
                 c.cost += a.cost
                 c.sent = now_ms()
                 if c.why.len() == 0 { c.why = why_not(a.json) }
@@ -340,7 +342,7 @@ priv fn put_in_queue(p: Project, t: Tracker, mut c: Checking, list: Vec<Queued>)
         c.batch = []
         c.body = ""
         write_down(p, t.id, c)?
-        let_go(q)
+        if taken { let_go(q) }
     }
 }
 

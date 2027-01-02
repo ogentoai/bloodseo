@@ -21,6 +21,13 @@ pub fn sent(label: str) -> Was needs { Vault } {
     if was.len() == 0 { .Never } else if was == SENT { .Lost } else { .Here }
 }
 
+/// An answer that came before.
+pub fn remembered(label: str, path: str) -> Fetched needs { Vault } fails { NoAnswer } {
+    let f = read_own(Back { status: 200, body: Vault.read_packed(memory(label)) }, path)?
+    f.back = true
+    f
+}
+
 const LOST_HERE: str = "So the answer is lost, and it may be paid. If you ask again, you pay again."
 const NO_MONEY: str = "There is not enough money left at DataForSEO for this. Add some at app.dataforseo.com, then ask again."
 
@@ -29,7 +36,8 @@ const NO_MONEY: str = "There is not enough money left at DataForSEO for this. Ad
 pub layer Source.DataForSEO(move login: str, move password: str, move door: str): Source needs { Source, Vault, Web, Claims, std.sys.Clock } {
     fn fetch(path: str, body: str, most: f64, secs: u64, label: str) -> Fetched fails { NoAnswer } {
         let pass = pass_or(login, password)
-        if pass.len() == 0 || !path.starts_with("dataforseo/") { return Source.fetch(path, body, most, secs, label)? }
+        let mine = if label.len() > 0 { label.starts_with(OWN) && (pass.len() > 0 || !(sent(label) is .Never)) } else { pass.len() > 0 && path.starts_with("dataforseo/") }
+        if !mine { return Source.fetch(path, body, most, secs, label)? }
         let l = letter(door, path[11..].clone(), pass, body, secs)
         if label.len() > 0 {
             // Somebody else in this program can be asking the same, such as when a button is pressed twice. DataForSEO would
@@ -41,7 +49,7 @@ pub layer Source.DataForSEO(move login: str, move password: str, move door: str)
                 std.sys.Clock.sleep(std.time.millis(250))
             }
             if second { std.sys.Clock.sleep(std.time.millis(250)) }
-            let r: Result<Fetched, NoAnswer> = try ask_labelled(file, l, path)
+            let r: Result<Fetched, NoAnswer> = try ask_labelled(label, l, path)
             Claims.give_back(file)
             return r?
         }
@@ -77,17 +85,6 @@ pub layer Source.DataForSEO(move login: str, move password: str, move door: str)
 /// A login the way DataForSEO wants it. On its page API Access it is called Base64.
 pub fn basic(login: str, password: str) -> str { std.enc.base64_str(std.bytes.of_str("$login:$password"), .Standard) }
 
-/// The login and the password in such a line.
-pub fn read_basic(line: str) -> Option<(str, str)> {
-    let bytes: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(line), .Standard)
-    let text = std.text.from_utf8_lossy(bytes ?? return .None)
-    let cut: Option<u64> = try text.find(":")
-    let .Some(i) = cut else { return .None }
-    let login = text[0..i].clone()
-    let password = text[i + 1..].clone()
-    if login.len() == 0 || password.len() == 0 { .None } else { .Some((login, password)) }
-}
-
 priv fn pass_or(login: str, password: str) -> str needs { Vault } {
     let s = settings()
     if s.dataforseo_login.len() > 0 { basic(s.dataforseo_login, s.dataforseo_password) } else if login.len() > 0 { basic(login, password) } else { "" }
@@ -120,7 +117,7 @@ priv fn send(l: Letter) -> Back needs { Web, std.sys.Clock } fails { NoAnswer } 
                 std.sys.Clock.sleep(std.time.millis(1000 * tries.to_i64()))
             }
             .Err(e) => {
-                if !e.never || tries >= 3 { fail NoAnswer.Broken { sent: !e.never, why: if e.late { "DataForSEO took longer than ${l.secs} seconds." } else { "DataForSEO can't be reached: ${e.why}." } } }
+                if !e.never || e.late || tries >= 3 { fail NoAnswer.Broken { sent: !e.never, why: if e.late && !e.never { "DataForSEO took longer than ${l.secs} seconds." } else { "DataForSEO can't be reached: ${e.why}." } } }
                 std.sys.Clock.sleep(std.time.millis(1000))
             }
         }
@@ -128,14 +125,15 @@ priv fn send(l: Letter) -> Back needs { Web, std.sys.Clock } fails { NoAnswer } 
 }
 
 /// Asks something that costs money, and only once: who comes with the same label gets the first answer again.
-priv fn ask_labelled(file: str, l: Letter, path: str) -> Fetched needs { Vault, Web, std.sys.Clock } fails { NoAnswer } {
-    let was = Vault.read_packed(file)
-    if was == SENT { fail NoAnswer.Lost { why: "DataForSEO's answer never came. $LOST_HERE" } }
-    if was.len() > 0 {
-        let f = read_own(Back { status: 200, body: was }, path)?
-        f.back = true
-        return f
+priv fn ask_labelled(label: str, l: Letter, path: str) -> Fetched needs { Vault, Web, std.sys.Clock } fails { NoAnswer } {
+    let file = memory(label)
+    match sent(label) {
+        .Here => return remembered(label, path)?
+        .Lost => fail NoAnswer.Lost { why: "DataForSEO's answer never came. $LOST_HERE" }
+        .Never => {}
     }
+    // Nothing goes out that isn't open: whoever asked the same a moment ago got a no, and let go of it.
+    if !is_open(label) { fail NoAnswer.Broken { sent: false, why: "The same was just asked, and didn't work. Try again." } }
     let noted: Option<()> = try Vault.write_packed(file, SENT)
     if noted is .None { fail NoAnswer.Down { why: "The disk of this computer doesn't take anything anymore, so nothing was asked." } }
     let r: Result<Fetched, NoAnswer> = try { read_own(send(l)?, path)? }
@@ -235,8 +233,9 @@ test "your own account answers for DataForSEO, and treg does the rest" {
             assert none is .Err(NoAnswer.NoToken { .. }) && lines_in("under") == 1 && lines_in("sent") == 0
         }
         provide { Source.DataForSEO("u", "p", "https://d.example") } {
-            let f = Source.fetch("dataforseo/backlinks/summary/live", "[]", 0.0, 9, "b")?
-            assert f.micro == 20_000 && f.id == "t1" && f.own && !f.back && !f.held && f.wrong is .None
+            let a = ask(Question { path: "dataforseo/backlinks/summary/live", body: "[]" })?
+            let line = spent_in(now_ms())[0].clone()
+            assert a.cost == 0.02 && line.cost == 0.02 && line.own && line.id == "t1" && line.label.starts_with(OWN) && !is_open(line.label)
             assert Vault.read("sent").trim() == "POST https://d.example/v3/backlinks/summary/live Basic dTpw" && lines_in("under") == 1
             let _ = Source.fetch("google-search-console/webmasters/v3/sites", "", 0.0, 9, "")?
             assert lines_in("under") == 2 && lines_in("sent") == 1 && Source.keys().own && Source.purse("")?.team == "treg"
@@ -248,7 +247,6 @@ test "your own account answers for DataForSEO, and treg does the rest" {
             let _ = Source.fetch("dataforseo/serp/google/locations/us", "", 0.0, 9, "")?
             assert Vault.read("sent").trim().ends_with("GET https://d.example/v3/serp/google/locations/us Basic ${basic("me@a.example", "x:y")}")
         }
-        assert read_basic(basic("me@a.example", "x:y")) == .Some(("me@a.example", "x:y")) && read_basic("nothing") is .None && read_basic("") is .None && read_basic(basic("me", "")) is .None
     } }
 }
 
@@ -265,9 +263,19 @@ test "the same label is paid once at DataForSEO too" {
         let task = Question { path: "dataforseo/serp/google/maps/task_post", body: "[1]", price: .Some(0.02), keep: 0, hold: true, once: true, salt: "9" }
         let _ = ask(task)?
         close_lost()
-        assert lines_in("sent") == 2 && ask(task)?.json.num(0, "$RESULT.n") == 7.0 && lines_in("sent") == 2
+        // It is in the books, and doesn't count for the limit a second time.
+        assert lines_in("sent") == 2 && load<Vec<Open>>(OPEN, [])[0].price == 0.0 && spent_today(now_ms()) == 0.04
+        assert ask(task)?.json.num(0, "$RESULT.n") == 7.0 && lines_in("sent") == 2
         let_go(task)
-        assert load<Vec<Open>>(OPEN, []).len() == 0 && !spent_in(now_ms()).any({ s => s.maybe })
+        assert load<Vec<Open>>(OPEN, []).len() == 0 && !spent_in(now_ms()).any({ s => s.maybe }) && spent_in(now_ms()).len() == 2
+        // Or it stops before the cost is in the books. That is made good at the start, and the answer is still free.
+        let other = Question { path: task.path.clone(), body: "[2]", price: .Some(0.02), keep: 0, hold: true, once: true, salt: "9" }
+        let (label, _) = set_aside(other, true, 0.02, 5.0, now_ms())? ?? ("", false)
+        Vault.write_packed(memory(label), GOOD.replace("t1", "t3"))?
+        close_lost()
+        close_lost()
+        assert spent_in(now_ms()).len() == 3 && std.f64.abs(spent_today(now_ms()) - 0.06) < 0.0000001
+        assert ask(other)?.json.num(0, "$RESULT.n") == 7.0 && lines_in("sent") == 2 && spent_in(now_ms()).len() == 3
     } } }
 }
 
@@ -278,12 +286,12 @@ test "what gets lost at DataForSEO isn't asked again by itself" {
         let by_itself = Question { path: q.path.clone(), body: "[1]", once: true, salt: "1" }
         provide { Web.Tells(0, "") } { provide { Source.DataForSEO("u", "p", "https://d.example") } {
             let r: Result<Answered, NoAnswer> = try ask(q)
-            assert r is .Err(NoAnswer.Refused { why }) && why == "DataForSEO can't be reached: (52) Empty reply from server. $LOST_HERE"
+            assert r is .Err(NoAnswer.Lost { why }) && why == "DataForSEO can't be reached: (52) Empty reply from server. $LOST_HERE"
             // It is in the books right away, and not open anymore.
             assert lines_in("sent") == 1 && load<Vec<Open>>(OPEN, []).len() == 0 && spent_in(now).len() == 1 && spent_in(now)[0].maybe && spent_in(now)[0].own && spent_today(now) == 0.024
-            for _ in 0..2u64 {
+            for n in 0..3u64 {
                 let r: Result<Answered, NoAnswer> = try ask(by_itself)
-                assert r is .Err(NoAnswer.Refused { .. }) && lines_in("sent") == 2
+                assert (r is .Err(NoAnswer.Lost { .. })) == (n == 0) && (r is .Err(NoAnswer.Refused { .. })) == (n > 0) && lines_in("sent") == 2
             }
         } }
         // A person who presses the button again does pay again. What nobody presses isn't asked.
@@ -365,21 +373,93 @@ test "what is left in your account" {
     } } }
 }
 
-test "what was open at treg isn't forgotten when your own account comes" {
+test "what treg was asked first is still asked there" {
     provide { std.sys.MemFs, std.sys.Clock.Live } { provide { Vault.Disk("/d"), Claims.Here } {
         let now = now_ms()
         let q = Question { path: "dataforseo/backlinks/summary/live", body: "[]", why: "Links" }
         let by_itself = Question { path: q.path.clone(), body: "[1]", once: true, salt: "1" }
-        provide { Source.Breaks(true) } { for x in [q.clone(), by_itself.clone()] { let _: Option<Answered> = try ask(x) } }
-        assert load<Vec<Open>>(OPEN, []).len() == 2 && spent_in(now).len() == 0
-        provide { Source.Under, Web.Tells(200, GOOD.clone()) } { provide { Source.DataForSEO("u", "p", "https://d.example") } {
-            // It asks DataForSEO, and what treg got may be paid too.
+        let other = Question { path: q.path.clone(), body: "[2]" }
+        provide { Source.Breaks(true) } { for x in [q.clone(), by_itself.clone(), other.clone()] { let _: Option<Answered> = try ask(x) } }
+        assert load<Vec<Open>>(OPEN, []).len() == 3 && spent_in(now).len() == 0
+        // treg still doesn't answer. What goes on by itself waits for it, and a person gets the answer from the new account.
+        provide { Source.Breaks(true), Web.Tells(200, GOOD.clone()) } { provide { Source.DataForSEO("u", "p", "https://d.example") } {
+            let r: Result<Answered, NoAnswer> = try ask(by_itself)
+            assert r is .Err(NoAnswer.Down { .. }) && lines_in("sent") == 0 && load<Vec<Open>>(OPEN, []).len() == 3
             let a = ask(q)?
             let all = spent_in(now)
-            assert !a.kept && lines_in("sent") == 1 && all.len() == 2 && all[0].maybe && !all[0].own && !all[1].maybe && all[1].own
-            // Nobody asks the other one again by itself.
-            let r: Result<Answered, NoAnswer> = try ask(by_itself)
-            assert r is .Err(NoAnswer.Refused { why }) && why == LOST && lines_in("sent") == 1
+            assert !a.kept && lines_in("sent") == 1 && all.len() == 2 && all[0].maybe && !all[0].own && !all[1].maybe && all[1].own && load<Vec<Open>>(OPEN, []).len() == 2
+        } }
+        // And when it does, that is the answer that was paid for.
+        provide { Source.Under, Web.Tells(200, GOOD.clone()) } { provide { Source.DataForSEO("u", "p", "https://d.example") } {
+            assert ask(by_itself)?.cost == 0.007 && ask(other)?.cost == 0.007 && lines_in("sent") == 1 && load<Vec<Open>>(OPEN, []).len() == 0
         } }
     } }
+}
+
+/// It says no to the first question, and loses the answer to the others.
+priv layer Web.Turns: Web needs { Vault, std.sys.Clock } {
+    fn reads(_bytes: [u8], _name: str) -> Option<str> { .None }
+    fn send(_l: Letter) -> Back fails { Unreachable } {
+        Vault.append("sent", "x") ?? ()
+        let first = lines_in("sent") == 1
+        std.sys.Clock.sleep(std.time.millis(400))
+        if first { Back { status: 402, body: r#"{"status_code":40200,"cost":0}"# } } else { fail Unreachable { why: "(52) Empty reply from server" } }
+    }
+}
+
+test "a button is pressed twice, and the first time gets a no" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { Vault.Disk("/d"), Claims.Here, Source.Under, Web.Turns } { provide { Source.DataForSEO("u", "p", "https://d.example") } {
+        let q = Question { path: "dataforseo/backlinks/summary/live", body: "[]" }
+        let all = std.tasks.run_workers(2, { _ =>
+            let r: Result<Answered, NoAnswer> = try ask(q)
+            match r { .Ok(_) => 0u64, .Err(NoAnswer.Lost { .. }) => 1, .Err(NoAnswer.Refused { .. }) => 2, _ => 3 }
+        })
+        // One got the no, and the other one was sent and lost. That is in the books, once.
+        assert all.contains(1) && all.contains(2) && lines_in("sent") == 2
+        assert spent_in(now_ms()).len() == 1 && spent_in(now_ms())[0].maybe && load<Vec<Open>>(OPEN, []).len() == 0
+    } } }
+}
+
+/// A disk that doesn't take lines for the books while there is a file `full`.
+priv layer Vault.Full: Vault needs { Vault } {
+    fn read(name: str) -> str { Vault.read(name) }
+    fn swap(name: str, was: str, now: str) -> bool fails { std.sys.IoError } { Vault.swap(name, was, now)? }
+    fn write(name: str, text: str) fails { std.sys.IoError } { Vault.write(name, text)? }
+    fn append(name: str, line: str) fails { std.sys.IoError } {
+        if name.starts_with("spent/") && Vault.read("full").len() > 0 { fail std.sys.IoError { path: name.clone(), kind: .Other { code: 28 } } }
+        Vault.append(name, line)?
+    }
+    fn read_packed(name: str) -> str { Vault.read_packed(name) }
+    fn write_packed(name: str, text: str) fails { std.sys.IoError } { Vault.write_packed(name, text)? }
+    fn remove(name: str) { Vault.remove(name) }
+    fn list(folder: str) -> Vec<str> { Vault.list(folder) }
+    fn written(name: str) -> i64 { Vault.written(name) }
+    fn zone(name: str) -> Vec<u8> { Vault.zone(name) }
+}
+
+test "a question isn't forgotten when the disk doesn't take its line" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } { provide { Vault.Disk("/d") } { provide { Vault.Full } { provide { Claims.Here, Source.Under, Web.Tells(0, "") } { provide { Source.DataForSEO("u", "p", "https://d.example") } {
+        Vault.write("full", "yes")?
+        let q = Question { path: "dataforseo/serp/google/maps/task_post", body: "[1]", price: .Some(0.02), keep: 0, hold: true, once: true, salt: "9" }
+        for _ in 0..3u64 {
+            let r: Result<Answered, NoAnswer> = try ask(q)
+            assert r is .Err(NoAnswer.Lost { .. }) && lines_in("sent") == 1 && load<Vec<Open>>(OPEN, []).len() == 1 && spent_in(now_ms()).len() == 0
+        }
+        Vault.remove("full")
+        close_lost()
+        let r: Result<Answered, NoAnswer> = try ask(q)
+        assert r is .Err(NoAnswer.Refused { .. }) && lines_in("sent") == 1 && spent_in(now_ms()).len() == 1 && load<Vec<Open>>(OPEN, []).len() == 0
+    } } } } }
+}
+
+test "an audit doesn't test the speed of a page again by itself" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } { provide { Vault.Disk("/d"), Claims.Here, Source.Under, Web.Tells(0, "") } { provide { Source.DataForSEO("u", "p", "https://d.example") } {
+        let began = now_ms()
+        assert speed_of("https://a.example/", true, began).why.contains(LOST_HERE) && lines_in("sent") == 1
+        // The program was stopped, and the same audit starts over.
+        assert speed_of("https://a.example/", true, began).why == LOST && lines_in("sent") == 1
+        // Somebody asks for another audit.
+        std.sys.Clock.sleep(std.time.millis(5))
+        assert speed_of("https://a.example/", true, now_ms()).why.contains(LOST_HERE) && lines_in("sent") == 2
+    } } }
 }

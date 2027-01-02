@@ -142,7 +142,8 @@ priv fn choose_source(o: Options, token: str, signals: std.sys.SignalWatcher) ne
         }
     } else {
         // treg can run on your own server too. Its own tools read the same name.
-        let (door, mine) = (door_of("TREG_URL", TREG), own_login())
+        let door = door_of("TREG_URL", TREG)
+        let mine = ((std.sys.Env.var("DATAFORSEO_LOGIN") ?? "").trim(), (std.sys.Env.var("DATAFORSEO_PASSWORD") ?? "").trim())
         // It costs money there, so nobody should find out later.
         if mine.0.len() > 0 && settings().dataforseo_login.len() == 0 { std.sys.Stdio.eprintln("Blood SEO asks DataForSEO with the account from the environment.") }
         provide { Source.Treg(token.trim(), door), Source.DataForSEO(mine.0.clone(), mine.1.clone(), door_of("DATAFORSEO_URL", DATAFORSEO)) } { listen(o, signals)? }
@@ -153,13 +154,6 @@ priv fn door_of(name: str, usual: str) -> str needs { std.sys.Env } {
     let door = (std.sys.Env.var(name) ?? "").trim()
     if door.ends_with("/") { door = door[0..door.len() - 1].clone() }
     if door.len() == 0 { usual.clone() } else { door }
-}
-
-/// The account at DataForSEO in the environment. OpenSEO wants the login and the password in one line, and that works too.
-priv fn own_login() -> (str, str) needs { std.sys.Env } {
-    let login = (std.sys.Env.var("DATAFORSEO_LOGIN") ?? "").trim()
-    if login.len() > 0 { return (login, (std.sys.Env.var("DATAFORSEO_PASSWORD") ?? "").trim()) }
-    read_basic((std.sys.Env.var("DATAFORSEO_API_KEY") ?? "").trim()) ?? ("", "")
 }
 
 priv fn listen(o: Options, signals: std.sys.SignalWatcher) needs { Vault, Claims, Browser, Source, Web, http.Client, std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, http.WorkerLimitExceeded } {
@@ -237,7 +231,7 @@ priv fn keep_time(stop: std.sync.Atomic<bool>) needs { Vault, Source, std.sys.Cl
 
 /// Files that were made for somebody stay for a day, and answers that nobody asked for again for half a year.
 priv fn throw_away(now: i64) needs { Vault } {
-    for folder in ["downloads", "asked"] { for name in Vault.list(folder) { if now - Vault.written("$folder/$name") > DAY_MS { Vault.remove("$folder/$name") } } }
+    for folder in ["downloads", "asked"] { for name in Vault.list(folder) { if now - Vault.written("$folder/$name") > DAY_MS && !is_open(name) { Vault.remove("$folder/$name") } } }
     for name in Vault.list("answers") { if now - Vault.written("answers/$name") > 180 * DAY_MS { Vault.remove("answers/$name") } }
     // Answers stay in the queue of DataForSEO for a month.
     for name in Vault.list("queue") { if now - Vault.written("queue/$name") > 32 * DAY_MS { Vault.remove("queue/$name") } }

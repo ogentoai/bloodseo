@@ -23,8 +23,8 @@ pub struct Back {
     pub cut: bool = false
 }
 
-/// `late` is when it took too long, so that it may be done after all. `never` is when nothing was sent for sure, because
-/// there was no line.
+/// `late` is when it took too long. `never` is when nothing was sent for sure, because there was no line. In all other cases
+/// it may be done after all.
 pub struct Unreachable { pub why: str, pub late: bool = false, pub never: bool = false }
 
 pub fn Back.header(b: Back, name: str) -> str {
@@ -75,11 +75,19 @@ priv fn curl_quote(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "
 /// Everything goes to curl through a pipe, so that no other user of this computer can see it in the list of programs.
 priv fn curl_settings(l: Letter, zips: bool) -> str {
     let most = if l.most > 0 { "max-filesize = ${l.most}\n" } else { "" }
-    let out = "url = ${curl_quote(l.url)}\nrequest = ${curl_quote(l.method)}\nsilent\nshow-error\ninclude\nmax-time = ${l.secs}\nconnect-timeout = 15\nproto = \"=https,http\"\n$most"
+    let out = "url = ${curl_quote(l.url)}\nrequest = ${curl_quote(l.method)}\nsilent\nshow-error\ninclude\nmax-time = ${l.secs}\nconnect-timeout = 15\nproto = \"=https,http\"\nwrite-out = \"%{stderr}\\nsent=%{time_pretransfer}\\n\"\n$most"
     if zips { out.push("compressed\n") }
     for (k, v) in l.headers { out.push("header = ${curl_quote("$k: $v")}\n") }
     if l.body.len() > 0 { out.push("header = \"Expect:\"\ndata-binary = ${curl_quote(l.body)}\n") }
     out
+}
+
+/// What curl says at the end: why it didn't work, and whether the question went out. Until there is a line, that time is 0.
+priv fn read_end(said: str) -> (str, Option<bool>) {
+    let parts = said.split("\nsent=")
+    let why = parts[0].trim().replace("curl: ", "")
+    let n: Option<f64> = if parts.len() > 1 { try std.num.parse_f64(parts[parts.len() - 1].trim()) } else { .None }
+    (why, if n is .Some(x) { .Some(x > 0.0) } else { .None })
 }
 
 /// Takes apart what curl shows: a status, headers, an empty line and the rest.
@@ -152,12 +160,12 @@ pub layer Web.Curl(zips: bool, move room: str): Web needs { std.sys.Process, std
             c.close()?
         } catch { std.sys.IoError { .. } => fail Unreachable { why: "curl didn't start", never: true } }
         let b = read_back(said.view_of())
-        // 28 is when the time is up. 5, 6, 7, 35 and 60 are for an address that isn't found, a computer that isn't there, and
-        // a line that isn't safe.
+        // 28 is when the time is up, and that can be before there was a line.
         let code: i64 = if out.status is .Code { code } { code.to_i64() } else { -1 }
         // 63 is when there is more than we want.
         if code == 63 { if b is .Some(x) { return Back { status: x.status, headers: x.headers.clone(), cut: true } } }
-        b ?? fail Unreachable { why: if out.stderr.trim().len() > 0 { out.stderr.trim().replace("curl: ", "") } else { "There was no answer" }, late: code == 28, never: code == 5 || code == 6 || code == 7 || code == 35 || code == 60 }
+        let (why, went) = read_end(out.stderr)
+        b ?? fail Unreachable { why: if why.len() > 0 { why } else { "There was no answer" }, late: code == 28, never: went == .Some(false) }
     }
 }
 
@@ -183,10 +191,20 @@ pub layer Web.Own(move room: str): Web needs { http.Client, std.sys.Process, std
                 b
             }
             .Err(e) => {
-                let never = if e is .Request { kind, .. } { match kind { .Connect { .. } | .Dns { .. } | .Tls { .. } | .InvalidUrl { .. } | .InvalidHeader { .. } | .Insecure | .PrivateAddress { .. } => true, _ => false } } else { false }
+                let never = if e is .Request { kind, .. } { is_unsent(kind) } else { false }
                 fail Unreachable { why: e.describe(), late: e.describe().lower().contains("timed out") || e.describe().lower().contains("timeout"), never }
             }
         }
+    }
+}
+
+/// Whether nothing was sent for sure. A line that breaks when the question is out already can be a `.Tls` too.
+priv fn is_unsent(kind: http.RequestError) -> bool {
+    match kind {
+        .Connect { .. } | .Dns { .. } | .InvalidUrl { .. } | .InvalidHeader { .. } | .Insecure | .PrivateAddress { .. } => true
+        .Tls { kind: k, .. } => match k { .BadCert | .UnknownCa | .HostnameMismatch | .Expired | .Disabled => true, _ => false }
+        .Timeout { phase } => phase is .Connect
+        _ => false
     }
 }
 
@@ -209,6 +227,13 @@ test "an address is looked up again, and then remembered" {
         assert http.HostLookup.resolve("a.example")? == ["192.0.2.1"] && Vault.read("asked").trim().split("\n").len() == 3
         assert http.HostLookup.resolve("a.example")? == ["192.0.2.1"] && Vault.read("asked").trim().split("\n").len() == 3
     } } } }
+}
+
+test "whether a question went out" {
+    assert read_end("curl: (28) Failed to connect to 10.0.0.1 port 443 after 15001 ms: Timeout was reached\n\nsent=0.000000\n") == ("(28) Failed to connect to 10.0.0.1 port 443 after 15001 ms: Timeout was reached", .Some(false))
+    assert read_end("curl: (52) Empty reply from server\n\nsent=0.000732\n") == ("(52) Empty reply from server", .Some(true)) && read_end("\nsent=0.1\n") == ("", .Some(true)) && read_end("curl: (2) no") == ("(2) no", .None)
+    assert is_unsent(.Connect { detail: "" }) && is_unsent(.Timeout { phase: .Connect }) && is_unsent(.Tls { kind: .UnknownCa, detail: "" })
+    assert !is_unsent(.Tls { kind: .Closed, detail: "" }) && !is_unsent(.Tls { kind: .Protocol, detail: "" }) && !is_unsent(.Timeout { phase: .Total }) && !is_unsent(.Transport { detail: "" })
 }
 
 test "curl's answers are taken apart" {

@@ -12,7 +12,7 @@ books: GET /books.
 Behind /v3/ it is DataForSEO itself, for who has an account there. That one works by other rules, from its docs and from what the
 real one answers to a wrong login: a login and a password, the cost in the answer, status 200 for nearly everything, and no labels,
 so who asks twice pays twice."""
-import base64, hashlib, http.server, json, os, random, re, socket, socketserver, sys, threading, time, urllib.error, urllib.request
+import base64, hashlib, http.server, json, os, random, re, select, socket, socketserver, sys, threading, time, urllib.error, urllib.request
 
 TOKEN = 'treg_test_token'
 LOGIN = 'dracula@vanhelsing.example', 'garlic'
@@ -58,6 +58,8 @@ def held(path, tasks):
 
 
 HIDDEN = 'https://google.com/goto?url='
+# The demo doesn't test the speed of pages
+SPEED = {'status_code': 20000, 'tasks': [{'id': 'speed', 'status_code': 20000, 'result': [{'categories': {x: {'score': .9} for x in ('performance', 'accessibility', 'best-practices', 'seo')}, 'audits': {x: {'numericValue': 900} for x in ('largest-contentful-paint', 'cumulative-layout-shift', 'total-blocking-time')}}]}]}
 
 
 def hide(x):
@@ -157,6 +159,7 @@ class Door(http.server.BaseHTTPRequestHandler):
                     if x.get('first') == m[1] and not x['settled']: x['micro'] -= 600 * x['tasks'] if 'serp/google/organic' in x['path'] else 0; x['settled'] = True
         try:
             if path.endswith('goto_url_converter'): data, micro = unhide(tasks[0]['goto_urls']), 1000
+            elif 'lighthouse' in path: data, micro = json.dumps(SPEED).encode(), 5000
             else:
                 r = urllib.request.urlopen(urllib.request.Request(f'http://localhost:{demo}/call/{path}', body or None, {'Content-Type': 'application/json'}), timeout=60)
                 data, micro = r.read(), int(r.headers.get('X-Treg-Cost-Micro') or 0)
@@ -201,6 +204,7 @@ class Door(http.server.BaseHTTPRequestHandler):
         tasks = json.loads(body) if body else []
         try:
             if path.endswith('goto_url_converter'): data, micro = json.loads(unhide(tasks[0]['goto_urls'])), 1000
+            elif 'lighthouse' in path: data, micro = json.loads(json.dumps(SPEED)), 5000
             else:
                 r = urllib.request.urlopen(urllib.request.Request(f'http://localhost:{demo}/call/dataforseo/{path}', body or None, {'Content-Type': 'application/json'}), timeout=60)
                 data, micro = json.loads(r.read()), int(r.headers.get('X-Treg-Cost-Micro') or 0)
@@ -215,10 +219,15 @@ class Door(http.server.BaseHTTPRequestHandler):
                 for x in data['tasks']: books.mine[x['id']] = time.time() + dice.choice((0, 1, 3, 6))
             elif not m: data['tasks'][0]['id'] = ref
             # Something in front of it gives up, or the line breaks, and it was paid all the same
-            lost = bool(micro) and (luck < .08 or luck > .95 and not calm or books.mode in ('lossy', 'halfway'))
-            if micro: books.paid.append({'path': 'dataforseo/' + path, 'micro': micro, 'print': hashlib.sha256(path.encode() + b'\n' + body).hexdigest(), 'id': data['tasks'][0]['id'], 'own': True, 'lost': lost})
+            lost = bool(micro) and (luck < .08 or luck > .95 and not calm or books.mode == 'lossy' or books.mode == 'halfway' and path.endswith('/task_post'))
+            paid = {'path': 'dataforseo/' + path, 'micro': micro, 'print': hashlib.sha256(path.encode() + b'\n' + body).hexdigest(), 'id': data['tasks'][0]['id'], 'own': True, 'lost': lost}
+            if micro: books.paid.append(paid)
         # Or it breaks down halfway a list of tasks, and says that nothing was paid
         if books.mode == 'halfway' and lost: return say(500, 50000, 'Internal Error.')
+        # A speed test takes a while, so that the program can be killed in the meantime. Then nobody gets the answer
+        if books.mode == 'slow' and 'lighthouse' in path: time.sleep(4)
+        if micro and select.select([self.connection], [], [], 0)[0] and not self.connection.recv(1, socket.MSG_PEEK):
+            paid['lost'] = True; return
         if lost: return self.answer(504, b'<html>504 Gateway Time-out</html>') if luck < .08 else self.break_off()
         self.answer(200, data)
 

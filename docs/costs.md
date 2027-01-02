@@ -64,7 +64,7 @@ Claude was the one that cost more, so version 0.1.2 says $0.05. We also sent two
 
 treg gets most of its data from DataForSEO. If you have an account there, Blood SEO can ask DataForSEO itself, for the same prices. You don't need one: DataForSEO wants at least $50 when you add money, and treg starts with $1.
 
-On the page **Set up**, open **I have an account at DataForSEO**, and paste the login and the API password from [API Access](https://app.dataforseo.com/api-access). You can also start Blood SEO with `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD`, or with the `DATAFORSEO_API_KEY` that you have for OpenSEO.
+On the page **Set up**, open **I have an account at DataForSEO**, and paste the login and the API password from [API Access](https://app.dataforseo.com/api-access). You can also start Blood SEO with `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD`.
 
 - **treg does the rest**: Search Console, Analytics, searching the web, companies, people, brands, and data out of a page. Without a token of treg, only those don't work.
 - **An answer that gets lost may be paid for nothing.** treg gives it again, and DataForSEO doesn't. So Blood SEO never asks it again by itself, and puts it on the page **Costs** as maybe paid. If you press the button again, you pay again.

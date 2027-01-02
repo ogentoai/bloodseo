@@ -114,7 +114,7 @@ pub fn tool_grid(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, std.t
             if a.kept { c.known = true } else { c.cost += a.cost }
             answers.push(.Some(a.json.clone()))
         }
-        .Err(NoAnswer.Down { .. }) => answers.push(.None)
+        .Err(NoAnswer.Down { .. }) | .Err(NoAnswer.Lost { .. }) => answers.push(.None)
         .Err(e) => fail e.clone()
     } }
     let g = read_grid(MapPlan { place: me, size, km }, 0, answers, c.now)

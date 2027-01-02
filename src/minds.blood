@@ -230,7 +230,7 @@ pub struct AiRun {
 priv struct Going { queue: Vec<Waiting> = [], batch: Vec<Waiting> = [], path: str = "", body: str = "", price: f64 = 0.0, why: str = "", sent: i64 = 0, plan: AiPlan = AiPlan {}, begun: bool = false }
 
 @derive(std.Json, Eq)
-priv struct Waiting { prompt: u64 = 0, mind: str = "", ask: str = "", task: str = "", done: bool = false }
+priv struct Waiting { prompt: u64 = 0, mind: str = "", ask: str = "", task: str = "", done: bool = false, why: str = "" }
 
 pub fn ai_plan(p: Project) -> AiPlan needs { Vault } { load<AiPlan>(p.file("ai.json"), AiPlan { market: p.market.clone() }) }
 pub fn change_plan(p: Project, f: (mut AiPlan) -> ()) needs { Vault } fails { std.sys.IoError } { change<AiPlan, ()>(p.file("ai.json"), AiPlan { market: p.market.clone() }, f)? }
@@ -368,7 +368,7 @@ pub fn run_round(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
     let wait: Vec<u64> = [i for i in 0..queue.len() if !queue[i].done && queue[i].task.len() > 0]
     for i in 0..queue.len() { if !queue[i].done && queue[i].task.len() == 0 {
         queue[i].done = true
-        said.push(numbered(waiting_said(queue[i], "DataForSEO didn't take the question."), said.len()))
+        said.push(numbered(waiting_said(queue[i], if queue[i].why.len() > 0 { queue[i].why.clone() } else { "DataForSEO didn't take the question." }), said.len()))
     } }
     let end = wait_for_tasks([((mind(queue[i].mind) ?? minds()[0].clone()).path.clone(), queue[i].task.clone()) for i in wait], std.num.max(run.at, g.sent), 6 * HOUR_MS, LAST_LOOKS, stop, { found =>
         for (k, x) in found {
@@ -418,6 +418,7 @@ pub fn run_round(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
 priv fn send_off(p: Project, id: u64, file: str, mut g: Going, mut said: Vec<Said>, mut cost: f64) -> str needs { Vault, Source, std.sys.Clock } {
     let q = Question { path: g.path.clone(), body: g.body.clone(), price: .Some(g.price), keep: 0, hold: true, salt: "$id", once: true, why: g.why.clone() }
     let r: Result<Answered, NoAnswer> = try ask(q)
+    let taken = r is .Ok(_)
     match r {
         .Err(NoAnswer.Down { why }) => return why.clone()
         // This one says no, and the others may say yes.
@@ -429,6 +430,7 @@ priv fn send_off(p: Project, id: u64, file: str, mut g: Going, mut said: Vec<Sai
             for i in 0..g.batch.len() {
                 let w = g.batch[i].clone()
                 w.task = ids[i].clone()
+                if w.task.len() == 0 { w.why = why_not(x.json) }
                 g.queue.push(move w)
             }
         }
@@ -437,7 +439,7 @@ priv fn send_off(p: Project, id: u64, file: str, mut g: Going, mut said: Vec<Sai
     g.body = ""
     Vault.write(file, std.json.encode(g)) ?? ()
     keep_round(p, id, said, cost)
-    let_go(q)
+    if taken { let_go(q) }
     ""
 }
 

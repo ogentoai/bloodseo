@@ -374,7 +374,7 @@ pub fn run_audit(project_id: u64, id: u64, stop: std.sync.Atomic<bool>) -> Left 
     let issues = find_issues(done, start, why.len() == 0 && a.skip.len() == 0 && a.folder.len() == 0)
     if why.len() > 0 && why != "stopped" { issues.push(Issue { kind: why.clone(), url: start.clone(), what: "${count_of(done.len(), "page", "pages")} read, and at least ${with_commas(std.num.max(known.len(), listed.len()))} known" }) }
     let f = Findings { pages: done, issues }
-    if a.speed > 0 && why != "stopped" { f.speeds = test_speed(f.pages, a.speed, stop) }
+    if a.speed > 0 && why != "stopped" { f.speeds = test_speed(f.pages, a.speed, a.made, stop) }
     if stop.load(.Relaxed) { return .Stopped }
     let score = health(f.pages, f.issues)
     let counts: Vec<u64> = [0, 0, 0]
@@ -404,14 +404,14 @@ priv fn rendered(p: Page, home: str) -> Page needs { Browser } {
 }
 
 /// The first pages that people see, on a phone and on a computer.
-priv fn test_speed(pages: Vec<Page>, most: u64, stop: std.sync.Atomic<bool>) -> Vec<Speed> needs { Vault, Source, std.sys.Clock } {
+priv fn test_speed(pages: Vec<Page>, most: u64, began: i64, stop: std.sync.Atomic<bool>) -> Vec<Speed> needs { Vault, Source, std.sys.Clock } {
     let out: Vec<Speed> = []
     let n: u64 = 0
     for p in pages {
         if !p.fine() || !p.html || p.depth is .None { continue }
         if n >= most { break }
         n += 1
-        for phone in [true, false] { if !stop.load(.Relaxed) { out.push(speed_of(p.url, phone)) } }
+        for phone in [true, false] { if !stop.load(.Relaxed) { out.push(speed_of(p.url, phone, began)) } }
     }
     out
 }
@@ -420,8 +420,12 @@ pub fn speed_question(url: str, phone: bool) -> Question {
     Question { path: "dataforseo/on_page/lighthouse/live/json", keep: HOUR_MS, why: "Speed of $url", secs: 150, body: "[{\"url\":${std.json.encode(url)},\"for_mobile\":$phone,\"categories\":[\"performance\",\"accessibility\",\"best_practices\",\"seo\"]}]" }
 }
 
-pub fn speed_of(url: str, phone: bool) -> Speed needs { Vault, Source, std.sys.Clock } {
-    let r: Result<Answered, NoAnswer> = try ask(speed_question(url, phone))
+/// `began` is when the audit was asked for. If the program stops, the audit starts over, and nobody presses a button then.
+pub fn speed_of(url: str, phone: bool, began: i64) -> Speed needs { Vault, Source, std.sys.Clock } {
+    let q = speed_question(url, phone)
+    q.once = true
+    q.began = began
+    let r: Result<Answered, NoAnswer> = try ask(q)
     match r { .Ok(a) => read_speed(a.json, url, phone), .Err(e) => Speed { url: url.clone(), phone, why: e.say() } }
 }
 
