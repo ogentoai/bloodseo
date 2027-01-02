@@ -20,7 +20,25 @@ pub fn maps_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock 
 }
 
 priv fn choose_business(v: View, bad: Option<str>) -> http.Response needs { Vault } {
-    v.page("Google Maps", "/local", "<div class=\"top\"><h1>Google Maps</h1></div>${no_answer(bad)}<div class=\"stack\"><p class=\"say\">If people come to you, Google Maps matters as much as the list of links. Blood SEO looks from many points around you whether you are found, and shows how far that reaches.</p><form method=\"post\" class=\"make\">${hidden("do", "find")}<label class=\"field\">The name of your business on Google Maps, with the town<input name=\"name\" value=\"${esc(if v.ask.get("name").len() > 0 { v.ask.get("name") } else { v.p.called() })}\" placeholder=\"Van Helsing Supplies, Whitby\" required></label><div>${pay("Find it", map_cost("find", MapPlan {}))}</div></form></div>")
+    v.page("Google Maps", "/local", "<div class=\"top\"><h1>Google Maps</h1></div>${no_answer(bad)}<div class=\"stack\"><p class=\"say\">If people come to you, Google Maps matters as much as the list of links. Blood SEO looks from many points around you whether you are found, and shows how far that reaches.</p><form method=\"post\" class=\"make\">${hidden("do", "find")}<label class=\"field\">The name of your business on Google Maps, with the town<input name=\"name\" value=\"${esc(if v.ask.get("name").len() > 0 { v.ask.get("name") } else { v.p.called() })}\" placeholder=\"Van Helsing Supplies, Whitby\" required></label><div>${pay("Find it", map_cost("find", MapPlan {}))}</div></form>${which_business(v)}</div>")
+}
+
+/// The businesses with the name that somebody looked for, to choose from. That is free.
+priv fn which_business(v: View) -> str needs { Vault } {
+    let name = tidy(v.ask.get("name"))
+    if name.len() == 0 { return "" }
+    let .Some(a) = known(named_question(name, v.p.market)) else { return "" }
+    let rows = read_map(a.json)
+    if rows.len() == 0 { return "" }
+    "<section><header><h2>Which one is it?</h2></header><div class=\"scroll\"><table class=\"table\"><tbody>${std.text.join(["<tr><td><b>${esc(s.name)}</b><br><span class=\"soft\">${esc(s.address)}</span></td><td class=\"wide\">${esc(s.category)}</td><td class=\"n wide\">${if s.rating is .Some(r) { "${digits(r, 1)}, ${count_of(s.votes.to_u64(), "review", "reviews")}" } else { "" }}</td><td><form method=\"post\">${hidden("do", "pick")}${hidden("name", name)}${hidden("cid", s.cid)}<button class=\"quiet\">This one</button></form></td></tr>" for s in rows], "")}</tbody></table></div></section>"
+}
+
+/// From now on the map is about this business. The words of another one don't come along.
+priv fn take_place(p: Project, s: Shopfront) needs { Vault } fails { std.sys.IoError } {
+    change_map(p, { mut m =>
+        if m.place.cid != s.cid { m.words = [] }
+        m.place = s.clone()
+    })?
 }
 
 priv fn change_maps(v: View) -> Result<str, str> needs { Vault, Source, std.sys.Clock } {
@@ -33,18 +51,25 @@ priv fn change_maps(v: View) -> Result<str, str> needs { Vault, Source, std.sys.
     if no is .Some(why) { return .Err(why) }
     match q.get("do") {
         "find" => {
-            let r: Result<Answered, NoAnswer> = try ask(business_question(tidy(q.get("name")), v.p.market.json()))
+            let r: Result<Answered, NoAnswer> = try ask(named_question(tidy(q.get("name")), v.p.market))
             match r {
                 .Err(e) => return .Err(e.say())
                 .Ok(a) => {
-                    let s = read_business(a.json) ?? return .Err("Google Maps doesn't know a business by that name. Add the town, or write it the way it is on the map.")
-                    done = try change_map(v.p, { mut m =>
-                        if m.place.cid != s.cid { m.words = [] }
-                        m.place = s.clone()
-                    })
-                    return if done is .None { .Err("The disk didn't take it. Try again.") } else { .Ok("$here?tab=set") }
+                    let all = read_map(a.json)
+                    if all.len() == 0 { return .Err("Google Maps doesn't know a business by that name. Add the town, or write it the way it is on the map.") }
+                    if all.len() > 1 { return .Ok("$here?other=1&name=${encode(tidy(q.get("name")))}") }
+                    done = try take_place(v.p, all[0])
+                    here = "$here?tab=set"
                 }
             }
+        }
+        // One of those that were found. That is free, so it never asks.
+        "pick" => {
+            let old = known(named_question(tidy(q.get("name")), v.p.market))
+            let some = if old is .Some(a) { [s.clone() for s in read_map(a.json) if s.cid == q.get("cid")] } else { [] }
+            if some.len() == 0 { return .Err("The list isn't here anymore. Look for the name again.") }
+            done = try take_place(v.p, some[0])
+            here = "$here?tab=set"
         }
         "set" => {
             let words = lines_of(q.get("words").lower(), 20)
@@ -99,7 +124,8 @@ priv fn change_maps(v: View) -> Result<str, str> needs { Vault, Source, std.sys.
 /// What the buttons of these pages cost.
 priv fn map_cost(what: str, plan: MapPlan) -> f64 {
     match what {
-        "find" | "profile" => business_question("x", "").cost()
+        "find" => named_question("x", Market {}).cost()
+        "profile" => business_question("x", "").cost()
         "questions" => questions_question("x", "", 20).cost()
         "look" => plan.price()
         "reviews" => reviews_price(REVIEWS_AT_ONCE) * 2.0

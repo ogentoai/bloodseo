@@ -360,20 +360,20 @@ pub fn tool_explore(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, st
     if picks.len() == 0 { fail no("Choose from chat_gpt, claude, gemini and perplexity.") }
     let p = c.p.clone()
     if c.text("highlightBrand").len() > 0 { p.brand = c.text("highlightBrand") }
-    c.paid = true
     let land = c.text("webSearchCountryCode")
     let blind = !c.yes("webSearch", true)
     let all = std.tasks.run_workers(picks.len(), { i => ask_mind_so(picks[i], text, p.market, p, 0, land, blind) })
     let out = ""
     for s in all {
         c.cost += s.cost
+        if s.cost == 0.0 && s.text.len() > 0 { c.known = true }
         let named = [t.site.clone() for t in s.them if t.named]
         out.push("${if out.len() > 0 { "\n\n" } else { "" }}## ${mind_name(s.mind)}${if s.model.len() > 0 { " (${s.model})" } else { "" }}\n")
         if s.text.len() == 0 {
             out.push(s.why)
             continue
         }
-        out.push("brandMentioned: ${s.named}, domainCited: ${s.cited}${if named.len() > 0 { ", competitors mentioned: ${std.text.join(named, ", ")}" } else { "" }}\n\n${clip(s.text, 6000)}\n\ncitations:${std.text.join(["\n- ${x.url}${if x.title.len() > 0 { " (${clip(x.title, 100)})" } else { "" }}" for x in s.cites], "")}${if s.searched.len() > 0 { "\nsearches: ${std.text.join(s.searched, " / ")}" } else { "" }}")
+        out.push("brandMentioned: ${s.named}, domainCited: ${s.cited}${if named.len() > 0 { ", competitors mentioned: ${std.text.join(named, ", ")}" } else { "" }}\n\n${clip(s.text, 6000)}\n\ncitations:${std.text.join(["\n${i + 1}. ${s.cites[i].url}${if s.cites[i].title.len() > 0 { " (${clip(s.cites[i].title, 100)})" } else { "" }}" for i in 0..s.cites.len()], "")}${if s.searched.len() > 0 { "\nsearches: ${std.text.join(s.searched, " / ")}" } else { "" }}")
     }
     out
 }
@@ -390,12 +390,19 @@ pub fn tool_ai_plan(c: Call) -> str needs { Vault } {
     "configured: true. Brand: ${c.p.called()} (${c.p.site}). Competitors: ${if c.p.rivals.len() > 0 { std.text.join([r.site.clone() for r in c.p.rivals], ", ") } else { "none" }}. Engines: ${std.text.join(a.minds, ", ")}. Market: ${a.market.name()}. Schedule: ${a.rhythm.name()}${if a.rhythm.next > 0 { ", next at ${iso_time(a.rhythm.next)}" } else { "" }}.\n\n${sheet("promptId | text | topic | paused | excludeFromMetrics | branded", [["${x.id}", x.text.clone(), x.topic.clone(), "${x.paused}", "${x.quiet}", "${is_branded(x.text, c.p)}"] for x in a.prompts])}\n\nRecent runs:\n${sheet("runId | status | startedAt | answers | cost", list)}"
 }
 
+/// The words of a question, also if somebody gives only those and not an object with them in it.
+priv fn prompt_in(a: Json, at: u64) -> str { if a.kind(at, "") == .Text { a.text(at, "") } else { a.text(at, "text") } }
+
 pub fn tool_save_ai(c: Call) -> str needs { Vault, std.sys.Clock } fails { NoAnswer } {
     let a = c.a.clone()
     let first: Option<u64> = try next_id()
     let base = kept(first)? * 1000
     // DataForSEO takes no more than this, and half a question is another question.
-    for i in a.items(0, "prompts") { if letters(tidy(a.text(i, "text"))) > 500 { fail no("A question can have 500 characters at most. This one is longer: ${clip(a.text(i, "text"), 80)}. Nothing was saved.") } }
+    for i in a.items(0, "prompts") {
+        let text = tidy(prompt_in(a, i))
+        if letters(text) > 500 { fail no("A question can have 500 characters at most. This one is longer: ${clip(text, 80)}. Nothing was saved.") }
+        if text.len() == 0 && a.text(i, "id").len() == 0 { fail no("Every prompt needs its question as text, such as {\"text\": \"Where can I buy a good wooden stake?\"}. Nothing was saved.") }
+    }
     let gone = a.texts(0, "archivePromptIds")
     let now = c.now
     let m = c.market("")
@@ -407,7 +414,7 @@ pub fn tool_save_ai(c: Call) -> str needs { Vault, std.sys.Clock } fails { NoAns
         x.prompts.retain({ y => !gone.contains("${y.id}") })
         let n: u64 = 0
         for i in a.items(0, "prompts") {
-            let text = tidy(a.text(i, "text"))
+            let text = tidy(prompt_in(a, i))
             let id: u64 = std.num.parse_u64(a.text(i, "id")) ?? 0
             let at: Option<u64> = .None
             for k in 0..x.prompts.len() { if (id > 0 && x.prompts[k].id == id) || x.prompts[k].text.lower() == text.lower() { at = .Some(k) } }
@@ -638,10 +645,10 @@ pub fn tool_ai_ideas(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } 
     if topic.len() > 0 { ask_for = "$ask_for All of them are about: $topic." }
     let not = c.a.texts(0, "excludePrompts")
     if not.len() > 0 { ask_for = "$ask_for Leave these out: ${clip(std.text.join(not, " / "), 600)}" }
-    c.paid = true
     let s = ask_mind(minds()[0], clip(ask_for, 1900), p.market, p, 0)
     c.cost += s.cost
     if s.text.len() == 0 { fail NoAnswer.Down { why: s.why } }
+    c.known = s.cost == 0.0
     let have: Vec<str> = [x.text.lower() for x in ai_plan(c.p).prompts]
     let list = [q.clone() for q in questions_in(s.text) if !have.contains(q.lower())]
     if list.len() == 0 { fail NoAnswer.Down { why: "ChatGPT didn't come up with questions this time. Try again, or write them yourself." } }
@@ -654,11 +661,11 @@ pub fn tool_ai_research(mut c: Call) -> str needs { Vault, Source, std.sys.Clock
     let p = c.p.clone()
     p.market = Market {}
     let first = "Write 10 questions in English that people in the United States ask an AI assistant about: $topic. ${if p.note("business_overview").len() > 0 { "They matter to this business: ${clip(p.note("business_overview"), 700)}" } else { "" }} Each on a line of its own, without numbers, headings or anything else. Never name a business."
-    c.paid = true
     let s = ask_mind(minds()[0], first, p.market, p, 0)
     c.cost += s.cost
     let list = questions_in(s.text)
     if list.len() == 0 { fail NoAnswer.Down { why: "ChatGPT didn't come up with questions this time. Try again in a while." } }
+    c.known = s.cost == 0.0
     let all = std.tasks.run_workers(list.len(), { i => ask_mind(minds()[0], list[i], p.market, p, 0) })
     let have: Vec<str> = [x.text.lower() for x in ai_plan(c.p).prompts]
     let rows: Vec<Vec<str>> = []

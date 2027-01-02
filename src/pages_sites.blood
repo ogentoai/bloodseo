@@ -173,8 +173,8 @@ priv fn pages_part(v: View, m: Market, r: Found<SitePage>) -> str {
 }
 
 priv fn rivals_part(v: View, m: Market, rows: Vec<Rival>) -> str {
-    if rows.len() == 0 { return "<p class=\"say\">Nobody else is found for the same keywords.</p>" }
-    let out = "<div class=\"scroll\"><table class=\"table\"><thead><tr><th>Website</th><th class=\"n\">Keywords you share</th><th class=\"n wide\">Average place there</th><th class=\"n\">Visits a month</th><th class=\"n wide\">Keywords</th><th></th></tr></thead><tbody>"
+    if rows.len() == 0 { return "<p class=\"say\">There is no keyword that this website and somebody else are both among the first twenty for.</p>" }
+    let out = "<p class=\"soft\" style=\"margin-bottom:16px\">Who is among the first twenty in Google for the same keywords.</p><div class=\"scroll\"><table class=\"table\"><thead><tr><th>Website</th><th class=\"n\">Keywords you share</th><th class=\"n wide\">Average place there</th><th class=\"n\">Visits a month</th><th class=\"n wide\">Keywords</th><th></th></tr></thead><tbody>"
     for r in rows {
         let to = "${v.to("/sites")}?q=${encode(r.site)}${market_query(m)}"
         out.push("<tr data-to=\"${esc(to)}\"><td><a href=\"${esc(to)}\">${esc(r.site)}</a></td><td class=\"n\">${short(r.shared)}</td><td class=\"n wide\">${digits(r.place, 1)}</td><td class=\"n\">${short(r.all.visits.round())}</td><td class=\"n wide\">${short(r.all.words)}</td><td><a class=\"more\" href=\"${esc("$to&tab=compare")}\">Next to you</a></td></tr>")

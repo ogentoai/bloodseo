@@ -82,7 +82,10 @@ pub struct Link {
     pub anchor: str = ""
     pub kind: str = ""
     pub follow: bool = false
+    /// The weight of the link, of the page that it is on, and of the website of that page.
     pub rank: f64 = 0.0
+    pub page_rank: f64 = 0.0
+    pub site_rank: f64 = 0.0
     pub spam: f64 = 0.0
     pub first: str = ""
     pub fresh: bool = false
@@ -105,7 +108,7 @@ pub const IS_BROKEN: str = "[\"is_broken\",\"=\",true]"
 pub fn read_link_list(j: Json) -> Found<Link> {
     Found<Link> { total: j.count(0, "$RESULT.total_count"), rows: [Link {
         site: j.text(i, "domain_from"), from: j.text(i, "url_from"), title: j.text(i, "page_from_title"), to: j.text(i, "url_to"), anchor: j.text(i, "anchor"), kind: j.text(i, "item_type"),
-        follow: j.yes(i, "dofollow"), rank: j.num(i, "rank"), spam: j.maybe(i, "backlink_spam_score") ?? j.num(i, "backlinks_spam_score"), first: j.text(i, "first_seen"),
+        follow: j.yes(i, "dofollow"), rank: j.num(i, "rank"), page_rank: j.num(i, "page_from_rank"), site_rank: j.num(i, "domain_from_rank"), spam: j.maybe(i, "backlink_spam_score") ?? j.num(i, "backlinks_spam_score"), first: j.text(i, "first_seen"),
         fresh: j.yes(i, "is_new"), lost: j.yes(i, "is_lost"), broken: j.yes(i, "is_broken"),
     } for i in j.items(0, "$RESULT.items")] }
 }

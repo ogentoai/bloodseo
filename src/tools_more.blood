@@ -33,7 +33,7 @@ pub fn tool_businesses(mut c: Call) -> str needs { Vault, Source, std.sys.Clock 
     if order.len() > 0 { q.body = q.body.replace("}]", ",\"order_by\":[\"$order\"]}]") }
     if kinds.len() > 1 { q.body = q.body.replace("\"categories\":[${std.json.encode(kinds[0])}]", "\"categories\":${words_json(kinds)}") }
     let r = read_listings(c.ask(q)?)
-    "${with_commas(r.total)} businesses fit.\n${sheet(SHOP_HEAD, [shop_row(r.rows[i], i + 1) for i in 0..r.rows.len()])}"
+    "${with_commas(r.total)} businesses fit.\n${sheet(SHOP_HEAD, [shop_row(r.rows[i], i + 1) for i in 0..r.rows.len()])}${if r.rows.len() == 0 && c.text("query").len() > 0 { "\nquery looks for words in the name of a business only. For a kind of business, pass categories from list_business_categories." } else { "" }}"
 }
 
 pub fn tool_local_serp(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
@@ -54,7 +54,7 @@ pub fn tool_questions(mut c: Call) -> str needs { Vault, Source, std.sys.Clock }
 
 pub fn tool_profile(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
     let (key, place) = c.business()?
-    let s = read_business(c.ask(business_question(key, place))?) ?? fail no("Google Maps doesn't know a business by that name there.")
+    let s = read_business(c.ask(business_question(key, place))?) ?? fail no("Google doesn't show one business for that. If there is more than one with this name, look it up with get_local_serp_results and pass its cid.")
     "name: ${s.name}\ncid: ${s.cid}\nplaceId: ${s.place_id}\ncategory: ${s.category}\nadditionalCategories: ${std.text.join(s.more, ", ")}\nrating: ${maybe_text(s.rating)} from ${show_num(s.votes)} reviews\nratingDistribution: ${std.text.join(["${i + 1} star: ${show_num(s.stars[i])}" for i in 0..s.stars.len()], ", ")}\naddress: ${s.address}\nphone: ${s.phone}\nwebsite: ${s.url}\nclaimed: ${s.claimed}\nphotos: ${show_num(s.photos)}\ncoordinate: ${digits(s.lat, 6)}, ${digits(s.lng, 6)}\nhours: ${if s.hours.len() > 0 { std.text.join(s.hours, "; ") } else { "none" }}\ndescription: ${if s.about.len() > 0 { s.about.clone() } else { "none" }}"
 }
 
@@ -69,22 +69,16 @@ pub fn tool_reviews(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, st
     let (key, place) = c.business()?
     let order = match c.text("sortBy") { "highest_rating" => "highest_rating", "lowest_rating" => "lowest_rating", "relevant" => "relevant", _ => "newest" }
     let n = std.num.clamp(c.count("depth", 20), 10, 200)
-    c.paid = true
-    let before = spent_today(c.now)
-    let got: Result<Option<Vec<Review>>, NoAnswer> = try fetch_reviews(key, place, n, order, c.yes("includeOtherSources", false), "", AGENT_WAITS, never())
-    c.cost += std.f64.max(spent_today(c.now) - before, 0.0)
-    let list = match got { .Ok(x) => x ?? return NOT_YET, .Err(e) => fail e }
+    let list = fetch_reviews(key, place, n, order, c.yes("includeOtherSources", false), "", AGENT_WAITS, never(), mut c.cost)? ?? return NOT_YET
+    c.known = c.cost == 0.0
     let open = list.count({ r => r.back.len() == 0 })
     "status: completed. ${list.len()} reviews, $open without an answer of the owner.\n\n${std.text.join(["${show_num(r.stars)} of 5, ${r.who}, ${if r.at.len() > 0 { day_of(r.at) } else { r.ago.clone() }}\n${if r.text.len() > 0 { r.text.clone() } else { "(no text)" }}\nowner: ${if r.back.len() > 0 { r.back.clone() } else { "no answer" }}" for r in list], "\n\n")}"
 }
 
 pub fn tool_updates(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { NoAnswer } {
     let (key, place) = c.business()?
-    c.paid = true
-    let before = spent_today(c.now)
-    let got: Result<Option<Vec<Posted>>, NoAnswer> = try fetch_posts(key, place, c.count("depth", 10), "", AGENT_WAITS, never())
-    c.cost += std.f64.max(spent_today(c.now) - before, 0.0)
-    let list = match got { .Ok(x) => x ?? return NOT_YET, .Err(e) => fail e }
+    let list = fetch_posts(key, place, c.count("depth", 10), "", AGENT_WAITS, never(), mut c.cost)? ?? return NOT_YET
+    c.known = c.cost == 0.0
     if list.len() == 0 { return "status: completed. This profile has no posts." }
     "status: completed.\n${sheet("date | text | url", [[day_of(x.at), x.text.clone(), x.url.clone()] for x in list])}"
 }
@@ -110,7 +104,6 @@ pub fn tool_grid(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, std.t
     let zoom = if c.a.maybe(0, "zoom") is .Some(z) { z.to_u64() } else { grid_zoom(size, km) }
     let m = c.market("")
     let phone = c.text("device") != "desktop"
-    c.paid = true
     let all = std.tasks.run_workers(points.len(), { i =>
         let r: Result<Answered, NoAnswer> = try ask(map_question(word, points[i].0, points[i].1, zoom, m, phone, 20))
         r
@@ -118,7 +111,7 @@ pub fn tool_grid(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, std.t
     let answers: Vec<Option<Json>> = []
     for r in all { match r {
         .Ok(a) => {
-            if !a.kept { c.cost += a.cost }
+            if a.kept { c.known = true } else { c.cost += a.cost }
             answers.push(.Some(a.json.clone()))
         }
         .Err(NoAnswer.Down { .. }) => answers.push(.None)
@@ -413,9 +406,11 @@ priv fn Call.search_google(mut c: Call, q: str, n: u64) -> str needs { Vault, So
     ask_for.price = .Some(word_price(q, 10, false))
     let since = match c.text("freshness") { "last_24_hours" => "d", "last_week" => "w", "last_month" => "m", "last_year" => "y", _ => "" }
     ask_for.body = ask_for.body.replace(",\"load_async_ai_overview\":true", if since.len() > 0 { ",\"search_param\":\"&tbs=qdr:$since\"" } else { "" })
-    let rows: Vec<Vec<str>> = [[h.title.clone(), h.url.clone(), clip(h.text, 300)] for h in read_hits(c.ask(ask_for)?) if h.kind == "organic"]
-    if rows.len() > n { rows.truncate(n) }
-    if rows.len() == 0 { return "Nothing was found." }
+    let hits = [h.clone() for h in read_hits(c.ask(ask_for)?) if h.kind == "organic"]
+    if hits.len() > n { hits.truncate(n) }
+    if hits.len() == 0 { return "Nothing was found." }
+    let real = c.unveil([h.url.clone() for h in hits])
+    let rows: Vec<Vec<str>> = [[h.title.clone(), real.get_cloned(h.url) ?? h.url.clone(), clip(h.text, 300)] for h in hits]
     "${sheet("title | url | text", rows)}${if c.yes("includeContent", false) { "\n\nWith freshness or country there is no longer text. scrape_page reads a page for free." } else { "" }}"
 }
 
@@ -443,7 +438,8 @@ pub fn tool_scrape(mut c: Call) -> str needs { Vault, Source, Web, http.Client, 
     if c.has("parser") || c.has("jsonSchema") || c.has("jsonInstructions") {
         // Taking exactly these things out of a page is work for a model, so it goes to treg.
         let want = "${if c.has("jsonSchema") { ",\"schema\":${c.a.raw(0, "jsonSchema")}" } else { "" }}${if c.text("jsonInstructions").len() > 0 { ",\"instruction\":${std.json.encode(c.text("jsonInstructions"))}" } else if c.has("parser") { ",\"instruction\":${std.json.encode("Extract the ${c.text("parser")} data of this page as JSON${if c.text("parserSort").len() > 0 { ", the ${c.text("parserSort")} first" } else { "" }}${if c.count("parserLimit", 0) > 0 { ", at most ${c.count("parserLimit", 0)} items" } else { "" }}.")}" } else { "" }}"
-        let j = c.ask(Question { path: "treg.web.extract.structured", price: .Some(0.02), keep: 6 * HOUR_MS, why: "Data from ${bare_site(url)}", body: "{\"url\":${std.json.encode(url)}$want}" })?
+        // It mostly costs less than a cent. treg holds five until it knows, and doesn't ask anybody if it may not.
+        let j = c.ask(Question { path: "treg.web.extract.structured", price: .Some(0.02), most: 0.055, keep: 6 * HOUR_MS, why: "Data from ${bare_site(url)}", body: "{\"url\":${std.json.encode(url)}$want}" })?
         return clip(if j.kind(0, "output") != .Nothing { j.raw(0, "output") } else { j.raw(0, "") }, 60_000)
     }
     let (p, text) = look_at(url, url, 30)
@@ -652,6 +648,8 @@ pub fn tool_news(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fail
     if c.text("sortBy") == "newest" || (c.text("sortBy").len() == 0 && c.text("query").len() == 0) { rows.sort_by({ a, b => b.0.cmp(a.0) }) }
     let page: Vec<Vec<str>> = [rows[i].1.clone() for i in std.num.min(from, rows.len())..std.num.min(from + n, rows.len())]
     if page.len() == 0 { return if from == 0 { "There is no news about this." } else { "There is no more news about this." } }
+    let real = c.unveil([r[3].clone() for r in page])
+    for i in 0..page.len() { page[i][3] = real.get_cloned(page[i][3]) ?? clean_address(page[i][3]) }
     // A list that is full can go on.
     let more = rows.len() > from + n || (rows.len() >= deep * 8 / 10 && deep < 200)
     "${sheet("date | title | source | url | text", page)}${if more { "\nnextCursor: ${from + n}" } else { "" }}"
@@ -660,10 +658,10 @@ pub fn tool_news(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fail
 pub fn tool_jobs(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { NoAnswer } {
     let n = std.num.clamp((c.count("depth", 10) + 9) / 10 * 10, 10, 200)
     let near = if c.a.maybe(0, "radiusKm") is .Some(r) { ",\"location_radius\":${show_num(r)}" } else { "" }
-    c.paid = true
     let price = 0.0012 * (n / 10).to_f64()
     let got = from_queue("serp/google/jobs", ["{\"keyword\":${std.json.encode(coded(c.text("keyword")))},${c.market("").json()},\"depth\":$n,\"priority\":2$near}"], price, "Google Jobs: ${clip(c.text("keyword"), 60)}", "", AGENT_WAITS, never())?
     c.cost += got.cost
+    c.known = got.cost == 0.0
     if !got.whole { return NOT_YET }
     let .Some(j) = got.all[0] else { fail NoAnswer.Down { why: "The jobs didn't come. Try again in a while." } }
     let rows: Vec<Vec<str>> = [["${j.count(i, "rank_group")}", j.text(i, "title"), j.text(i, "employer_name"), j.text(i, "location"), j.text(i, "salary"), j.text(i, "contract_type"), day_of(j.text(i, "timestamp")), j.text(i, "source_name"), j.text(i, "source_url")] for i in j.items(0, "$RESULT.items") if j.text(i, "type") == "google_jobs_item"]
@@ -677,14 +675,15 @@ priv fn as_it_is(j: Json) -> str { clip(if j.kind(0, "output") != .Nothing { j.r
 pub fn tool_brand(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
     let site = bare_site(c.text("domain"))
     if site.len() == 0 && c.text("name").len() < 3 { fail no("Give a domain, or a name of three letters or more.") }
-    let path = if site.len() > 0 { "contextdev/brand/retrieve?domain=${encode(site)}" } else { "contextdev/brand/retrieve-by-name?name=${encode(c.text("name"))}${if c.text("country").len() == 2 { "&country_gl=${c.text("country").lower()}" } else { "" }}" }
+    // The names that these have in the catalog of treg. Whose they are can change there.
+    let path = if site.len() > 0 { "contextdev.brand.retrieve?domain=${encode(site)}" } else { "contextdev.brand.retrieve-by-name?name=${encode(c.text("name"))}${if c.text("country").len() == 2 { "&country_gl=${c.text("country").lower()}" } else { "" }}" }
     as_it_is(c.ask(Question { path, price: .Some(0.02), keep: 30 * DAY_MS, why: "Brand of ${if site.len() > 0 { site } else { c.text("name") }}" })?)
 }
 
 pub fn tool_style(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
     let site = bare_site(if c.text("domain").len() > 0 { c.text("domain") } else { c.text("directUrl") })
     if site.len() == 0 { fail no("Give a domain or a directUrl.") }
-    as_it_is(c.ask(Question { path: "contextdev/brand/styleguide?domain=${encode(site)}", price: .Some(0.02), keep: 30 * DAY_MS, why: "Style of $site" })?)
+    as_it_is(c.ask(Question { path: "contextdev.brand.styleguide?domain=${encode(site)}", price: .Some(0.02), keep: 30 * DAY_MS, why: "Style of $site" })?)
 }
 
 /// The fields of a body for one of treg's own routes. Empty ones are left out.

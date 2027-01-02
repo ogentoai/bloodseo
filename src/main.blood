@@ -263,12 +263,13 @@ priv fn fetch_letters(j: Job, stop: std.sync.Atomic<bool>) -> Left needs { Vault
     let .Some(p) = project(j.project) else { return .Done }
     let key = if j.note.len() > 0 { j.note } else { place_key(map_plan(p)) }
     let r: Result<bool, NoAnswer> = try {
+        let cost: f64 = 0.0
         if j.kind == "reviews" {
-            let rows = fetch_reviews(key, p.market.json(), REVIEWS_AT_ONCE, "newest", false, "${j.id}", 3 * HOUR_MS, stop)?
+            let rows = fetch_reviews(key, p.market.json(), REVIEWS_AT_ONCE, "newest", false, "${j.id}", 3 * HOUR_MS, stop, mut cost)?
             if rows is .Some(all) { Vault.write(p.file("maps/reviews.json"), std.json.encode(Fetch<Review> { at: now_ms(), rows: all.clone() })) ?? () }
             rows is .Some(_)
         } else {
-            let rows = fetch_posts(key, p.market.json(), 20, "${j.id}", 3 * HOUR_MS, stop)?
+            let rows = fetch_posts(key, p.market.json(), 20, "${j.id}", 3 * HOUR_MS, stop, mut cost)?
             if rows is .Some(all) { Vault.write(p.file("maps/posts.json"), std.json.encode(Fetch<Posted> { at: now_ms(), rows: all.clone() })) ?? () }
             rows is .Some(_)
         }

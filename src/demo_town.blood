@@ -38,6 +38,11 @@ pub fn town_seen(word: str, lat: f64, lng: f64, day: i64) -> str {
     std.text.join([town_json(list[k].1, k + 1) for k in 0..list.len()], ",")
 }
 
+priv fn town_named(key: str) -> Vec<u64> {
+    let k = key.lower()
+    [i for i in 0..TOWN.len() if k.len() > 2 && (TOWN[i].0.lower().contains(k) || k.contains(TOWN[i].0.lower()))]
+}
+
 priv fn town_find(key: str) -> u64 {
     for i in 0..TOWN.len() { if key == "cid:${10_004_270 + i}" || key == "place_id:demo_$i" || TOWN[i].0.lower().contains(key.lower()) || key.lower().contains(TOWN[i].0.lower()) { return i } }
     0
@@ -66,6 +71,8 @@ pub fn town_answer(path: str, j: Json, now: i64) -> Option<(str, u64)> {
     let day = floor_div(now, DAY_MS)
     match path {
         "business_data/google/my_business_info/live" => .Some(("[{\"items\":[${town_json(town_find(key), 1)}]}]", 1))
+        // Without a point on the map, somebody looks for a business by its name.
+        "serp/google/maps/live/advanced" if j.text(0, "0.location_coordinate").len() == 0 && town_named(key).len() > 0 => .Some(("[{\"items\":[${std.text.join([town_json(i, 1) for i in town_named(key)], ",")}]}]", 1))
         "serp/google/maps/live/advanced" => .Some(("[{\"items\":[${town_seen(key, spot_of(j, 0), spot_of(j, 1), day)}]}]", 1))
         "business_data/google/questions_and_answers/live" => .Some(("[{\"items\":[{\"question_text\":\"Do you deliver to castles?\",\"timestamp\":\"${iso_time(now - 40 * DAY_MS)}\",\"items\":[{\"answer_text\":\"Yes, up to the gate. The last part is yours.\"}]},{\"question_text\":\"Is your garlic fresh in winter?\",\"timestamp\":\"${iso_time(now - 90 * DAY_MS)}\",\"items\":[{\"answer_text\":\"It is. We keep it warm and dry.\"},{\"answer_text\":\"Bought some in January, and it was strong.\"}]}],\"items_without_answers\":[{\"question_text\":\"Can I bring back a stake that I used once?\",\"timestamp\":\"${iso_time(now - 12 * DAY_MS)}\",\"items\":null}]}]", 3))
         "business_data/business_listings/search/live" => {

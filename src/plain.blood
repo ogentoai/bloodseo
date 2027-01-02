@@ -1,0 +1,156 @@
+/// Addresses and answers the way people read them, without what Google and AI engines put in between and behind them.
+namespace bloodseo
+
+/// What websites and engines put behind an address, to see where somebody came from.
+const TRACES: [str; 5] = ["srsltid=", "utm_", "gclid=", "fbclid=", "gad_source="]
+
+/// An address without such traces, and without the words that a browser should light up on the page. The same page is the
+/// same address then, whoever names it.
+pub fn clean_address(url: str) -> str {
+    if is_veiled(url) { return url.clone() }
+    let lit: Option<u64> = try url.find(":~:")
+    let s = if lit is .Some(i) { url[0..i].clone() } else { url.clone() }
+    if lit is .Some(_) && s.ends_with("#") { s = s[0..s.len() - 1].clone() }
+    let mark: Option<u64> = try s.find("?")
+    let .Some(q) = mark else { return s }
+    let hash: Option<u64> = try s.find_from("#", q)
+    let end = hash ?? s.len()
+    let keep: Vec<str> = []
+    let asked = s[q + 1..end].clone()
+    for part in asked.split("&") {
+        let p = part.clone()
+        if p.len() > 0 && !TRACES.any({ t => p.starts_with(t) }) { keep.push(p) }
+    }
+    "${s[0..q]}${if keep.len() > 0 { "?${std.text.join(keep, "&")}" } else { "" }}${s[end..]}"
+}
+
+/// Whether an address is one of Google's own that leads to another page, and doesn't say which. A browser gets there, and
+/// a program doesn't.
+pub fn is_veiled(url: str) -> bool { url.contains("google.com/goto") || url.contains("google.com/url?") }
+
+/// A page of Google itself: results, a product, or an address that it hides. Nobody wrote anything there.
+pub fn is_googles(url: str) -> bool { bare_site(url).starts_with("google.") && ["/search", "/goto", "/url?", "/aclk", "/shopping"].any({ p => path_of(url).starts_with(p) }) }
+
+/// How many hidden addresses fit in one question, and what that costs.
+pub const VEILS: u64 = 100
+pub const VEIL_PRICE: f64 = 0.001
+
+/// Which pages are behind the addresses that Google hides. DataForSEO opens them all, which mostly takes less than a minute.
+pub fn unveil_question(urls: Vec<str>) -> Question {
+    Question { path: "dataforseo/appendix/goto_url_converter", price: .Some(VEIL_PRICE), keep: 30 * DAY_MS, secs: 185, why: "Addresses that Google hides", body: "[{\"goto_urls\":${words_json(urls)}}]" }
+}
+
+/// The hidden addresses in an answer with the pages behind them. Those that didn't open are left out.
+pub fn read_unveiled(j: Json) -> Vec<(str, str)> { [(j.text(i, "goto"), clean_address(j.text(i, "url"))) for i in j.items(0, "tasks.0.result") if j.text(i, "url").len() > 0] }
+
+/// An answer of an AI as people see it. It comes with pictures, with a link to Google for every product, with names that
+/// are there twice, with marks for a browser, and with numbers of sources that are in no list.
+pub fn neat(text: str) -> str {
+    let s = text.replace("` [Highlight start] ", "").replace(" [Highlight end] `", "").replace("[Highlight start]", "").replace("[Highlight end]", "")
+    let n = s.len()
+    let out = ""
+    let open: Vec<u64> = []
+    // What is before `at` is in `out` already.
+    let (at, i): (u64, u64) = (0, 0)
+    while i < n {
+        let c = std.text.byte(s, i)
+        if c == '\\' && i + 1 < n && is_sign(std.text.byte(s, i + 1)) {
+            // `\$` is a dollar, and `\[` doesn't start a link.
+            out.push(s[at..i])
+            at = i + 1
+            i += 2
+            continue
+        }
+        if c == '[' {
+            out.push(s[at..i])
+            open.push(out.len())
+            at = i
+        } else if c == ']' && open.len() > 0 {
+            let from = open.pop() ?? 0
+            let end = if i + 1 < n && std.text.byte(s, i + 1) == '(' { end_of_address(s, i + 2) } else { n }
+            if end < n && s[i + 2..end].starts_with("http") {
+                out.push(s[at..i])
+                let words = out[from + 1..].clone()
+                // A title can come after the address, with a space in between.
+                let to = s[i + 2..end].clone()
+                out = out[0..from].clone()
+                // Behind a `!` is a picture.
+                if out.ends_with("!") { out = out[0..out.len() - 1].clone() } else { add_link(mut out, words, to.split(" ")[0].clone()) }
+                i = end
+                at = end + 1
+            }
+        } else if c == 226 && i + 2 < n && std.text.byte(s, i + 1) == 129 && std.text.byte(s, i + 2) == 160 {
+            // A sign that nobody sees, and then the name of a source and how many more there are: `Serious Eats +3`. The links
+            // to them come right after that.
+            out.push(s[at..i])
+            let stop = i + 3
+            while stop < n && std.text.byte(s, stop) != '\n' && std.text.byte(s, stop) != '[' { stop += 1 }
+            at = if stop - i < 160 { stop } else { i + 3 }
+            i = at
+            continue
+        }
+        i += 1
+    }
+    out.push(s[at..])
+    let lines: Vec<str> = []
+    for raw in html.decode_entities(out).replace("\r", "").split("\n") {
+        let line = tidy(raw)
+        for (a, b) in [(" ,", ","), (") .", ")."), (") :", "):"), (" )", ")"), ("** :", "**:")] { line = line.replace(a, b) }
+        if line == "---" { line = "" }
+        if line.len() == 0 && (lines.len() == 0 || lines[lines.len() - 1].len() == 0) { continue }
+        lines.push("${if line.len() > 0 { " ".repeat(raw.len() - raw.trim_start().len()) } else { "" }}$line")
+    }
+    std.text.join(lines, "\n").trim_end().clone()
+}
+
+/// A sign that somebody puts a `\` before, so that it is only a sign.
+priv fn is_sign(b: u8) -> bool { (b >= 33 && b <= 47) || (b >= 58 && b <= 64) || (b >= 91 && b <= 96) || (b >= 123 && b <= 126) }
+
+/// The place of the `)` after an address, which can have such signs itself, or the end of the text if there is none.
+priv fn end_of_address(s: str, from: u64) -> u64 {
+    let deep: u64 = 0
+    for i in from..s.len() {
+        match std.text.byte(s, i) {
+            '\n' => return s.len()
+            '(' => deep += 1
+            ')' => if deep == 0 { return i } else { deep -= 1 }
+            _ => {}
+        }
+    }
+    s.len()
+}
+
+priv fn add_link(mut out: str, words: str, url: str) {
+    let w = tidy(words)
+    let to = clean_address(url)
+    let number = w.len() > 2 && w.starts_with("[") && w.ends_with("]") && std.bytes.of_str(w[1..w.len() - 1]).all({ b => std.text.is_ascii_digit(b) })
+    if is_googles(to) {
+        // There is nothing to read behind it, so only the words stay.
+        if !number && !out.ends_with(w) { out.push(w) }
+    } else if number {
+        // The name of a source says more than its number.
+        let link = " [${bare_site(to)}]($to)"
+        if !out.ends_with(link) { out.push(link) }
+    } else if w.len() > 0 {
+        // Google writes the name of a shop once as text, and right after that as a link.
+        if out.ends_with(w) { out = out[0..out.len() - w.len()].clone() }
+        out.push("[$w]($to)")
+    }
+}
+
+test "the same page is the same address" {
+    assert clean_address("https://a.example/all?srsltid=AY6E96&size=2&utm_source=chatgpt.com#top") == "https://a.example/all?size=2#top" && clean_address("https://a.example/all?utm_campaign=x&utm_medium=feed") == "https://a.example/all"
+    assert clean_address("https://a.example/all#:~:text=Get%20a%20free,bag.") == "https://a.example/all" && clean_address("https://a.example/all#faq:~:text=x") == "https://a.example/all#faq" && clean_address("https://a.example/") == "https://a.example/"
+    let hidden = "https://google.com/goto?url=CAES_x-1&gsessionid=7&utm_x=1"
+    assert is_veiled(hidden) && clean_address(hidden) == hidden && is_googles(hidden) && is_googles("https://www.google.com/searchviewer/10?svid=C") && is_googles("https://www.google.co.uk/search?q=x") && !is_googles("https://support.google.com/search") && !is_googles("https://www.google.com/chrome/") && !is_googles("https://notgoogle.com/search")
+    let j = Json.read(r#"{"tasks":[{"result":[{"goto":"https://google.com/goto?url=a","url":"https://a.example/x?srsltid=1"},{"goto":"https://google.com/goto?url=b","url":null}]}]}"#) ?? Json {}
+    assert read_unveiled(j) == [("https://google.com/goto?url=a", "https://a.example/x")] && dollars(unveil_question(["https://google.com/goto?url=a"]).cost()) == "$$0.0010"
+}
+
+test "an answer as people see it" {
+    let google = "![A kettle](https://pictures.example/i/1:17)\nThe  [Highlight start] **[Hario V60](https://www.google.com/search?ibp=oshop&prds=pvt:hg&q=product)** (Size 02) [Highlight end] is the best, from Oslo Coffee[Oslo Coffee](https://google.com/goto?url=CAES) , (and Bo[Bo](https://bo.example) ) and Verve[Verve](https://verve.example/?srsltid=1) .\u{2060}The Coffee Chronicler +4[[1]](https://a.example/best)[[2]](https://a.example/best)[[3]](https://www.google.com/search?q=product)\n\n\n\n---\n\n[![Hario V60](https://pictures.example/i/2)\nHario V60 | $$29.00 | Espresso Parts&amp; more | 4.9(3.1K)](https://www.google.com/search?ibp=oshop) \n\n- **Roast date** : soon\n  - deeper"
+    assert neat(google) == "The **Hario V60** (Size 02) is the best, from Oslo Coffee, (and [Bo](https://bo.example)) and [Verve](https://verve.example/). [a.example](https://a.example/best)\n\nHario V60 | $$29.00 | Espresso Parts& more | 4.9(3.1K)\n\n- **Roast date**: soon\n  - deeper"
+    assert neat("through ` [Highlight start] shops and subscriptions [Highlight end] ` (best)") == "through shops and subscriptions (best)"
+    assert neat("**1\\. Trade**\n\n\\$$16–22 a bag, \\[no link\\](https://a.example) [Shop](https://a.example/a_(b)?utm_source=chatgpt.com) [1][2] C:\\new") == "**1. Trade**\n\n$$16–22 a bag, [no link](https://a.example) [Shop](https://a.example/a_(b)) [1][2] C:\\new"
+    assert neat("It fits.[b.example](https://b.example/blog#:~:text=We%20all%20want,%28Bean%20Box%29.) Yes") == "It fits.[b.example](https://b.example/blog) Yes" && neat("") == "" && neat("[a](http") == "[a](http" && neat("café ☕ [") == "café ☕ ["
+}

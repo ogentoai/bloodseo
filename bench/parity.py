@@ -162,6 +162,8 @@ try:
         r = ok('export_ai_visibility_data', '7 answers', 'nextCursor: 12', format='json', includeHistory=True, cursor='5', limit=7); want('a part of the file', len(json.load(jar.open(re.search(r'http\S+', r)[0]))) == 7)
         # Google Maps
         ok('get_business_profile', 'rating: 4.8', businessName='Van Helsing Supplies', near=near); ok('get_business_reviews', 'Mina H.', businessName='Van Helsing Supplies'); ok('get_business_updates', 'hawthorn', businessName='Van Helsing Supplies'); ok('get_google_business_questions', 'castles', businessName='Van Helsing Supplies', near=near)
+        ok('save_ai_visibility_tracker', 'Is oak enough?', prompts=['Is oak enough?']); no('save_ai_visibility_tracker', 'as text', prompts=[{'topic': 'Oak'}])
+        want('a question again is free', call('explore_prompt', prompt='Where can I buy a good wooden stake?', models=['claude'], **p)[0].endswith('This was asked before, so it was free.'))
         ok('search_local_businesses', 'Hardware', near=near, categories=['hardware_store']); ok('get_local_serp_results', 'Van Helsing', keyword='vampire hunting shop', near={**near, 'zoom': 14}); ok('list_business_categories', 'hardware_store', query='hardware')
         ok('get_local_rank_grid', 'inTop3', keyword='holy water', target={'name': 'Van Helsing Supplies'}, center=near, gridSize=3, spacingKm=1); ok('get_local_rank_tracker', 'vampire hunting shop'); ok('get_local_rank_tracker', 'use offset 1', trackerId=str(P), limit=1); no('get_local_rank_tracker', 'no local tracker', trackerId='99')
 
@@ -215,6 +217,10 @@ try:
         r = send('/ai?tab=set', ok=0, do='save', prompts='One?\nTwo?', mind=['chatgpt', 'claude'], country=2826, lang='en', every='daily'); want('questions on a schedule', 'a month. Press' in r and len(plan()['prompts']) == was and '>One?\nTwo?</textarea>' in r)
         r = send('/ai?tab=set', do='suggest', prompts='One?', mind=['chatgpt'], country=2826, lang='en', every='manual'); want('ideas come after what was typed', re.search(r'>One\?\n[^<]+\?', r) and len(plan()['prompts']) == was)
         want('the map on a schedule', 'a month. Press' in send('/local?tab=set', ok=0, do='set', words='garlic\nholy water', size=7, km=1, device='mobile', every='weekly'))
+        # One name with more than one shop, and a business that is chosen from the list
+        was = json.load(open(f'{folder}/p{P}/maps.json')); r = send('/local', do='find', name='Whitby'); want('which one is it', 'Which one is it?' in r and r.count('>This one<') == 2 and json.load(open(f'{folder}/p{P}/maps.json')) == was, r[:200])
+        r = send('/local', ok=0, do='pick', name='Whitby', cid='10004273'); want('it is this one', '<h1>Whitby Abbey Gifts</h1>' in r and not json.load(open(f'{folder}/p{P}/maps.json'))['words']); want('nobody chose that one', 'Look for the name again' in send('/local', ok=0, do='pick', name='Whitby', cid='7'))
+        send('/local', do='find', name='Van Helsing Supplies, Whitby'); now = json.load(open(f'{folder}/p{P}/maps.json')); want('one name, one shop', now['place']['cid'] == was['place']['cid'] and 'That costs $0.0020' in send('/local', ok=0, do='find', name='Somebody else'), now['place'])
         want('a speed test', 'That costs $0.050.' in send('/audit?new=1', ok=0, url=home + '/shop', most=50, speed=5))
         send('/saved', do='type', words='amber\nbirch', tags='wood', country=2826, lang='en'); send('/saved', do='type', words='cedar', tags='tree', country=2352, lang='is')
         r = jar.open(f'{home}/{P}/saved?tag=wood').read().decode(); want('the numbers of one tag', 'Ask the numbers of 2<' in r and stood(r, 'oknumbers') == .01224)

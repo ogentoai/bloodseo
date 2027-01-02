@@ -205,7 +205,6 @@ pub fn tool_research(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, s
     let out = ""
     let seeds = c.a.items(0, "seeds")
     if seeds.len() == 0 { fail no("Give at least one seed.") }
-    c.paid = true
     for k in 0..std.num.min(seeds.len(), 5) {
         let i = seeds[k]
         let seed = plain_word(if c.a.kind(i, "") == .Text { c.a.text(i, "") } else { c.a.text(i, "seed") })
@@ -218,6 +217,7 @@ pub fn tool_research(mut c: Call) -> str needs { Vault, Source, std.sys.Clock, s
             } else {
                 let (list, cost) = ask_ideas(seed, m, limit, false, IdeaWish { variants: c.yes("groupKeywords", false), clicks: c.yes("includeClickstreamData", false) })?
                 c.cost += cost
+                if cost == 0.0 { c.known = true }
                 list
             }
         }
@@ -334,9 +334,10 @@ pub fn tool_metrics(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } f
 
 pub fn tool_serp(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
     let depth = std.num.clamp((c.count("depth", 10) + 9) / 10 * 10, 10, 100)
-    let out = ""
     let list = c.a.items(0, "queries")
     if list.len() == 0 { fail no("Give at least one keyword.") }
+    // What was asked, what came, or why nothing did.
+    let parts: Vec<(str, Vec<Hit>, str)> = []
     for k in 0..std.num.min(list.len(), 10) {
         let i = list[k]
         let plain = c.a.kind(i, "") == .Text
@@ -348,27 +349,47 @@ pub fn tool_serp(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fail
             m.place = c.a.text(i, "locationName")
         }
         let device = if !plain && c.a.text(i, "device") == "mobile" { "mobile" } else { "desktop" }
-        let q = search_question(word, m, device, depth)
-        if c.yes("finalUrls", false) {
-            // Google hides some addresses behind its own. Opening them all takes up to three minutes.
-            q.body = q.body.replace("\"load_async_ai_overview\":true", "\"load_async_ai_overview\":true,\"resolve_goto_urls\":true")
-            q.secs = 200
-        }
-        let r: Result<Json, NoAnswer> = try c.ask(q)
-        out.push("${if k > 0 { "\n\n" } else { "" }}## $word, ${m.name()}, $device\n")
+        let r: Result<Json, NoAnswer> = try c.ask(search_question(word, m, device, depth))
+        let name = "$word, ${m.name()}, $device"
         match r {
-            .Err(e) => out.push("This one didn't work: ${e.say()}")
-            .Ok(j) => {
-                let rows: Vec<Vec<str>> = []
-                let other = ""
-                for h in read_hits(j) {
-                    if h.kind == "organic" { rows.push(["${h.place}", h.title.clone(), h.url.clone(), h.site.clone(), clip(h.text, 200)]) } else if h.kind == "ai_overview" { other.push("\nAI overview: ${clip(h.text, 1200)}\nIts sources: ${std.text.join(h.more, ", ")}") } else if h.kind == "people_also_ask" { other.push("\nPeople also ask: ${std.text.join(h.more, " / ")}") } else if h.kind == "related_searches" { other.push("\nRelated searches: ${std.text.join(h.more, ", ")}") } else if h.kind != "people_also_search" { other.push("\nAlso on the page, in place ${h.spot}: ${extra_name(h.kind)}${if h.title.len() > 0 { " (${clip(h.title, 80)})" } else { "" }}") }
-                }
-                out.push("${sheet("position | title | url | domain | description", rows)}$other")
-            }
+            .Err(e) => parts.push((name, [], e.say()))
+            .Ok(j) => parts.push((name, read_hits(j), ""))
         }
     }
-    out
+    // Google hides the addresses behind its own. Opening them takes a while, so only for who asks for that.
+    let hidden: Vec<str> = []
+    for p in parts { for h in p.1 {
+        if h.kind == "organic" { hidden.push(h.url.clone()) }
+        if h.kind == "ai_overview" { for u in h.more { hidden.push(u.clone()) } }
+    } }
+    let real = if c.yes("finalUrls", false) { c.unveil(hidden) } else { Map.new() }
+    let left = hidden.count({ u => is_veiled(u) && !real.contains(u) })
+    let out = std.text.join(["## ${p.0}\n${if p.2.len() > 0 { "This one didn't work: ${p.2}" } else { results_sheet(p.1, real) }}" for p in parts], "\n\n")
+    if left == 0 { out } else if c.yes("finalUrls", false) { "$out\n\n${count_of(left, "address", "addresses")} that Google hides didn't open." } else { "$out\n\nGoogle hides ${count_of(left, "address", "addresses")} here and shows only where they begin. The same call with finalUrls: true opens them, for $$0.001 for every 100 and in about a minute." }
+}
+
+/// A page with results for an agent. `real` has the pages behind addresses that Google hides.
+priv fn results_sheet(hits: Vec<Hit>, real: Map<str, str>) -> str {
+    let rows: Vec<Vec<str>> = []
+    let other = ""
+    for h in hits {
+        match h.kind {
+            "organic" => {
+                // What Google shows in place of a hidden address says more than that address itself.
+                let at = real.get_cloned(h.url) ?? if h.crumb.len() > 0 { h.crumb.clone() } else { h.url.clone() }
+                rows.push(["${h.place}", h.title.clone(), at, if h.site.len() > 0 { h.site.clone() } else { bare_site(real.get_cloned(h.url) ?? "") }, clip(h.text, 200)])
+            }
+            "ai_overview" => {
+                let from: Vec<str> = [real.get_cloned(h.more[i]) ?? if is_veiled(h.more[i]) { h.names[i].clone() } else { h.more[i].clone() } for i in 0..h.more.len()]
+                other.push("\nAI overview: ${clip(h.text, 1200)}\nIts sources: ${std.text.join(from, ", ")}")
+            }
+            "people_also_ask" => other.push("\nPeople also ask: ${std.text.join(h.more, " / ")}")
+            "related_searches" => other.push("\nRelated searches: ${std.text.join(h.more, ", ")}")
+            "people_also_search" => {}
+            _ => other.push("\nAlso on the page, in place ${h.spot}: ${extra_name(h.kind)}${if h.title.len() > 0 { " (${clip(h.title, 80)})" } else { "" }}")
+        }
+    }
+    "${sheet("position | title | url | domain | description", rows)}$other"
 }
 
 /// The cities and regions of a country with some letters in their name, the shortest name first: its name for Google, what
@@ -457,7 +478,7 @@ pub fn tool_serp_competitors(mut c: Call) -> str needs { Vault, Source, std.sys.
         let (x, y) = match by { "traffic_estimate" => (a.4, b.4), "avg_position" => (b.3, a.3), "keyword_count" => (a.2, b.2), _ => (a.1, b.1) }
         if x > y { .Less } else if x < y { .Greater } else { .Equal }
     })
-    sheet("domain | visibility | keywordCount | avgPosition | trafficEstimate", [[x.0.clone(), digits(x.1, 3), show_num(x.2), digits(x.3, 1), show_num(x.4.round())] for x in list])
+    sheet("domain | visibility | keywordCount | avgPosition | trafficEstimate", [[bare_site(x.0), digits(x.1, 3), show_num(x.2), digits(x.3, 1), show_num(x.4.round())] for x in list])
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -518,7 +539,7 @@ pub fn tool_link_list(mut c: Call) -> str needs { Vault, Source, std.sys.Clock }
     q.body = q.body.replace("\"order_by\":[\"rank,desc\"]", "\"order_by\":[\"$order,${if c.text("sortOrder") == "asc" { "asc" } else { "desc" }}\"]")
     let r = read_link_list(c.ask(q)?)
     let more = from + r.rows.len() < r.total
-    "target: ${if a.page.len() > 0 { a.page } else { a.name() }}, scope: ${a.scope}. ${with_commas(r.total)} backlinks fit. backlinks.hasMore: $more${if more { ", cursor: ${from + r.rows.len()}" } else { "" }}\n${sheet("domainFrom | urlFrom | title | anchor | urlTo | rank | spamScore | dofollow | broken | new | lost | firstSeen", [[l.site.clone(), l.from.clone(), clip(l.title, 90), clip(l.anchor, 90), l.to.clone(), show_num(l.rank), show_num(l.spam), "${l.follow}", "${l.broken}", "${l.fresh}", "${l.lost}", day_of(l.first)] for l in r.rows])}"
+    "target: ${if a.page.len() > 0 { a.page } else { a.name() }}, scope: ${a.scope}. ${with_commas(r.total)} backlinks fit. backlinks.hasMore: $more${if more { ", cursor: ${from + r.rows.len()}" } else { "" }}\n${sheet("domainFrom | urlFrom | title | anchor | urlTo | linkAuthority | pageAuthority | domainRank | spamScore | dofollow | broken | new | lost | firstSeen", [[l.site.clone(), l.from.clone(), clip(l.title, 90), clip(l.anchor, 90), l.to.clone(), show_num(l.rank), show_num(l.page_rank), show_num(l.site_rank), show_num(l.spam), "${l.follow}", "${l.broken}", "${l.fresh}", "${l.lost}", day_of(l.first)] for l in r.rows])}"
 }
 
 const LINK_FILTERS: [(str, str, str); 8] = [

@@ -62,6 +62,14 @@ pub fn map_question(word: str, lat: f64, lng: f64, zoom: u64, m: Market, phone: 
     Question { path: "dataforseo/serp/google/maps/live/advanced", keep: DAY_MS, why: "Google Maps for “${clip(word, 60)}”", body: map_body(word, lat, lng, zoom, m, phone, depth) }
 }
 
+/// Businesses with a name, from Google Maps in a whole country. One name can have many shops.
+pub fn named_question(name: str, m: Market) -> Question {
+    let q = map_question(name, 0.0, 0.0, 0, m, false, 20)
+    q.keep = 7 * DAY_MS
+    q.why = "Google Maps: ${clip(name, 60)}"
+    q
+}
+
 priv fn map_body(word: str, lat: f64, lng: f64, zoom: u64, m: Market, phone: bool, depth: u64) -> str {
     let place = if lat != 0.0 || lng != 0.0 { "\"location_coordinate\":\"${digits(lat, 6)},${digits(lng, 6)},${zoom}z\",\"language_code\":${std.json.encode(m.lang)}" } else { m.json() }
     "[{\"keyword\":${std.json.encode(coded(tidy(word)))},$place,\"device\":\"${if phone { "mobile" } else { "desktop" }}\",\"depth\":$depth,\"search_places\":false}]"
@@ -228,8 +236,11 @@ pub struct Review {
     pub from: str = ""
 }
 
+/// Google leaves the line breaks of a web page in some of them.
+priv fn no_breaks(s: str) -> str { s.replace("<br>", "\n").replace("<br/>", "\n").replace("<br />", "\n").trim().clone() }
+
 pub fn read_reviews(j: Json) -> Vec<Review> {
-    [Review { who: j.text(i, "profile_name"), stars: j.num(i, "rating.value"), text: j.text(i, "review_text"), at: j.text(i, "timestamp"), ago: j.text(i, "time_ago"), back: j.text(i, "owner_answer"), url: j.text(i, "review_url"), from: j.text(i, "source") } for i in j.items(0, "$RESULT.items")]
+    [Review { who: j.text(i, "profile_name"), stars: j.num(i, "rating.value"), text: no_breaks(j.text(i, "review_text")), at: j.text(i, "timestamp"), ago: j.text(i, "time_ago"), back: no_breaks(j.text(i, "owner_answer")), url: j.text(i, "review_url"), from: j.text(i, "source") } for i in j.items(0, "$RESULT.items")]
 }
 
 /// A question on Google Maps with its answers, or a post of the business itself.
@@ -259,21 +270,23 @@ pub fn posts_price(n: u64) -> f64 { (0.0015 + ((n + 9) / 10).to_f64() * 0.00075)
 pub struct Fetch<T> { pub at: i64 = 0, pub rows: Vec<T> = [] }
 
 /// Asks for reviews and waits for them, mostly less than a minute. Nothing means that they aren't there yet. Whoever asks
-/// the same again gets them without paying again.
-pub fn fetch_reviews(key: str, place: str, n: u64, order: str, everywhere: bool, salt: str, wait: i64, stop: std.sync.Atomic<bool>) -> Option<Vec<Review>> needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
+/// the same again gets them without paying again. `cost` is what was paid now.
+pub fn fetch_reviews(key: str, place: str, n: u64, order: str, everywhere: bool, salt: str, wait: i64, stop: std.sync.Atomic<bool>, mut cost: f64) -> Option<Vec<Review>> needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
     let depth = (std.num.clamp(n, 10, 200) + 9) / 10 * 10
     // Google also shows reviews of other websites. Asking for those costs twice as much, and they come in one order.
     let base = if everywhere { "business_data/google/extended_reviews" } else { "business_data/google/reviews" }
     let sort = if everywhere { "" } else { ",\"sort_by\":\"$order\"" }
     let got = from_queue(base, ["{\"keyword\":${std.json.encode(coded(key))},$place,\"depth\":$depth$sort,\"priority\":2}"], reviews_price(depth) * (if everywhere { 4.0 } else { 2.0 }), "Reviews of ${clip(key, 60)}", salt, wait, stop)?
+    cost += got.cost
     if !got.whole { return .None }
     let .Some(j) = got.all[0] else { fail NoAnswer.Refused { why: "Google didn't give the reviews. Look whether the business is the right one, and try again." } }
     .Some(read_reviews(j))
 }
 
-pub fn fetch_posts(key: str, place: str, n: u64, salt: str, wait: i64, stop: std.sync.Atomic<bool>) -> Option<Vec<Posted>> needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
+pub fn fetch_posts(key: str, place: str, n: u64, salt: str, wait: i64, stop: std.sync.Atomic<bool>, mut cost: f64) -> Option<Vec<Posted>> needs { Vault, Source, std.sys.Clock, std.tasks.Tasks } fails { NoAnswer } {
     let depth = (std.num.clamp(n, 10, 100) + 9) / 10 * 10
     let got = from_queue("business_data/google/my_business_updates", ["{\"keyword\":${std.json.encode(coded(key))},$place,\"depth\":$depth,\"priority\":2}"], posts_price(depth), "Posts of ${clip(key, 60)}", salt, wait, stop)?
+    cost += got.cost
     if !got.whole { return .None }
     let .Some(j) = got.all[0] else { fail NoAnswer.Refused { why: "Google didn't give the posts. Look whether the business is the right one, and try again." } }
     .Some(read_posts(j))

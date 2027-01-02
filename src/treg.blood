@@ -16,7 +16,8 @@ pub struct Question {
     pub rows: u64 = 0
     /// What it costs, if it isn't in the list of prices.
     pub price: Option<f64> = .None
-    /// What it may cost when it costs more than usual. So much is put aside for the limit of a day, until the bill is there.
+    /// What it may cost when it costs more than usual. So much is put aside for the limit of a day, until the bill is there,
+    /// and treg may hold so much too.
     pub most: f64 = 0.0
     /// How long an answer stays good.
     pub keep: i64 = 604_800_000
@@ -127,7 +128,7 @@ const PRICES: [(str, f64, f64); 34] = [
     ("ai_optimization/chat_gpt/llm_scraper/live/advanced", 0.004, 0.0),
     ("ai_optimization/gemini/llm_scraper/live/advanced", 0.004, 0.0),
     ("ai_optimization/perplexity/llm_responses/live", 0.007, 0.0),
-    ("ai_optimization/claude/llm_responses/live", 0.03, 0.0),
+    ("ai_optimization/claude/llm_responses/live", 0.05, 0.0),
     ("business_data/google/my_business_info/live", 0.0054, 0.0),
     ("business_data/google/questions_and_answers/live", 0.0054, 0.0),
     ("business_data/business_listings/search/live", 0.012, 0.00036),
@@ -318,7 +319,7 @@ pub fn ask(q: Question) -> Answered needs { Vault, Source, std.sys.Clock } fails
         }
     }
     // The price can be a little off, so there is some room. treg refuses what costs more than this.
-    let got: Result<Fetched, NoAnswer> = try Source.fetch(q.path, q.body, price * 1.5 + 0.002, q.secs, label)
+    let got: Result<Fetched, NoAnswer> = try Source.fetch(q.path, q.body, std.f64.max(price * 1.5 + 0.002, q.most), q.secs, label)
     let f = match got {
         .Ok(x) => x
         .Err(NoAnswer.Broken { why, sent }) => {
