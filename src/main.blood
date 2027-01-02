@@ -1,6 +1,6 @@
 namespace bloodseo
 
-pub const VERSION: str = "0.1.1"
+pub const VERSION: str = "0.1.2"
 pub const PORT: u64 = 7778
 
 const HELP: str = "Blood SEO finds out what people search for, where you stand, and what is wrong with your website.
@@ -213,6 +213,7 @@ priv fn keep_time(stop: std.sync.Atomic<bool>) needs { Vault, Source, std.sys.Cl
     let n: u64 = 0
     while !stop.load(.Relaxed) {
         if n % 20 == 0 { start_what_is_due(now_ms()) }
+        if n % 5 == 3 { settle(now_ms()) }
         if n % 3600 == 0 { throw_away(now_ms()) }
         n += 1
         std.tasks.sleep(std.time.millis(1000)) ?? return

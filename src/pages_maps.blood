@@ -279,18 +279,21 @@ priv fn talk_part(v: View, plan: MapPlan) -> str needs { Vault } {
     out
 }
 
-priv fn profile_part(v: View, plan: MapPlan) -> str {
+priv fn profile_part(v: View, plan: MapPlan) -> str needs { Vault } {
     let s = plan.place.clone()
+    // The map itself doesn't say whether there is a description. Only the whole profile does.
+    let whole = s.about.len() > 0 || known(business_question(place_key(plan), v.p.market.json())) is .Some(_)
     // What a full profile has, and whether this one does.
     let checks: Vec<(str, bool, str)> = [
         ("Yours", s.claimed, "Claim it at google.com/business, so that nobody else can change it."), ("A website", s.url.len() > 0, "Add the address of your website."), ("A phone number", s.phone.len() > 0, "Add a number that somebody answers."),
         ("Opening hours", s.hours.len() == 7, "Add the hours for every day."), ("What it is", s.category.len() > 0 && s.more.len() > 0, "Choose the category that fits best, and a few more."), ("A description", s.about.len() > 0, "Write in 750 characters what you do and for whom."),
         ("10 photos or more", s.photos >= 10.0, "Add photos of the outside, the inside, and what you sell."), ("4.5 stars or more", (s.rating ?? 0.0) >= 4.5, "Answer the ones who weren't happy, and ask the ones who were for a review."),
     ]
+    if !whole { checks.retain({ c => c.0 != "A description" }) }
     let good = checks.count({ c => c.1 })
     let out = "<div class=\"pair\"><section><header><h2>How complete it is</h2><span class=\"soft\">$good of ${checks.len()}</span></header><table class=\"lab\"><tbody>${std.text.join(["<tr class=\"${if c.1 { "fine" } else { "hit" }}\"><td>${c.0}${if c.1 { "" } else { "<br><span class=\"soft\" style=\"font-weight:400\">${c.2}</span>" }}</td><td class=\"n\">${if c.1 { "Yes" } else { "No" }}</td></tr>" for c in checks], "")}</tbody></table></section>"
     let facts: Vec<(str, str)> = [("Name", s.name.clone()), ("Kind", if s.more.len() > 0 { "${s.category}, ${std.text.join(s.more, ", ")}" } else { s.category.clone() }), ("Address", s.address.clone()), ("Phone", s.phone.clone()), ("Website", s.url.clone()), ("Photos", show_num(s.photos)), ("Open", std.text.join(s.hours, "\n")), ("About", s.about.clone())]
-    out.push("<div class=\"stack\"><dl>${std.text.join(["<dt>${f.0}</dt><dd style=\"white-space:pre-line\">${esc(f.1)}</dd>" for f in facts if f.1.len() > 0], "")}</dl><form method=\"post\">${hidden("do", "profile")}${pay("Look again", map_cost("profile", plan))}</form></div></div>")
+    out.push("<div class=\"stack\"><dl>${std.text.join(["<dt>${f.0}</dt><dd style=\"white-space:pre-line\">${esc(f.1)}</dd>" for f in facts if f.1.len() > 0], "")}</dl><form method=\"post\">${hidden("do", "profile")}${pay(if whole { "Look again" } else { "Ask for the whole profile" }, map_cost("profile", plan))}</form></div></div>")
     let _ = v.demo
     out
 }

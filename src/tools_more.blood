@@ -627,7 +627,9 @@ pub fn tool_research_web(mut c: Call) -> str needs { Vault, Source, std.sys.Cloc
     let j = c.ask(Question { path: "dataforseo/ai_optimization/perplexity/llm_responses/live", price: .Some(if deep { 0.09 } else { 0.012 }), keep: 6 * HOUR_MS, secs: 170, why: "Research: ${clip(task, 60)}", body: "[{\"user_prompt\":${std.json.encode("$task$only$not$shape")},\"model_name\":\"${if deep { "sonar-reasoning-pro" } else { "sonar" }}\",\"web_search\":true,\"max_output_tokens\":${if deep { "4096" } else { "2048" }}}]" })?
     let s = read_said(mind("perplexity") ?? minds()[0].clone(), j)
     if s.text.len() == 0 { fail NoAnswer.Down { why: "There was no answer. Try again in a while." } }
-    "${s.text}\n\nsources:${std.text.join(["\n- ${x.url}${if x.title.len() > 0 { " (${x.title})" } else { "" }}" for x in s.cites], "")}"
+    // JSON is for a program, so that stays as it came.
+    let text = if c.has("jsonFormat") { std.text.join([std.text.join([j.text(x, "text") for x in j.items(i, "sections")], "") for i in j.items(0, "$RESULT.items") if j.text(i, "type") != "reasoning"], "\n") } else { s.text.clone() }
+    "$text\n\nsources:${std.text.join(["\n- ${x.url}${if x.title.len() > 0 { " (${x.title})" } else { "" }}" for x in s.cites], "")}"
 }
 
 pub fn tool_news(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {

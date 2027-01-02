@@ -119,7 +119,7 @@ try:
         n = len(treg('/books')['paid']); treg('/mode/lossy'); text, wrong = call('get_backlinks_overview', target='holywaterdirect.example', **p); treg('/mode/fine')
         text, wrong = call('get_backlinks_overview', target='holywaterdirect.example', **p); want('a lost answer', not wrong and 'referringDomains' in text, text); prints = collections.Counter(x['print'] for x in treg('/books')['paid'][n:]); want('it was paid once', prints and max(prints.values()) == 1, prints)
         # What people read when it can't be done
-        treg('/mode/poor'); text, wrong = call('get_domain_overview', domain='garlicworld.example', **p); want('no money', wrong and 'balance at treg is empty' in text, text)
+        treg('/mode/poor'); text, wrong = call('get_domain_overview', domain='garlicworld.example', **p); want('no money', wrong and 'not enough money left at treg' in text, text)
         treg('/mode/unconnected'); text, wrong = call('get_search_console_performance', startDate='2026-01-01', endDate='2026-01-07', **p); want('Google is not connected', wrong and 'treg.to/app#connections' in text, text)
         treg('/mode/gone'); t0 = time.time(); text, wrong = call('get_domain_overview', domain='batwatch.example', **p); want('treg is gone', wrong and "can't be reached" in text and time.time() - t0 < 15, text); want('the costs still open', page('/costs')[0] == 200)
         treg('/mode/fine'); text, wrong = call('get_domain_overview', domain='batwatch.example', **p); want('and there again', not wrong, text)
@@ -190,7 +190,14 @@ try:
         until('the reviews', lambda: os.path.exists(f'{folder}/p{P}/maps/reviews.json')); want('reviews', len(json.load(open(f'{folder}/p{P}/maps/reviews.json'))['rows']) > 5)
         want('one map and one time the reviews, although both buttons were pressed twice', [len(paid(x + '/task_post')) for x in ('maps', 'reviews')] == [1, 1], [len(paid(x + '/task_post')) for x in ('maps', 'reviews')])
 
-    until('no more jobs', lambda: not os.listdir(folder + '/todo')); secs = kill(signal.SIGTERM); want('it stops at once', secs < 4, secs)
+    until('no more jobs', lambda: not os.listdir(folder + '/todo'))
+    # What treg held and didn't take comes off the books. Mostly the program looks after a minute, and here right away
+    def settled():
+        f = folder + '/held.json'; held = json.load(open(f)) if os.path.exists(f) else []
+        if any(x['next'] for x in held): json.dump([{**x, 'next': 0} for x in held], open(f + '.new', 'w')); os.replace(f + '.new', f)
+        open_ = {x['id'] for x in treg('/books')['paid'] if x.get('settled') is False}
+        return all(x['id'] in open_ for x in held)
+    until('the books are settled', settled, 60); secs = kill(signal.SIGTERM); want('it stops at once', secs < 4, secs)
 
     # The books
     books = treg('/books'); theirs = sum(x['micro'] for x in books['paid'])

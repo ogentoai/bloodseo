@@ -57,7 +57,7 @@ This opens a made-up shop for vampire hunters, where you can press every button 
 
 It runs on Macs with Apple silicon and macOS 15, and on Linux with glibc 2.34, such as Ubuntu 22.04 and Debian 12, or newer. For a team or for checks at night, put it [on a server](docs/server.md). There is a [Dockerfile](Dockerfile) too.
 
-> **Blood SEO is new.** Version 0.1.1 came out on 31 December 2026, and Blood itself is still in early development. It was tested with a stand-in that follows the rules of treg and with the example answers of DataForSEO, and not yet with a paid account. Nobody from outside has checked its security yet.
+> **Blood SEO is new.** Version 0.1.2 came out on 2 January 2027, and Blood itself is still in early development. We tested it with a real account at treg: 61 questions of nearly every kind, for $0.90 together. [What each of them cost](docs/costs.md#what-we-really-paid). Search Console and Google Analytics still have to be tried with a connected Google account, and nobody from outside has checked its security yet.
 
 ## What it costs
 
@@ -66,7 +66,7 @@ Blood SEO is free. You pay treg for what you ask:
 | You ask | You pay |
 | --- | --- |
 | 150 ideas around a keyword, with searches a month, difficulty and price | $0.05 |
-| Your place for 100 keywords, among the first 30 results on phones | $0.24 |
+| Your place for 100 keywords, among the first 30 results on phones | $0.18 to $0.24 |
 | What a competitor is found for, with its visits | $0.04 |
 | Who links to a website, now and in the past year | $0.08 |
 | What ChatGPT answers to 100 questions of your customers, on a schedule | $0.12 |

@@ -27,6 +27,7 @@ pub layer Source.Demo(wait: i64): Source needs { std.sys.Clock, std.tasks.Tasks 
         Fetched { micro, id: "demo", text: "{\"status_code\":20000,\"status_message\":\"Ok.\",\"cost\":${show_num(cost)},\"tasks\":[{\"id\":\"demo\",\"status_code\":20000,\"status_message\":\"Ok.\",\"cost\":${show_num(cost)},\"result\":$result}]}" }
     }
     fn purse(_token: str) -> Purse fails { NoAnswer } { Purse { team: "Van Helsing", money: .Some(13.13) } }
+    fn settled(_id: str) -> Option<f64> { .None }
     fn is_demo() -> bool { true }
 }
 

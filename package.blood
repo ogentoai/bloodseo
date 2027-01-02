@@ -2,7 +2,7 @@
 /// Its data comes from treg.to, and it keeps everything in one folder.
 Package {
     name: "bloodseo"
-    version: "0.1.1"
+    version: "0.1.2"
     toolchain: "0.0.28"
     src: "src"
     entry: "bloodseo.main"

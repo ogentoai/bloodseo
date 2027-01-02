@@ -1459,7 +1459,7 @@
  {
   "name": "scrape_page",
   "title": "Read a public web page",
-  "description": "Read one page as a search engine does: its text, title, description, headings, links and data for machines. Free. With a parser, jsonSchema or jsonInstructions, treg takes data out of the page for about $0.01.",
+  "description": "Read one page as a search engine does: its text, title, description, headings, links and data for machines. Free. With a parser, jsonSchema or jsonInstructions, treg takes data out of the page for about $0.01, and at most $0.055.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -1486,7 +1486,7 @@
      "maximum": 40000
     },
     "parser": {
-     "description": "The kind of data to take out of the page, such as g2-reviews or app-store. treg does that for about $0.01.",
+     "description": "The kind of data to take out of the page, such as g2-reviews or app-store. treg does that for about $0.01, and at most $0.055.",
      "type": "string",
      "enum": [
       "google-maps",
@@ -3800,7 +3800,7 @@
  {
   "name": "run_rank_tracker",
   "title": "Run rank tracker",
-  "description": "Look up the places now. Mostly takes a few minutes, and now and then half an hour. $0.0024 for each keyword and device with 30 results. A keyword that is gone all of a sudden is looked up twice.",
+  "description": "Look up the places now. Mostly takes a few minutes, and now and then half an hour. $0.0018 to $0.0024 for each keyword and device with 30 results. A keyword that is gone all of a sudden is looked up twice.",
   "inputSchema": {
    "type": "object",
    "properties": {

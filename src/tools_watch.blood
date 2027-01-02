@@ -493,7 +493,7 @@ priv fn Call.run(c: Call) -> AiRun needs { Vault } fails { NoAnswer } {
 
 pub fn tool_ai_run(c: Call) -> str needs { Vault } fails { NoAnswer } {
     let r = c.run()?
-    "runId: ${r.id}\nstatus: ${match r.state { "running" => "running", "done" => "completed", _ => "failed" }}\nanswers: ${r.done} of ${r.all}, of which ${r.failed} failed\ncost: ${dollars(r.cost)}${if r.why.len() > 0 { "\nnote: ${r.why}" } else { "" }}${if r.state == "running" { "\nLook again in ${if r.slow { "60" } else { "10" }} seconds." } else { "" }}"
+    "runId: ${r.id}\nstatus: ${match r.state { "running" => "running", "done" => "completed", _ => "failed" }}\nanswers: ${r.done} of ${r.all}, of which ${r.failed} failed\ncost: ${if r.slow { "at most " } else { "" }}${dollars(r.cost)}${if r.why.len() > 0 { "\nnote: ${r.why}" } else { "" }}${if r.state == "running" { "\nLook again in ${if r.slow { "60" } else { "10" }} seconds." } else { "" }}"
 }
 
 /// The answers of a run that a call asks for.

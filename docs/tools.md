@@ -39,7 +39,7 @@ They have the names and inputs of [OpenSEO's tools](https://github.com/every-app
 | `remove_rank_tracking_keywords` | Stop following keywords. Their history is kept. Free. |
 | `pin_rank_tracking_keywords` | Put keywords on top of the list, or take them off. Free. |
 | `estimate_rank_tracker_cost` | What a check of a rank tracker costs, also with more keywords. Free. |
-| `run_rank_tracker` | Look up the places now. Mostly takes a few minutes, and now and then half an hour. $0.0024 for each keyword and device with 30 results. A keyword that is gone all of a sudden is looked up twice. |
+| `run_rank_tracker` | Look up the places now. Mostly takes a few minutes, and now and then half an hour. $0.0018 to $0.0024 for each keyword and device with 30 results. A keyword that is gone all of a sudden is looked up twice. |
 | `set_rank_tracker_schedule` | Check every day, week or month, or only when asked. The person has to agree with the price first. |
 | `archive_rank_tracker` | Stop a rank tracker. Its history is kept. Free. |
 
@@ -136,7 +136,7 @@ They have the names and inputs of [OpenSEO's tools](https://github.com/every-app
 
 | Tool | What it does |
 | --- | --- |
-| `scrape_page` | Read one page as a search engine does: its text, title, description, headings, links and data for machines. Free. With a parser, jsonSchema or jsonInstructions, treg takes data out of the page for about $0.01. |
+| `scrape_page` | Read one page as a search engine does: its text, title, description, headings, links and data for machines. Free. With a parser, jsonSchema or jsonInstructions, treg takes data out of the page for about $0.01, and at most $0.055. |
 | `map_website` | The addresses of a website, from its sitemaps and its first page. Free. |
 | `crawl_website` | Read up to 25 pages of a website, following its links, with the start of the text of each. Free. |
 | `search_web` | Search the web for pages, with a piece of their text. About $0.001. With freshness or country Google itself is asked: up to $0.005, or $0.013 together with includeDomains or excludeDomains. That can take a minute. |

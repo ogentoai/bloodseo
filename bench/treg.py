@@ -5,8 +5,9 @@
 
 The numbers come from `bloodseo demo` on DEMO_PORT. Rules from treg's own source (github.com/superdesigndev/treg) and from
 what the real one did on 2 January 2027: a token in X-Treg-Token, a refusal before anything is sent when a question can cost
-more than X-Treg-Route-Max-Cost, one payment for one Idempotency-Key for a day, X-Treg-Error on its own refusals. In answers
-that come right away, Google hides the address of every page. It keeps books: GET /books."""
+more than X-Treg-Route-Max-Cost, one payment for one Idempotency-Key for a day, X-Treg-Error on its own refusals. For what goes in the queue it holds the highest price, and
+takes less when the first answer is there. In answers that come right away, Google hides the address of every page. It keeps
+books: GET /books."""
 import base64, hashlib, http.server, json, random, re, socket, socketserver, sys, threading, time, urllib.error, urllib.request
 
 TOKEN = 'treg_test_token'
@@ -107,6 +108,10 @@ class Door(http.server.BaseHTTPRequestHandler):
         if self.headers.get('X-Treg-Token') != TOKEN: return self.refuse(401, 'unauthorized')
         if self.path == '/auth/me': return self.answer(200, {'org_id': 7, 'org': 'Test'})
         if self.path.startswith('/orgs/7/balance'): return self.answer(200, {'balance_micro': 870000})
+        if self.path.startswith('/calls/'):
+            with books.lock: x = next((x for x in books.paid if x['id'] == self.path[7:]), None)
+            if not x: return self.refuse(404, 'not_found')
+            return self.answer(200, {'call': {}, 'charged_micro': x['micro'], 'async_task': x.get('first') and {'status': 'settled' if x['settled'] else 'pending', 'settled_micro': x['micro'] if x['settled'] else None}})
         if not self.path.startswith('/call/'): return self.refuse(404, 'not_found')
         path = self.path[6:]; label = self.headers.get('Idempotency-Key', '')
         tasks = json.loads(body) if body else []
@@ -139,6 +144,11 @@ class Door(http.server.BaseHTTPRequestHandler):
         m = re.search(r'/task_get/(?:advanced/)?(.+)$', path)
         if m and m[1] in books.tasks and time.time() < books.tasks[m[1]]:
             return self.answer(200, {'status_code': 20000, 'tasks': [{'id': m[1], 'status_code': 40602, 'status_message': 'Task In Queue.', 'result': None}]}, X_Treg_Cost_Micro=0, X_Treg_Call_Id=f'c{n}')
+        if m:
+            # The first answer of a batch settles all of it: Google's results are cheaper when nobody tampered with them
+            with books.lock:
+                for x in books.paid:
+                    if x.get('first') == m[1] and not x['settled']: x['micro'] -= 600 * x['tasks'] if 'serp/google/organic' in x['path'] else 0; x['settled'] = True
         try:
             if path.endswith('goto_url_converter'): data, micro = unhide(tasks[0]['goto_urls']), 1000
             else:
@@ -154,13 +164,14 @@ class Door(http.server.BaseHTTPRequestHandler):
             if path.endswith('/task_post'):
                 # Some are ready soon and some take a while.
                 for t in json.loads(data)['tasks']: books.tasks[t['id']] = time.time() + dice.choice((0, 1, 3, 6))
-            if micro: books.paid.append({'path': path, 'micro': micro, 'print': print_, 'label': label, 'id': f'c{n}'})
+            queued = path.endswith('/task_post')
+            if micro: books.paid.append({'path': path, 'micro': micro, 'print': print_, 'label': label, 'id': f'c{n}', **({'first': json.loads(data)['tasks'][0]['id'], 'tasks': len(tasks), 'settled': False} if queued else {})})
             if label:
                 if micro: books.labels[label]['done'] = (data, micro, f'c{n}')
                 else: del books.labels[label]
         # It was paid, and the answer gets lost on the way.
         if luck > .95 and not calm or books.mode == 'lossy' and micro: return self.break_off()
-        self.answer(200, data, X_Treg_Cost_Micro=micro, X_Treg_Call_Id=f'c{n}')
+        self.answer(200, data, X_Treg_Cost_Micro=micro, X_Treg_Call_Id=f'c{n}', **({'X_Treg_Reserved_Micro': micro} if queued and micro else {}))
 
 
 class Server(http.server.ThreadingHTTPServer):

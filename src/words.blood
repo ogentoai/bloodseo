@@ -305,10 +305,9 @@ pub fn linked_pages(text: str) -> Vec<str> {
         if b[i] != ']' { continue }
         let from = open.pop() ?? continue
         if i + 1 >= b.len() || b[i + 1] != '(' || (from > 0 && b[from - 1] == '!') { continue }
-        let end = i + 2
-        while end < b.len() && b[end] != ')' && b[end] != ' ' && b[end] != '\n' { end += 1 }
-        let url = std.text.from_utf8_lossy(b[i + 2..end])
-        if url.starts_with("http://") || url.starts_with("https://") { out.push(url) }
+        let end = end_of_address(text, i + 2)
+        let url = std.text.from_utf8_lossy(b[i + 2..end]).split(" ")[0].clone()
+        if end < b.len() && url.starts_with("http://") || url.starts_with("https://") { out.push(url) }
     }
     out
 }
@@ -397,7 +396,7 @@ test "ideas from two answers, every keyword once" {
 }
 
 test "links in a text" {
-    assert linked_pages("See [the shop](https://a.example/x) and ![a picture](https://a.example/p.png), [![x](https://b.example/i.png)](https://b.example/y \"t\"), [no](/here) [or] this.") == ["https://a.example/x", "https://b.example/y"]
+    assert linked_pages("See [the shop](https://a.example/x) and ![a picture](https://a.example/p.png), [![x](https://b.example/i.png)](https://b.example/y \"t\"), [no](/here) [or] this, and [a pot](https://c.example/Chemex_(pot)).") == ["https://a.example/x", "https://b.example/y", "https://c.example/Chemex_(pot)"]
     let j = Json.read(r#"{"items":[{"type":"ai_overview","markdown":"Buy at [A](https://a.example/x) or [Google](https://www.google.com/search?q=y).","references":[{"url":"https://b.example/"}],"items":[{"type":"ai_overview_element","references":[{"url":"https://c.example/"},{"url":"https://b.example/"}]},{"type":"ai_overview_shopping","items":[{"title":"Stake","seller":"Van Helsing"}]}]}]}"#) ?? Json {}
     let h = hits_in(j, 0, "items")[0].clone()
     assert h.more == ["https://b.example/", "https://c.example/", "https://a.example/x"] && h.text == "Buy at [A](https://a.example/x) or Google.\n- Stake, Van Helsing"

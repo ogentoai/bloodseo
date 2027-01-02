@@ -246,7 +246,8 @@ priv fn left() -> Option<f64> needs { Vault, Source, std.sys.Clock } {
     }
     let r: Option<Purse> = try Source.purse("")
     let .Some(p) = r else { return .None }
-    if p.money is .Some(x) { Vault.write("left", digits(x, 6)) ?? () }
+    // While something is being asked, nobody knows whether its price is gone from this already.
+    if p.money is .Some(x) { if !is_asking() { Vault.write("left", digits(x, 6)) ?? () } }
     p.money
 }
 

@@ -36,8 +36,10 @@ pub fn Call.unveil(mut c: Call, urls: Vec<str>) -> Map<str, str> needs { Vault, 
     while at < hidden.len() {
         let some: Vec<str> = [hidden[i].clone() for i in at..std.num.min(at + VEILS, hidden.len())]
         at += some.len()
-        let j: Option<Json> = try c.ask(unveil_question(some))
-        if j is .Some(x) { for (from, to) in read_unveiled(x) { out.insert(from.clone(), to.clone()) } }
+        let (q, began) = (unveil_question(some), now_ms())
+        let j: Option<Json> = try c.ask(q)
+        // Even if it didn't work, it can have cost something, and then that is in the books.
+        if j is .Some(x) { for (from, to) in read_unveiled(x) { out.insert(from.clone(), to.clone()) } } else { for s in spent_in(began) { if s.at >= began && s.path == q.path { c.cost += s.cost } } }
     }
     out
 }
