@@ -25,7 +25,7 @@ They have the names and inputs of [OpenSEO's tools](https://github.com/every-app
 | `list_saved_keywords` | The keywords that were saved, with their numbers and tags. Free. |
 | `save_keywords` | Save keywords to the list of the project, with tags and numbers if you have them. Ask the person first. Free. |
 | `remove_saved_keywords` | Remove keywords from the saved list, by their savedKeywordId. Rankings are kept. Free. |
-| `get_serp_results` | What Google shows right now for 1 to 10 keywords: the links in their order, the AI answer with its sources, questions that people ask, and what else is on the page. About $0.006 for each keyword with 10 results. |
+| `get_serp_results` | What Google shows right now for 1 to 10 keywords: the links in their order, the AI answer with its sources, questions that people ask, and what else is on the page. $0.002 to $0.006 for each keyword with 10 results. |
 | `search_serp_locations` | Find the exact name of a city or region, for searches from there. Free. |
 
 ## Rankings
@@ -39,7 +39,7 @@ They have the names and inputs of [OpenSEO's tools](https://github.com/every-app
 | `remove_rank_tracking_keywords` | Stop following keywords. Their history is kept. Free. |
 | `pin_rank_tracking_keywords` | Put keywords on top of the list, or take them off. Free. |
 | `estimate_rank_tracker_cost` | What a check of a rank tracker costs, also with more keywords. Free. |
-| `run_rank_tracker` | Look up the places now. Takes a few minutes. $0.0024 for each keyword and device with 30 results. A keyword that is gone all of a sudden is looked up twice. |
+| `run_rank_tracker` | Look up the places now. Mostly takes a few minutes, and now and then half an hour. $0.0018 to $0.0024 for each keyword and device with 30 results. A keyword that is gone all of a sudden is looked up twice. |
 | `set_rank_tracker_schedule` | Check every day, week or month, or only when asked. The person has to agree with the price first. |
 | `archive_rank_tracker` | Stop a rank tracker. Its history is kept. Free. |
 
@@ -70,7 +70,7 @@ They have the names and inputs of [OpenSEO's tools](https://github.com/every-app
 
 | Tool | What it does |
 | --- | --- |
-| `explore_prompt` | Ask one question to ChatGPT, Claude, Gemini or Perplexity, and see the answer, its sources, and whether the brand is named. $0.004 for ChatGPT and Gemini, about $0.006 for Perplexity, and about $0.025 for Claude, which now and then costs up to $0.30. |
+| `explore_prompt` | Ask one question to ChatGPT, Claude, Gemini or Perplexity, and see the answer, its sources, and whether the brand is named. $0.004 for ChatGPT and Gemini, about $0.006 for Perplexity, and about $0.05 for Claude, which now and then costs up to $0.30. |
 | `research_ai_visibility_prompts` | Think of ten questions about a topic, and ask each to ChatGPT, to see who is named and which websites are read. About $0.045. |
 | `generate_ai_visibility_prompts` | Let ChatGPT think of questions that customers ask. Saves nothing. $0.004. |
 | `complete_ai_research_setup` | The topics to research prompts for, from what is saved in the project. Free. |
@@ -95,7 +95,7 @@ They have the names and inputs of [OpenSEO's tools](https://github.com/every-app
 | `get_local_serp_results` | What Google Maps or the local finder shows for a search from a point. $0.002. |
 | `get_business_profile` | One business on Google Maps: categories, rating, hours, photos, and whether it is claimed. $0.0054. |
 | `get_business_reviews` | The reviews of a business on Google Maps, with what the owner wrote back. Takes up to a minute. $0.0015 for every 10. |
-| `get_business_updates` | The posts on the profile of a business. Takes up to a minute. About $0.003. |
+| `get_business_updates` | The posts on the profile of a business. Takes up to a minute. $0.0045 for up to ten. |
 | `get_google_business_questions` | Questions and answers on the profile of a business on Google Maps. $0.0054 for every 20. |
 | `list_business_categories` | The kinds of businesses that search_local_businesses knows. Free. |
 | `get_local_rank_grid` | Your place on Google Maps from 9 or 25 points around you. $0.018 for 9 points, and $0.05 for 25. |
@@ -136,18 +136,18 @@ They have the names and inputs of [OpenSEO's tools](https://github.com/every-app
 
 | Tool | What it does |
 | --- | --- |
-| `scrape_page` | Read one page as a search engine does: its text, title, description, headings, links and data for machines. Free. With a parser, jsonSchema or jsonInstructions, treg takes data out of the page for up to $0.02. |
+| `scrape_page` | Read one page as a search engine does: its text, title, description, headings, links and data for machines. Free. With a parser, jsonSchema or jsonInstructions, treg takes data out of the page for about $0.01, and at most $0.055. |
 | `map_website` | The addresses of a website, from its sitemaps and its first page. Free. |
 | `crawl_website` | Read up to 25 pages of a website, following its links, with the start of the text of each. Free. |
-| `search_web` | Search the web for pages, with a piece of their text. Less than $0.004. With freshness or country Google itself is asked: $0.004, or $0.012 together with includeDomains or excludeDomains. |
+| `search_web` | Search the web for pages, with a piece of their text. About $0.001. With freshness or country Google itself is asked: up to $0.005, or $0.013 together with includeDomains or excludeDomains. That can take a minute. |
 | `research_web` | Ask something that needs a search on the web, and get an answer with its sources. About $0.007, and up to $0.09 with mode ultra. |
-| `search_news` | News from Google News about a subject or a company. $0.002 for every ten. |
+| `search_news` | News from Google News about a subject or a company. $0.002 for every ten, and $0.001 for the addresses of the articles, which Google hides. Opening those can take a minute. |
 | `search_google_jobs` | The jobs that Google Jobs shows for a search. This takes up to a minute. About $0.0012 for every 10. |
 | `get_brand_profile` | What is known about a company: description, logos, colors, address, industry and social profiles. $0.02. |
 | `get_website_styleguide` | The colors, letters, spacing and buttons of a website. $0.02. |
-| `search_companies` | Find companies by a description, country or size. Up to $0.05. |
-| `search_people` | Find people by what they do, where they work, and where they are. Up to $0.08. |
-| `enrich_person` | The work of one person, from a profile, a work email, or a name with a company. Up to $0.02. |
+| `search_companies` | Find companies by a description, country or size. Mostly free, and up to $0.05. |
+| `search_people` | Find people by what they do, where they work, and where they are. About $0.01, and up to $0.08. |
+| `enrich_person` | The work of one person, from a profile, a work email, or a name with a company. About $0.01, and up to $0.02. |
 
 ## Reports
 

@@ -17,7 +17,7 @@ const MINDS: [(str, str, str, f64, f64); 6] = [
     ("google_ai_overview", "Google AI Overviews", "serp/google/organic", 0.006, 0.0018),
     ("google_ai_mode", "Google AI Mode", "serp/google/ai_mode", 0.004, 0.0012),
     ("perplexity", "Perplexity", "ai_optimization/perplexity/llm_responses", 0.007, 0.0),
-    ("claude", "Claude", "ai_optimization/claude/llm_responses", 0.03, 0.0),
+    ("claude", "Claude", "ai_optimization/claude/llm_responses", 0.05, 0.0),
 ]
 
 pub fn minds() -> Vec<Mind> { [Mind { id: m.0.clone(), name: m.1.clone(), path: m.2.clone(), price: m.3, queued: m.4 } for m in MINDS] }
@@ -75,11 +75,13 @@ pub fn mind_question(m: Mind, prompt: str, k: Market, live: bool) -> Question {
     let body = match m.id {
         "perplexity" => "[{\"user_prompt\":${std.json.encode(prompt)},\"model_name\":\"sonar\",\"web_search\":true,\"max_output_tokens\":1024}]"
         "claude" => "[{\"user_prompt\":${std.json.encode(prompt)},\"model_name\":\"claude-sonnet-5-5\",\"web_search\":true,\"force_web_search\":true,\"max_output_tokens\":1024}]"
-        "google_ai_overview" => "[{\"keyword\":$words,$at,\"depth\":10,\"load_async_ai_overview\":true}]"
+        // Right now, Google hides the pages that it read behind its own addresses. DataForSEO opens them if somebody asks, for
+        // the same price. That takes a minute or two. The queue does it by itself.
+        "google_ai_overview" => "[{\"keyword\":$words,$at,\"depth\":10,\"load_async_ai_overview\":true${if live { ",\"resolve_goto_urls\":true" } else { "" }}}]"
         _ => "[{\"keyword\":$words,$at}]"
     }
     let door = if !live { "/task_post" } else if m.queued > 0.0 { "/live/advanced" } else { "/live" }
-    Question { path: "dataforseo/${m.path}$door", body, keep: if live { DAY_MS } else { 0 }, price: .Some((if live { m.price } else { m.queued }) + (if m.id == "google_ai_overview" { word_price(prompt, 10, !live) - search_price(10, !live) } else { 0.0 })), most: if m.id == "claude" { 0.06 } else { 0.0 }, secs: 190, why: "${m.name}: ${clip(prompt, 70)}" }
+    Question { path: "dataforseo/${m.path}$door", body, keep: if live { DAY_MS } else { 0 }, price: .Some((if live { m.price } else { m.queued }) + (if m.id == "google_ai_overview" { word_price(prompt, 10, !live) - search_price(10, !live) } else { 0.0 })), most: if m.id == "claude" { 0.1 } else { 0.0 }, secs: 190, why: "${m.name}: ${clip(prompt, 70)}" }
 }
 
 /// Reads the answer of any of them.
@@ -94,34 +96,39 @@ pub fn read_said(m: Mind, j: Json) -> Said {
     if m.id == "google_ai_overview" || m.id == "google_ai_mode" {
         for h in hits_in(j, at, "items") { if h.kind == "ai_overview" {
             s.text = h.text.clone()
-            for u in h.more { add_cite(mut s, u, "") }
+            // Nobody can say whose page is behind an address that is still hidden.
+            for u in h.more { if !is_veiled(u) { add_cite(mut s, u, "") } }
         } }
         // The titles are next to the addresses.
         let lists: Vec<u64> = j.items(at, "items")
         for i in j.items(at, "items") { for x in j.items(i, "items") { lists.push(x) } }
-        for i in lists { for r in j.items(i, "references") { for k in 0..s.cites.len() { if s.cites[k].url == j.text(r, "url") { s.cites[k].title = j.text(r, "title") } } } }
+        for i in lists { for r in j.items(i, "references") { for k in 0..s.cites.len() { if s.cites[k].url == clean_address(j.text(r, "url")) { s.cites[k].title = j.text(r, "title") } } } }
         if s.text.len() == 0 { s.why = if m.id == "google_ai_overview" { "Google shows no AI answer for this." } else { "There was no answer." } }
         return s
     }
-    s.text = j.text(at, "markdown")
+    let said: Vec<str> = []
+    if j.text(at, "markdown").len() > 0 { said.push(j.text(at, "markdown")) }
     for r in j.items(at, "sources") { add_cite(mut s, j.text(r, "url"), j.text(r, "title")) }
     if s.cites.len() == 0 { for r in j.items(at, "search_results") { add_cite(mut s, j.text(r, "url"), j.text(r, "title")) } }
     for i in j.items(at, "items") {
         // What it thought before it spoke isn't part of the answer.
         if j.text(i, "type") == "reasoning" { continue }
+        // One sentence can be in pieces, each with its own sources.
+        let whole = ""
         for x in j.items(i, "sections") {
-            if j.text(x, "text").len() > 0 { s.text = if s.text.len() > 0 { "${s.text}\n${j.text(x, "text")}" } else { j.text(x, "text") } }
+            whole.push(j.text(x, "text"))
             for a in j.items(x, "annotations") { add_cite(mut s, j.text(a, "url"), j.text(a, "title")) }
         }
+        if whole.trim().len() > 0 { said.push(whole) }
     }
+    s.text = neat(std.text.join(said, "\n\n"))
     if s.text.len() == 0 { s.why = "There was no answer." }
     s
 }
 
 priv fn add_cite(mut s: Said, url: str, title: str) {
-    // ChatGPT puts its own name behind every link.
-    let u = url.replace("?utm_source=chatgpt.com", "").replace("&utm_source=chatgpt.com", "")
-    if u.starts_with("http") && !s.cites.any({ c => c.url == u }) && s.cites.len() < 60 { s.cites.push(Cite { url: u, title: title.clone() }) }
+    let u = clean_address(url)
+    if u.starts_with("http") && !is_googles(u) && !s.cites.any({ c => c.url == u }) && s.cites.len() < 60 { s.cites.push(Cite { url: u, title: title.clone() }) }
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -479,6 +486,18 @@ test "the answers of all engines are read" {
     let sonar = Json.read(r#"{"tasks":[{"result":[{"model_name":"sonar","items":[{"type":"message","sections":[{"text":"Oak lasts.","annotations":[{"title":"B","url":"https://b.example"}]}]}]}]}]}"#) ?? Json {}
     let t = read_said((mind("perplexity") ?? minds()[0].clone()), sonar)
     assert t.text == "Oak lasts." && t.cites[0].url == "https://b.example"
+    // Claude cuts a sentence in pieces, and Gemini names one page for every sentence that it took from it.
+    let claude = Json.read(r#"{"tasks":[{"result":[{"items":[{"type":"message","sections":[{"text":"I'll look."}]},{"type":"message","sections":[{"text":"Two are good:\n- "},{"text":"Ash holds.","annotations":[{"url":"https://a.example/x"}]},{"text":"\n- "},{"text":"Oak lasts.","annotations":[{"url":"https://a.example/x"},{"url":"https://b.example"}]}]}]}]}]}"#) ?? Json {}
+    let c = read_said((mind("claude") ?? minds()[0].clone()), claude)
+    assert c.text == "I'll look.\n\nTwo are good:\n- Ash holds.\n- Oak lasts." && c.cites.len() == 2
+    let gemini = Json.read(r#"{"tasks":[{"result":[{"markdown":"Buy ash.[a.example](https://a.example/x#:~:text=ash)","sources":[{"url":"https://a.example/x#:~:text=ash"},{"url":"https://a.example/x#:~:text=oak"},{"url":"https://a.example/x?srsltid=1"}]}]}]}"#) ?? Json {}
+    let g = read_said((mind("gemini") ?? minds()[0].clone()), gemini)
+    assert g.text == "Buy ash.[a.example](https://a.example/x)" && g.cites == [Cite { url: "https://a.example/x" }]
+    let over = mind("google_ai_overview") ?? minds()[0].clone()
+    let google = Json.read(r#"{"tasks":[{"result":[{"items":[{"type":"ai_overview","markdown":"Buy ash.[[1]](https://a.example/x?srsltid=1)","references":[{"url":"https://a.example/x?srsltid=1","title":"Ash"},{"source":"Google","url":"https://www.google.com/search?q=product"},{"source":"B","url":"https://google.com/goto?url=b"}]}]}]}]}"#) ?? Json {}
+    let o = read_said(over, google)
+    assert o.text == "Buy ash. [a.example](https://a.example/x)" && o.cites == [Cite { url: "https://a.example/x", title: "Ash" }]
+    assert mind_question(over, "why?", Market {}, true).body.contains("resolve_goto_urls") && !mind_question(over, "why?", Market {}, false).body.contains("resolve_goto_urls")
     let none = Json.read(r#"{"tasks":[{"result":[{"items":[{"type":"organic","rank_group":1}]}]}]}"#) ?? Json {}
     assert read_said((mind("google_ai_overview") ?? minds()[0].clone()), none).why.starts_with("Google shows")
 }

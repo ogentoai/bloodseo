@@ -135,7 +135,7 @@ pub fn read_pages(j: Json) -> Found<SitePage> {
     Found<SitePage> { total: j.count(0, "$RESULT.total_count"), rows: [SitePage { url: j.text(i, "page_address"), s: standing_in(j, i, "metrics.organic") } for i in j.items(0, "$RESULT.items")] }
 }
 
-/// Somebody else who is found for the same keywords.
+/// Somebody else who is found for the same keywords, both among the first twenty.
 @derive(std.Json, Eq)
 pub struct Rival {
     pub site: str = ""
@@ -148,8 +148,10 @@ pub struct Rival {
     pub all: Standing = Standing {}
 }
 
+/// Who is among the first twenty for the same keywords. Without that limit, a shop with blue in its name shares thousands of
+/// keywords with everybody who is the eightieth for something blue.
 pub fn rivals_question(target: str, m: Market, rows: u64) -> Question {
-    Question { path: "dataforseo/dataforseo_labs/google/competitors_domain/live", rows, why: "Competitors of $target", body: "[{\"target\":${std.json.encode(target)},${m.country_json()},\"limit\":$rows,\"item_types\":[\"organic\"],\"exclude_top_domains\":true}]" }
+    Question { path: "dataforseo/dataforseo_labs/google/competitors_domain/live", rows, why: "Competitors of $target", body: "[{\"target\":${std.json.encode(target)},${m.country_json()},\"limit\":$rows,\"item_types\":[\"organic\"],\"exclude_top_domains\":true,\"max_rank_group\":20}]" }
 }
 
 pub fn read_rivals(j: Json, me: str) -> Vec<Rival> {
@@ -162,7 +164,8 @@ pub fn found_for_question(words: Vec<str>, m: Market, rows: u64) -> Question {
     Question { path: "dataforseo/dataforseo_labs/google/serp_competitors/live", rows, why: "Who is found for ${count_of(words.len(), "keyword", "keywords")}", body: "[{\"keywords\":${coded_json(words)},${m.country_json()},\"limit\":$rows,\"item_types\":[\"organic\"]}]" }
 }
 
-/// A website, how visible it is for those keywords from 0 to 1, for how many it is found, its average place, and visits.
+/// A website, how visible it is for those keywords (from 0 to 1 for each of them), for how many it is found, its average
+/// place, and visits.
 pub fn read_found_for(j: Json) -> Vec<(str, f64, f64, f64, f64)> {
     [(j.text(i, "domain"), j.num(i, "visibility"), j.num(i, "keywords_count"), j.num(i, "avg_position"), j.num(i, "etv")) for i in j.items(0, "$RESULT.items")]
 }

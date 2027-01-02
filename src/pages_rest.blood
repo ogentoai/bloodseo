@@ -13,7 +13,7 @@ pub fn overview(v: View) -> http.Response needs { Vault, Source, std.sys.Clock, 
     if v.ask.post {
         bad = ask_together(v, list)
         if bad is .None {
-            if audits(v.p).len() == 0 { let _: Option<u64> = try start_audit(v.p, if v.demo { "${v.ask.home}/shop" } else { v.p.site.clone() }, 200, 0, v.ask.now) }
+            if own_audits(v).len() == 0 { let _: Option<u64> = try start_audit(v.p, if v.demo { "${v.ask.home}/shop" } else { v.p.site.clone() }, 200, 0, v.ask.now) }
             return see_other(v.to(""))
         }
     }
@@ -37,7 +37,7 @@ pub fn overview(v: View) -> http.Response needs { Vault, Source, std.sys.Clock, 
     if !small { out.push("<a class=\"figure\" href=\"$here?q=${encode(v.p.site)}\"><b>${short(s.visits.round())}</b><span>visits a month from Google</span></a>") }
     if !small { out.push("<a class=\"figure\" href=\"$here?q=${encode(v.p.site)}&tab=words&worst=10\"><b>${short(top)}</b><span>keywords in the first ten</span></a>") }
     if answers[0].at > 0 { out.push("<a class=\"figure\" href=\"${v.to("/links")}\"><b>${short(links.sites)}</b><span>websites link to you</span></a>") }
-    let done = [a.clone() for a in audits(v.p) if a.state == "done"]
+    let done = [a.clone() for a in own_audits(v) if a.state == "done"]
     if done.len() > 0 { out.push("<a class=\"figure\" href=\"${v.to("/audit")}\"><b>${show_num(done[done.len() - 1].health)}</b><span>of 100 for the health of your site</span></a>") }
     out.push("</div>")
     let list_of: Vec<Drip> = [Drip { name: r.w.word.clone(), place: r.place, was: r.was, volume: r.w.volume ?? 0.0, to: "${v.to("/keyword")}?q=${encode(r.w.word)}" } for r in ranked.rows]
@@ -50,18 +50,23 @@ pub fn overview(v: View) -> http.Response needs { Vault, Source, std.sys.Clock, 
         out.push("</ul></section>")
     }
     out.push("</div>")
-    if v.ask.now - at > DAY_MS { out.push("<form method=\"post\" class=\"line\">${hidden("again", "1")}${pay("Look again", price)}${asked_at(at, v.ask.now)}</form>") }
+    // One of them can have gone wrong, and then that one is still missing.
+    if list.any({ q => known(q) is .None }) { out.push("<form method=\"post\" class=\"line\">${pay("Ask for what is missing", cost_of(list, false, v.ask.now))}</form>") } else if v.ask.now - at > DAY_MS { out.push("<form method=\"post\" class=\"line\">${hidden("again", "1")}${pay("Look again", price)}${asked_at(at, v.ask.now)}</form>") }
     out.push("</div>")
     v.page("Overview", "", out)
 }
+
+/// The audits of the website of the project. People also audit others, and those say nothing about yours. In the demo the
+/// website is on this computer.
+priv fn own_audits(v: View) -> Vec<Audit> needs { Vault } { [a.clone() for a in audits(v.p) if v.demo || is_on(bare_site(a.url), v.p.site)] }
 
 /// What would help most, from what we know already. This asks nothing.
 priv fn next_steps(v: View, r: Found<Ranked>, rivals: Vec<Rival>, done: Vec<Audit>) -> str needs { Vault } {
     let out: Vec<(str, str, str)> = []
     if done.len() > 0 {
         let a = done[done.len() - 1].clone()
-        if a.counts[0] > 0 { out.push(("${v.to("/audit")}?id=${a.id}", "Repair ${count_of(a.counts[0], "serious problem", "serious problems")}", "The audit found them on your website.")) }
-    } else if audits(v.p).len() == 0 { out.push((v.to("/audit"), "Let Blood SEO read your website", "It looks for 32 things that can be wrong. That is free.")) }
+        if a.counts[0] > 0 { out.push(("${v.to("/audit")}?id=${a.id}", "Repair ${count_of(a.counts[0], "serious problem", "serious problems")}", "The audit found ${if a.counts[0] == 1 { "it" } else { "them" }} on your website.")) }
+    } else if own_audits(v).len() == 0 { out.push((v.to("/audit"), "Let Blood SEO read your website", "It looks for 32 things that can be wrong. That is free.")) }
     let near = [x.clone() for x in r.rows if x.place >= 4 && x.place <= 15 && (x.w.volume ?? 0.0) >= 100.0]
     near.sort_by({ a, b => if (a.w.volume ?? 0.0) > (b.w.volume ?? 0.0) { .Less } else { .Greater } })
     if near.len() > 0 { out.push(("${v.to("/keyword")}?q=${encode(near[0].w.word)}", "Move up for “${esc(clip(near[0].w.word, 50))}”", "You are ${nth(near[0].place)}, and it is searched ${show_volume(near[0].w.volume)} times a month.")) }
@@ -69,7 +74,7 @@ priv fn next_steps(v: View, r: Found<Ranked>, rivals: Vec<Rival>, done: Vec<Audi
     let fell = [x.clone() for x in r.rows if x.was > 0 && x.place > x.was + 2]
     fell.sort_by({ a, b => if (a.w.volume ?? 0.0) > (b.w.volume ?? 0.0) { .Less } else { .Greater } })
     if fell.len() > 0 { out.push(("${v.to("/keyword")}?q=${encode(fell[0].w.word)}", "Find out why “${esc(clip(fell[0].w.word, 50))}” fell", "From ${nth(fell[0].was)} to ${nth(fell[0].place)}.")) }
-    if rivals.len() > 0 { out.push(("${v.to("/sites")}?q=${encode(rivals[0].site)}&tab=compare", "See what ${esc(rivals[0].site)} is found for and you aren't", "You share ${short(rivals[0].shared)} keywords already.")) }
+    if rivals.len() > 0 { out.push(("${v.to("/sites")}?q=${encode(rivals[0].site)}&tab=compare", "See what ${esc(rivals[0].site)} is found for and you aren't", "You are both among the first twenty for ${short(rivals[0].shared)} keywords.")) }
     if trackers(v.p).len() == 0 { out.push((v.to("/rankings"), "Follow your places in Google", "Blood SEO checks them every day, week or month.")) }
     if saved_words(v.p).len() == 0 { out.push((v.to("/keywords"), "Look for keywords", "Save the ones that you want to be found for.")) }
     if out.len() == 0 { return "<p class=\"none\">Nothing for now.</p>" }
@@ -236,15 +241,22 @@ priv fn month_of(m: str) -> str { "${month_name((std.num.parse_u64(m[5..7]) ?? 1
 /// What is left at treg. That is looked up once in five minutes at most.
 priv fn left() -> Option<f64> needs { Vault, Source, std.sys.Clock } {
     let was = Vault.read("left")
-    if was.len() > 0 && now_ms() - Vault.written("left") < 300_000 { return try std.num.parse_f64(was) }
+    let (now, at) = (now_ms(), Vault.written("left"))
+    if was.len() > 0 && now - at < 300_000 {
+        // What was paid since then is gone from it.
+        let money: f64 = std.num.parse_f64(was) ?? return .None
+        for s in spent_in(now) { if s.at > at { money -= s.cost } }
+        return .Some(std.f64.max(money, 0.0))
+    }
     let r: Option<Purse> = try Source.purse("")
     let .Some(p) = r else { return .None }
-    if p.money is .Some(x) { Vault.write("left", digits(x, 6)) ?? () }
+    // While something is being asked, nobody knows whether its price is gone from this already.
+    if p.money is .Some(x) { if !is_asking() { Vault.write("left", digits(x, 6)) ?? () } }
     p.money
 }
 
 priv fn kind_of_path(path: str) -> str {
-    if path.contains("backlinks/") { "Links" } else if path.contains("ai_optimization/") || path.contains("ai_mode") { "AI answers" } else if path.contains("lighthouse") { "Speed tests" } else if path.contains("serp/google/maps") || path.contains("local_finder") || path.contains("business_data") { "Google Maps" } else if path.contains("serp/") { "Google results" } else if path.contains("ranked_keywords") || path.contains("domain") || path.contains("relevant_pages") || path.contains("serp_competitors") || path.contains("rank_overview") { "Websites" } else { "Keywords" }
+    if path.contains("backlinks/") { "Links" } else if path.contains("ai_optimization/") || path.contains("ai_mode") { "AI answers" } else if path.contains("lighthouse") { "Speed tests" } else if path.contains("serp/google/maps") || path.contains("local_finder") || path.contains("business_data") { "Google Maps" } else if path.contains("serp/") || path.contains("appendix/") { "Google results" } else if path.contains("ranked_keywords") || path.contains("domain") || path.contains("relevant_pages") || path.contains("serp_competitors") || path.contains("rank_overview") { "Websites" } else { "Keywords" }
 }
 
 // ---------------------------------------------------------------------------------------------------------

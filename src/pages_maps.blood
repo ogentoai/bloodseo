@@ -20,7 +20,25 @@ pub fn maps_page(v: View) -> http.Response needs { Vault, Source, std.sys.Clock 
 }
 
 priv fn choose_business(v: View, bad: Option<str>) -> http.Response needs { Vault } {
-    v.page("Google Maps", "/local", "<div class=\"top\"><h1>Google Maps</h1></div>${no_answer(bad)}<div class=\"stack\"><p class=\"say\">If people come to you, Google Maps matters as much as the list of links. Blood SEO looks from many points around you whether you are found, and shows how far that reaches.</p><form method=\"post\" class=\"make\">${hidden("do", "find")}<label class=\"field\">The name of your business on Google Maps, with the town<input name=\"name\" value=\"${esc(if v.ask.get("name").len() > 0 { v.ask.get("name") } else { v.p.called() })}\" placeholder=\"Van Helsing Supplies, Whitby\" required></label><div>${pay("Find it", map_cost("find", MapPlan {}))}</div></form></div>")
+    v.page("Google Maps", "/local", "<div class=\"top\"><h1>Google Maps</h1></div>${no_answer(bad)}<div class=\"stack\"><p class=\"say\">If people come to you, Google Maps matters as much as the list of links. Blood SEO looks from many points around you whether you are found, and shows how far that reaches.</p><form method=\"post\" class=\"make\">${hidden("do", "find")}<label class=\"field\">The name of your business on Google Maps, with the town<input name=\"name\" value=\"${esc(if v.ask.get("name").len() > 0 { v.ask.get("name") } else { v.p.called() })}\" placeholder=\"Van Helsing Supplies, Whitby\" required></label><div>${pay("Find it", map_cost("find", MapPlan {}))}</div></form>${which_business(v)}</div>")
+}
+
+/// The businesses with the name that somebody looked for, to choose from. That is free.
+priv fn which_business(v: View) -> str needs { Vault } {
+    let name = tidy(v.ask.get("name"))
+    if name.len() == 0 { return "" }
+    let .Some(a) = known(named_question(name, v.p.market)) else { return "" }
+    let rows = read_map(a.json)
+    if rows.len() == 0 { return "" }
+    "<section><header><h2>Which one is it?</h2></header><div class=\"scroll\"><table class=\"table\"><tbody>${std.text.join(["<tr><td><b>${esc(s.name)}</b><br><span class=\"soft\">${esc(s.address)}</span></td><td class=\"wide\">${esc(s.category)}</td><td class=\"n wide\">${if s.rating is .Some(r) { "${digits(r, 1)}, ${count_of(s.votes.to_u64(), "review", "reviews")}" } else { "" }}</td><td><form method=\"post\">${hidden("do", "pick")}${hidden("name", name)}${hidden("cid", s.cid)}<button class=\"quiet\">This one</button></form></td></tr>" for s in rows], "")}</tbody></table></div></section>"
+}
+
+/// From now on the map is about this business. The words of another one don't come along.
+priv fn take_place(p: Project, s: Shopfront) needs { Vault } fails { std.sys.IoError } {
+    change_map(p, { mut m =>
+        if m.place.cid != s.cid { m.words = [] }
+        m.place = s.clone()
+    })?
 }
 
 priv fn change_maps(v: View) -> Result<str, str> needs { Vault, Source, std.sys.Clock } {
@@ -33,18 +51,25 @@ priv fn change_maps(v: View) -> Result<str, str> needs { Vault, Source, std.sys.
     if no is .Some(why) { return .Err(why) }
     match q.get("do") {
         "find" => {
-            let r: Result<Answered, NoAnswer> = try ask(business_question(tidy(q.get("name")), v.p.market.json()))
+            let r: Result<Answered, NoAnswer> = try ask(named_question(tidy(q.get("name")), v.p.market))
             match r {
                 .Err(e) => return .Err(e.say())
                 .Ok(a) => {
-                    let s = read_business(a.json) ?? return .Err("Google Maps doesn't know a business by that name. Add the town, or write it the way it is on the map.")
-                    done = try change_map(v.p, { mut m =>
-                        if m.place.cid != s.cid { m.words = [] }
-                        m.place = s.clone()
-                    })
-                    return if done is .None { .Err("The disk didn't take it. Try again.") } else { .Ok("$here?tab=set") }
+                    let all = read_map(a.json)
+                    if all.len() == 0 { return .Err("Google Maps doesn't know a business by that name. Add the town, or write it the way it is on the map.") }
+                    if all.len() > 1 { return .Ok("$here?other=1&name=${encode(tidy(q.get("name")))}") }
+                    done = try take_place(v.p, all[0])
+                    here = "$here?tab=set"
                 }
             }
+        }
+        // One of those that were found. That is free, so it never asks.
+        "pick" => {
+            let old = known(named_question(tidy(q.get("name")), v.p.market))
+            let some = if old is .Some(a) { [s.clone() for s in read_map(a.json) if s.cid == q.get("cid")] } else { [] }
+            if some.len() == 0 { return .Err("The list isn't here anymore. Look for the name again.") }
+            done = try take_place(v.p, some[0])
+            here = "$here?tab=set"
         }
         "set" => {
             let words = lines_of(q.get("words").lower(), 20)
@@ -99,7 +124,8 @@ priv fn change_maps(v: View) -> Result<str, str> needs { Vault, Source, std.sys.
 /// What the buttons of these pages cost.
 priv fn map_cost(what: str, plan: MapPlan) -> f64 {
     match what {
-        "find" | "profile" => business_question("x", "").cost()
+        "find" => named_question("x", Market {}).cost()
+        "profile" => business_question("x", "").cost()
         "questions" => questions_question("x", "", 20).cost()
         "look" => plan.price()
         "reviews" => reviews_price(REVIEWS_AT_ONCE) * 2.0
@@ -253,18 +279,21 @@ priv fn talk_part(v: View, plan: MapPlan) -> str needs { Vault } {
     out
 }
 
-priv fn profile_part(v: View, plan: MapPlan) -> str {
+priv fn profile_part(v: View, plan: MapPlan) -> str needs { Vault } {
     let s = plan.place.clone()
+    // The map itself doesn't say whether there is a description. Only the whole profile does.
+    let whole = s.about.len() > 0 || known(business_question(place_key(plan), v.p.market.json())) is .Some(_)
     // What a full profile has, and whether this one does.
     let checks: Vec<(str, bool, str)> = [
         ("Yours", s.claimed, "Claim it at google.com/business, so that nobody else can change it."), ("A website", s.url.len() > 0, "Add the address of your website."), ("A phone number", s.phone.len() > 0, "Add a number that somebody answers."),
         ("Opening hours", s.hours.len() == 7, "Add the hours for every day."), ("What it is", s.category.len() > 0 && s.more.len() > 0, "Choose the category that fits best, and a few more."), ("A description", s.about.len() > 0, "Write in 750 characters what you do and for whom."),
         ("10 photos or more", s.photos >= 10.0, "Add photos of the outside, the inside, and what you sell."), ("4.5 stars or more", (s.rating ?? 0.0) >= 4.5, "Answer the ones who weren't happy, and ask the ones who were for a review."),
     ]
+    if !whole { checks.retain({ c => c.0 != "A description" }) }
     let good = checks.count({ c => c.1 })
     let out = "<div class=\"pair\"><section><header><h2>How complete it is</h2><span class=\"soft\">$good of ${checks.len()}</span></header><table class=\"lab\"><tbody>${std.text.join(["<tr class=\"${if c.1 { "fine" } else { "hit" }}\"><td>${c.0}${if c.1 { "" } else { "<br><span class=\"soft\" style=\"font-weight:400\">${c.2}</span>" }}</td><td class=\"n\">${if c.1 { "Yes" } else { "No" }}</td></tr>" for c in checks], "")}</tbody></table></section>"
     let facts: Vec<(str, str)> = [("Name", s.name.clone()), ("Kind", if s.more.len() > 0 { "${s.category}, ${std.text.join(s.more, ", ")}" } else { s.category.clone() }), ("Address", s.address.clone()), ("Phone", s.phone.clone()), ("Website", s.url.clone()), ("Photos", show_num(s.photos)), ("Open", std.text.join(s.hours, "\n")), ("About", s.about.clone())]
-    out.push("<div class=\"stack\"><dl>${std.text.join(["<dt>${f.0}</dt><dd style=\"white-space:pre-line\">${esc(f.1)}</dd>" for f in facts if f.1.len() > 0], "")}</dl><form method=\"post\">${hidden("do", "profile")}${pay("Look again", map_cost("profile", plan))}</form></div></div>")
+    out.push("<div class=\"stack\"><dl>${std.text.join(["<dt>${f.0}</dt><dd style=\"white-space:pre-line\">${esc(f.1)}</dd>" for f in facts if f.1.len() > 0], "")}</dl><form method=\"post\">${hidden("do", "profile")}${pay(if whole { "Look again" } else { "Ask for the whole profile" }, map_cost("profile", plan))}</form></div></div>")
     let _ = v.demo
     out
 }

@@ -6,7 +6,7 @@ These are Google's own numbers about your website: what people searched for befo
 2. In Blood SEO, open **Search Console** and press **Look for my websites**.
 3. Choose your website, and the property of Analytics if you have one.
 
-treg keeps the connection, and Blood SEO only reads. You can take it back [at Google](https://myaccount.google.com/connections) at any time.
+treg keeps the connection, and Blood SEO only reads. Nobody has tried this part with a real Google account yet. treg knows every address that we ask, and if something is wrong with the numbers, [tell us](https://github.com/ogentoai/bloodseo/issues). You can take it back [at Google](https://myaccount.google.com/connections) at any time.
 
 ## What you see
 

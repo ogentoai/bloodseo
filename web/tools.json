@@ -1217,7 +1217,7 @@
  {
   "name": "get_serp_results",
   "title": "Get Google SERP results",
-  "description": "What Google shows right now for 1 to 10 keywords: the links in their order, the AI answer with its sources, questions that people ask, and what else is on the page. About $0.006 for each keyword with 10 results.",
+  "description": "What Google shows right now for 1 to 10 keywords: the links in their order, the AI answer with its sources, questions that people ask, and what else is on the page. $0.002 to $0.006 for each keyword with 10 results.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -1283,7 +1283,7 @@
      "multipleOf": 10
     },
     "finalUrls": {
-     "description": "Google hides some addresses behind google.com. With true they are all opened first, which takes up to three minutes. Same price.",
+     "description": "Google hides the addresses of pages and only shows where they begin. True opens them all, for $0.001 for every 100. That can take a minute.",
      "type": "boolean"
     }
    },
@@ -1386,7 +1386,7 @@
  {
   "name": "search_web",
   "title": "Search the web",
-  "description": "Search the web for pages, with a piece of their text. Less than $0.004. With freshness or country Google itself is asked: $0.004, or $0.012 together with includeDomains or excludeDomains.",
+  "description": "Search the web for pages, with a piece of their text. About $0.001. With freshness or country Google itself is asked: up to $0.005, or $0.013 together with includeDomains or excludeDomains. That can take a minute.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -1459,7 +1459,7 @@
  {
   "name": "scrape_page",
   "title": "Read a public web page",
-  "description": "Read one page as a search engine does: its text, title, description, headings, links and data for machines. Free. With a parser, jsonSchema or jsonInstructions, treg takes data out of the page for up to $0.02.",
+  "description": "Read one page as a search engine does: its text, title, description, headings, links and data for machines. Free. With a parser, jsonSchema or jsonInstructions, treg takes data out of the page for about $0.01, and at most $0.055.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -1486,7 +1486,7 @@
      "maximum": 40000
     },
     "parser": {
-     "description": "The kind of data to take out of the page, such as g2-reviews or app-store. treg does that for up to $0.02.",
+     "description": "The kind of data to take out of the page, such as g2-reviews or app-store. treg does that for about $0.01, and at most $0.055.",
      "type": "string",
      "enum": [
       "google-maps",
@@ -1763,7 +1763,7 @@
  {
   "name": "search_news",
   "title": "Search news",
-  "description": "News from Google News about a subject or a company. $0.002 for every ten.",
+  "description": "News from Google News about a subject or a company. $0.002 for every ten, and $0.001 for the addresses of the articles, which Google hides. Opening those can take a minute.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -1913,7 +1913,7 @@
  {
   "name": "search_companies",
   "title": "Search companies",
-  "description": "Find companies by a description, country or size. Up to $0.05.",
+  "description": "Find companies by a description, country or size. Mostly free, and up to $0.05.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -1976,7 +1976,7 @@
  {
   "name": "search_people",
   "title": "Search professional profiles",
-  "description": "Find people by what they do, where they work, and where they are. Up to $0.08.",
+  "description": "Find people by what they do, where they work, and where they are. About $0.01, and up to $0.08.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -2090,7 +2090,7 @@
  {
   "name": "enrich_person",
   "title": "Look up a professional profile",
-  "description": "The work of one person, from a profile, a work email, or a name with a company. Up to $0.02.",
+  "description": "The work of one person, from a profile, a work email, or a name with a company. About $0.01, and up to $0.02.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -2192,7 +2192,7 @@
  {
   "name": "explore_prompt",
   "title": "Explore an AI prompt",
-  "description": "Ask one question to ChatGPT, Claude, Gemini or Perplexity, and see the answer, its sources, and whether the brand is named. $0.004 for ChatGPT and Gemini, about $0.006 for Perplexity, and about $0.025 for Claude, which now and then costs up to $0.30.",
+  "description": "Ask one question to ChatGPT, Claude, Gemini or Perplexity, and see the answer, its sources, and whether the brand is named. $0.004 for ChatGPT and Gemini, about $0.006 for Perplexity, and about $0.05 for Claude, which now and then costs up to $0.30.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -3800,7 +3800,7 @@
  {
   "name": "run_rank_tracker",
   "title": "Run rank tracker",
-  "description": "Look up the places now. Takes a few minutes. $0.0024 for each keyword and device with 30 results. A keyword that is gone all of a sudden is looked up twice.",
+  "description": "Look up the places now. Mostly takes a few minutes, and now and then half an hour. $0.0018 to $0.0024 for each keyword and device with 30 results. A keyword that is gone all of a sudden is looked up twice.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -4630,7 +4630,7 @@
  {
   "name": "get_business_updates",
   "title": "Get business updates",
-  "description": "The posts on the profile of a business. Takes up to a minute. About $0.003.",
+  "description": "The posts on the profile of a business. Takes up to a minute. $0.0045 for up to ten.",
   "inputSchema": {
    "type": "object",
    "properties": {

@@ -184,6 +184,7 @@ priv layer Source.Patchy: Source {
         Fetched { text: r#"{"status_code":20000,"tasks":[{"status_code":40602,"status_message":"Task In Queue."}]}"#, id: "c1" }
     }
     fn purse(_token: str) -> Purse fails { NoAnswer } { Purse {} }
+    fn settled(_id: str) -> Option<f64> { .None }
     fn is_demo() -> bool { true }
 }
 
@@ -203,6 +204,7 @@ priv layer Source.Half: Source needs { Vault } {
         Fetched { text: r#"{"status_code":20000,"tasks":[{"status_code":20100,"id":"t1"}]}"#, micro: 600, id: "c1" }
     }
     fn purse(_token: str) -> Purse fails { NoAnswer } { Purse {} }
+    fn settled(_id: str) -> Option<f64> { .None }
     fn is_demo() -> bool { true }
 }
 

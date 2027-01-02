@@ -203,9 +203,9 @@ pub fn hit_list(v: View, hits: Vec<Hit>, m: Market) -> str {
         match h.kind {
             "organic" => {
                 let mine = is_on(h.site, v.p.site)
-                out.push("<li${if mine { " class=\"me\"" } else { "" }}><span class=\"place\">${h.place}</span><div><p><a href=\"${v.to("/sites")}?q=${encode(h.site)}\">${esc(h.site)}</a></p><h3>${link_out(h.url, h.title)}</h3><p>${esc(clip(h.text, 190))}</p></div></li>")
+                out.push("<li${if mine { " class=\"me\"" } else { "" }}><span class=\"place\">${h.place}</span><div><p>${if h.site.len() > 0 { "<a href=\"${v.to("/sites")}?q=${encode(h.site)}\">${esc(h.site)}</a>" } else { esc(h.crumb) }}</p><h3>${link_out(h.url, h.title)}</h3><p>${esc(clip(h.text, 190))}</p></div></li>")
             }
-            "ai_overview" => out.push("<li class=\"extra\"><h3>Google's AI says</h3><p class=\"answer\">${esc(clip(h.text, 900))}</p>${if h.more.len() > 0 { "<p>It read ${std.text.join([link_out(u, bare_site(u)) for u in h.more], ", ")}</p>" } else { "" }}</li>")
+            "ai_overview" => out.push("<li class=\"extra\"><h3>Google's AI says</h3><p class=\"answer\">${light_up(esc(clip_answer(h.text, 900)))}</p>${if h.more.len() > 0 { "<p>It read ${std.text.join([link_out(h.more[i], if is_veiled(h.more[i]) { h.names[i].clone() } else { bare_site(h.more[i]) }) for i in 0..h.more.len()], ", ")}</p>" } else { "" }}</li>")
             "people_also_ask" => out.push("<li class=\"extra\"><h3>People also ask</h3>${std.text.join(["<p><a href=\"${v.to("/keyword")}?q=${encode(q)}${market_query(m)}\">${esc(q)}</a></p>" for q in h.more], "")}</li>")
             "related_searches" | "people_also_search" => out.push("<li class=\"extra\"><h3>Related searches</h3><p>${std.text.join(["<a href=\"${v.to("/keyword")}?q=${encode(q)}${market_query(m)}\">${esc(q)}</a>" for q in h.more], ", ")}</p></li>")
             _ => out.push("<li class=\"extra\"><p>${extra_name(h.kind)}${if h.title.len() > 0 { ": ${esc(clip(h.title, 90))}" } else { "" }}</p></li>")

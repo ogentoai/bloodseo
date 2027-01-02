@@ -18,7 +18,8 @@ pub struct Question {
     pub rows: u64 = 0
     /// What it costs, if it isn't in the list of prices.
     pub price: Option<f64> = .None
-    /// What it may cost when it costs more than usual. So much is put aside for the limit of a day, until the bill is there.
+    /// What it may cost when it costs more than usual. So much is put aside for the limit of a day, until the bill is there,
+    /// and treg may hold so much too.
     pub most: f64 = 0.0
     /// How long an answer stays good.
     pub keep: i64 = 604_800_000
@@ -51,7 +52,7 @@ pub struct Answered {
 pub enum NoAnswer {
     /// There is no token yet, or treg doesn't know it.
     NoToken { why: str },
-    /// The balance at treg is empty.
+    /// There is less left at treg than this costs.
     NoMoney,
     /// Today's limit would be passed.
     Limit { spent: f64, limit: f64, price: f64 },
@@ -66,7 +67,7 @@ pub enum NoAnswer {
 pub fn NoAnswer.say(e: NoAnswer) -> str {
     match e {
         .NoToken { why } => why.clone()
-        .NoMoney => "Your balance at treg is empty. Add money at treg.to, then ask again."
+        .NoMoney => "There is not enough money left at treg for this. Add some at treg.to, then ask again."
         .Limit { spent, limit, price } => "This costs about ${dollars(price)}, and today you already spent ${dollars(spent)} of the ${dollars(limit)} that you allow a day. You can change that on the page Costs."
         .Refused { why } => why.clone()
         .Down { why } => why.clone()
@@ -81,6 +82,8 @@ pub struct Fetched {
     pub id: str = ""
     /// treg had this answer already, and nothing was paid now. `micro` is what it cost the first time.
     pub back: bool = false
+    /// treg only holds so much until the answer comes out of the queue. What it takes in the end can be less.
+    pub held: bool = false
     /// It isn't an answer, and still it cost something.
     pub wrong: Option<NoAnswer> = .None
 }
@@ -94,6 +97,8 @@ pub shareable service Source {
     fn fetch(path: str, body: str, most: f64, secs: u64, label: str) -> Fetched fails { NoAnswer }
     /// Looks up a token, or the one that is in use if it is empty.
     fn purse(token: str) -> Purse fails { NoAnswer }
+    /// What treg took in the end for a call that it held money for, or nothing if it doesn't know that yet.
+    fn settled(id: str) -> Option<f64>
     fn is_demo() -> bool
 }
 
@@ -129,7 +134,7 @@ const PRICES: [(str, f64, f64); 34] = [
     ("ai_optimization/chat_gpt/llm_scraper/live/advanced", 0.004, 0.0),
     ("ai_optimization/gemini/llm_scraper/live/advanced", 0.004, 0.0),
     ("ai_optimization/perplexity/llm_responses/live", 0.007, 0.0),
-    ("ai_optimization/claude/llm_responses/live", 0.03, 0.0),
+    ("ai_optimization/claude/llm_responses/live", 0.05, 0.0),
     ("business_data/google/my_business_info/live", 0.0054, 0.0),
     ("business_data/google/questions_and_answers/live", 0.0054, 0.0),
     ("business_data/business_listings/search/live", 0.012, 0.00036),
@@ -173,6 +178,8 @@ pub struct Spent {
     pub id: str = ""
     /// There was never an answer, so nobody here knows whether this was paid. treg does.
     pub maybe: bool = false
+    /// It corrects the cost of an earlier line with the same number.
+    pub back: bool = false
 }
 
 priv fn month_file(at: i64) -> str { "spent/${iso_day(at)[0..7]}.log" }
@@ -180,8 +187,46 @@ priv fn month_file(at: i64) -> str { "spent/${iso_day(at)[0..7]}.log" }
 /// What was spent in the month of a moment, the latest last.
 pub fn spent_in(at: i64) -> Vec<Spent> needs { Vault } {
     let out: Vec<Spent> = []
-    for line in Vault.read(month_file(at)).split("\n") { if line.len() > 0 { if read_json<Spent>(line) is .Some(s) { out.push(s) } } }
+    for line in Vault.read(month_file(at)).split("\n") { if line.len() > 0 { if read_json<Spent>(line) is .Some(s) {
+        let old: Option<u64> = .None
+        if s.back { for i in 0..out.len() { if out[i].id == s.id && !out[i].maybe { old = .Some(i) } } }
+        match old { .Some(i) => out[i].cost += s.cost, .None => out.push(s) }
+    } } }
     out
+}
+
+// For a question in the queue, treg holds the highest price that it can have. When the answer is there, it takes what it
+// really was and lets go of the rest. Until then that highest price is in the books.
+
+@derive(std.Json, Eq)
+pub struct Held { pub id: str, pub at: i64 = 0, pub path: str = "", pub why: str = "", pub looks: u64 = 0, pub next: i64 = 0 }
+
+const HELD: str = "held.json"
+
+/// Looks what treg took in the end, and corrects the books. This asks nothing that costs money.
+pub fn settle(now: i64) needs { Vault, Source, std.sys.Clock } {
+    if Vault.read(HELD).len() < 3 { return }
+    for h in load<Vec<Held>>(HELD, []) {
+        if h.next > now { continue }
+        // A treg that doesn't answer shouldn't keep the rest waiting.
+        if now_ms() - now > 5000 { return }
+        // A laptop can sleep for days, so it also has to have looked some times.
+        let done = now - h.at > 4 * DAY_MS && h.looks > 10
+        if Source.settled(h.id) is .Some(cost) {
+            // Only what isn't in the books yet: this program can have stopped right after it wrote that down.
+            let had: f64 = 0.0
+            for s in spent_in(h.at) { if s.id == h.id { had = s.cost } }
+            let said: Option<()> = if std.f64.abs(cost - had) < 0.0000005 { .Some(()) } else { try Vault.append(month_file(h.at), std.json.encode(Spent { at: h.at, path: h.path.clone(), why: h.why.clone(), cost: cost - had, id: h.id.clone(), back: true })) }
+            done = said is .Some(_)
+        }
+        let saved: Option<()> = try change<Vec<Held>, ()>(HELD, [], { mut all =>
+            if done { all.retain({ x => x.id != h.id }) } else { for i in 0..all.len() { if all[i].id == h.id {
+                all[i].looks += 1
+                all[i].next = now + std.num.min(60_000 << std.num.min(h.looks, 6).to_i64(), HOUR_MS)
+            } } }
+        })
+        if saved is .None { return }
+    }
 }
 
 /// The months in which something was spent, such as `2026-12`, the latest first. The one of now is always there.
@@ -279,6 +324,9 @@ priv fn set_aside(q: Question, price: f64, limit: f64, now: i64) -> Option<(str,
     out
 }
 
+/// Whether something is being asked right now, or still has no answer. Then nobody knows yet what it costs.
+pub fn is_asking() -> bool needs { Vault } { load<Vec<Open>>(OPEN, []).any({ x => x.price > 0.0 }) }
+
 /// The answer is safe, so the next time it is a new question.
 pub fn let_go(q: Question) needs { Vault } {
     let name = name_of(q)
@@ -320,7 +368,7 @@ pub fn ask(q: Question) -> Answered needs { Vault, Source, std.sys.Clock } fails
         }
     }
     // The price can be a little off, so there is some room. treg refuses what costs more than this.
-    let got: Result<Fetched, NoAnswer> = try Source.fetch(q.path, q.body, price * 1.5 + 0.002, q.secs, label)
+    let got: Result<Fetched, NoAnswer> = try Source.fetch(q.path, q.body, std.f64.max(price * 1.5 + 0.002, q.most), q.secs, label)
     let f = match got {
         .Ok(x) => x
         .Err(NoAnswer.Broken { why, sent }) => {
@@ -337,7 +385,9 @@ pub fn ask(q: Question) -> Answered needs { Vault, Source, std.sys.Clock } fails
     }
     let cost = f.micro.to_f64() / 1_000_000.0
     // An answer that comes back for free can be in the list already.
-    if f.micro > 0 && !(f.back && spent_in(now).any({ s => s.id == f.id })) {
+    if f.micro > 0 && !(f.back && [now, now - DAY_MS].any({ at => spent_in(at).any({ s => s.id == f.id }) })) {
+        // This comes first: if the program stops right after it, `settle` puts in the books what isn't there.
+        if f.held { let _: Option<()> = try change<Vec<Held>, ()>(HELD, [], { mut all => all.push(Held { id: f.id.clone(), at: now, path: q.path.clone(), why: q.why.clone(), next: now + 60_000 }) }) }
         Vault.append(month_file(now), std.json.encode(Spent { at: now, path: q.path.clone(), why: q.why.clone(), cost, id: f.id.clone() })) ?? ()
     }
     let r: Result<Json, NoAnswer> = try {
@@ -432,14 +482,21 @@ pub layer Source.Treg(move other: str, move door: str): Source needs { Vault, We
     fn purse(token: str) -> Purse fails { NoAnswer } {
         let mine = if token.len() > 0 { token.clone() } else { token_or(other) }
         if mine.len() == 0 { fail NoAnswer.NoToken { why: "There is no token yet." } }
-        let me = look(door, "auth/me", mine)?
+        let me = look(door, "auth/me", mine, 10)?
         let p = Purse { team: me.text(0, "org") }
         let org = me.count(0, "org_id")
         if org > 0 {
-            let r: Result<Json, NoAnswer> = try look(door, "orgs/$org/balance?limit=1", mine)
+            let r: Result<Json, NoAnswer> = try look(door, "orgs/$org/balance?limit=1", mine, 10)
             if r is .Ok(j) { if j.maybe(0, "balance_micro") is .Some(n) { p.money = .Some(n / 1_000_000.0) } }
         }
         p
+    }
+    fn settled(id: str) -> Option<f64> {
+        let r: Option<Json> = try look(door, "calls/${encode(id)}", token_or(other), 3)
+        let .Some(j) = r else { return .None }
+        if is_one_of(["", "pending"], j.text(0, "async_task.status")) { return .None }
+        let .Some(n) = j.maybe(0, "async_task.settled_micro") else { return .None }
+        if n < 0.0 { .None } else { .Some(n / 1_000_000.0) }
     }
     fn is_demo() -> bool { false }
 }
@@ -450,8 +507,8 @@ priv fn token_or(other: str) -> str needs { Vault } {
 }
 
 /// Reads something about the account itself.
-priv fn look(door: str, path: str, token: str) -> Json needs { Web } fails { NoAnswer } {
-    let r: Result<Back, Unreachable> = try Web.send(Letter { url: "$door/$path", secs: 15, headers: [("X-Treg-Token", token.clone()), ("Accept", "application/json")] })
+priv fn look(door: str, path: str, token: str, secs: u64) -> Json needs { Web } fails { NoAnswer } {
+    let r: Result<Back, Unreachable> = try Web.send(Letter { url: "$door/$path", secs, headers: [("X-Treg-Token", token.clone()), ("Accept", "application/json")] })
     match r {
         .Ok(b) => {
             if b.status == 401 || b.status == 403 { fail NoAnswer.NoToken { why: "treg doesn't know this token." } }
@@ -490,7 +547,7 @@ priv fn wait_for(b: Back, tries: u64) -> u64 {
 
 priv fn read_treg(b: Back, path: str) -> Fetched fails { NoAnswer } {
     let back = b.header("x-treg-idempotent-replay") == "true"
-    let f = Fetched { text: b.body.clone(), micro: std.num.parse_u64(b.header(if back { "x-treg-original-cost-micro" } else { "x-treg-cost-micro" })) ?? 0, id: b.header("x-treg-call-id"), back }
+    let f = Fetched { text: b.body.clone(), micro: std.num.parse_u64(b.header(if back { "x-treg-original-cost-micro" } else { "x-treg-cost-micro" })) ?? 0, id: b.header("x-treg-call-id"), back, held: b.header("x-treg-reserved-micro").len() > 0 || (back && path.ends_with("/task_post")) }
     if b.status >= 200 && b.status < 300 { return f }
     let j = Json.read(b.body) ?? Json {}
     let (code, said) = (code_of(b, j), words_of(j))
@@ -625,6 +682,7 @@ pub layer Source.DataForSEO(move login: str, move password: str, move door: str)
         // DataForSEO has no balance API, so there is no amount left to show.
         Purse { team: user, money: .None }
     }
+    fn settled(_id: str) -> Option<f64> { .None }
     fn is_demo() -> bool { false }
 }
 
@@ -663,6 +721,7 @@ pub fn next_id() -> u64 needs { Vault } fails { std.sys.IoError } {
 pub layer Source.Says(move text: str, micro: u64): Source {
     fn fetch(_path: str, _body: str, _most: f64, _secs: u64, _label: str) -> Fetched fails { NoAnswer } { Fetched { text: text.clone(), micro, id: "c$micro" } }
     fn purse(_token: str) -> Purse fails { NoAnswer } { Purse {} }
+    fn settled(_id: str) -> Option<f64> { .None }
     fn is_demo() -> bool { true }
 }
 
@@ -673,6 +732,7 @@ pub layer Source.Breaks(sent: bool): Source needs { Vault } {
         fail NoAnswer.Broken { why: "Nobody knows.", sent }
     }
     fn purse(_token: str) -> Purse fails { NoAnswer } { Purse {} }
+    fn settled(_id: str) -> Option<f64> { .None }
     fn is_demo() -> bool { true }
 }
 
@@ -756,6 +816,7 @@ priv layer Source.No(cap: bool): Source needs { Vault } {
         read_treg(if cap { Back { status: 429, body: r#"{"detail":{"error":"daily_cap_reached"}}"#, headers: [("x-treg-error", "1")] } } else { Back { status: 404, body: "<h1>Not Found</h1>" } }, path)?
     }
     fn purse(_token: str) -> Purse fails { NoAnswer } { Purse {} }
+    fn settled(_id: str) -> Option<f64> { .None }
     fn is_demo() -> bool { true }
 }
 
@@ -795,6 +856,61 @@ test "a no from treg says nothing about what is paid" {
     } }
 }
 
+/// A source that holds 14 thousandths of a dollar for everything, and takes what it is told.
+priv layer Source.Holds(takes: Option<f64>): Source {
+    fn fetch(_path: str, _body: str, _most: f64, _secs: u64, _label: str) -> Fetched fails { NoAnswer } { Fetched { text: r#"{"status_code":20000,"tasks":[{"status_code":20100,"id":"t1"}]}"#, micro: 14_000, id: "c1", held: true } }
+    fn purse(_token: str) -> Purse fails { NoAnswer } { Purse {} }
+    fn settled(_id: str) -> Option<f64> { takes }
+    fn is_demo() -> bool { true }
+}
+
+priv fn waiting() -> Vec<Held> needs { Vault } { load<Vec<Held>>(HELD, []) }
+
+test "what treg gives back is gone from the books" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } { provide { Vault.Disk("/d") } {
+        let q = Question { path: "dataforseo/serp/google/organic/task_post", body: "[]", price: .Some(0.014), keep: 0, why: "Places" }
+        let now = now_ms()
+        provide { Source.Holds(.None) } {
+            let _ = ask(q)?
+            assert dollars(spent_today(now)) == "$$0.014" && waiting().len() == 1
+            // Not yet: first after a minute, and then after a longer one.
+            settle(now)
+            assert waiting()[0].looks == 0
+            settle(now + 60_000)
+            assert waiting()[0].looks == 1 && waiting()[0].next == now + 120_000 && dollars(spent_today(now)) == "$$0.014"
+        }
+        provide { Source.Holds(.Some(0.0108)) } {
+            let was = Vault.read(HELD)
+            settle(now + 200_000)
+            let all = spent_in(now)
+            assert waiting().len() == 0 && all.len() == 1 && all[0].why == "Places" && std.f64.abs(all[0].cost - 0.0108) < 0.0000001 && std.f64.abs(spent_today(now) - 0.0108) < 0.0000001
+            // If the program stopped before it forgot about it, it isn't given back twice.
+            Vault.write(HELD, was)?
+            settle(now + 200_000)
+            assert waiting().len() == 0 && std.f64.abs(spent_today(now) - 0.0108) < 0.0000001
+            // And if it stopped before the line was in the books, that one comes now, and with its name.
+            let lost: Vec<Held> = [Held { id: "c9", at: now, why: "More places" }]
+            Vault.write(HELD, std.json.encode(lost))?
+            settle(now + 200_000)
+            assert spent_in(now).len() == 2 && spent_in(now)[1].why == "More places" && std.f64.abs(spent_today(now) - 0.0216) < 0.0000001
+            Vault.write(HELD, "[]")?
+        }
+        // What failed costs nothing, and after four days nobody looks anymore.
+        provide { Source.Holds(.Some(0.0)) } {
+            let one: Vec<Held> = [Held { id: "c1", at: now }]
+            Vault.write(HELD, std.json.encode(one))?
+            settle(now + 60_000)
+            assert std.f64.abs(spent_today(now) - 0.0108) < 0.0000001 && spent_in(now)[0].cost < 0.0000001
+        }
+        provide { Source.Holds(.None) } {
+            let two: Vec<Held> = [Held { id: "c2", at: now }, Held { id: "c3", at: now, looks: 11 }]
+            Vault.write(HELD, std.json.encode(two))?
+            settle(now + 5 * DAY_MS)
+            assert waiting().len() == 1 && waiting()[0].id == "c2" && waiting()[0].looks == 1
+        }
+    } }
+}
+
 test "what treg says when it says no" {
     let no: fn(u64, str, str) -> Result<Fetched, NoAnswer> = { status, body, path => try read_treg(Back { status, body: body.clone(), headers: [("x-treg-error", "1"), ("x-treg-call-id", "c1")] }, path) }
     assert no(402, r#"{"detail":{"error":"insufficient_balance","balance_micro":12}}"#, "dataforseo/x") is .Err(NoAnswer.NoMoney)
@@ -811,7 +927,10 @@ test "what treg says when it says no" {
     let paid = read_treg(Back { status: 500, body: "oops", headers: [("x-treg-call-id", "c1"), ("x-treg-cost-micro", "4000")] }, "dataforseo/x")?
     assert paid.micro == 4000 && paid.wrong is .Some(NoAnswer.Down { .. })
     let f = read_treg(Back { status: 200, body: "{}", headers: [("x-treg-cost-micro", "0"), ("x-treg-original-cost-micro", "12120"), ("x-treg-idempotent-replay", "true"), ("x-treg-call-id", "c1")] }, "dataforseo/x")?
-    assert f.micro == 12_120 && f.id == "c1" && f.back
+    assert f.micro == 12_120 && f.id == "c1" && f.back && !f.held
+    let queued = read_treg(Back { status: 200, body: "{}", headers: [("x-treg-cost-micro", "14400"), ("x-treg-reserved-micro", "14400"), ("x-treg-call-id", "c1")] }, "dataforseo/x/task_post")?
+    let again = read_treg(Back { status: 200, body: "{}", headers: [("x-treg-original-cost-micro", "14400"), ("x-treg-idempotent-replay", "true"), ("x-treg-call-id", "c1")] }, "dataforseo/x/task_post")?
+    assert queued.held && queued.micro == 14_400 && again.held && again.back
 }
 
 test "when to ask treg again" {

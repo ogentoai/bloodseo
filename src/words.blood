@@ -241,6 +241,10 @@ pub struct Hit {
     pub text: str = ""
     /// Questions, searches or sources that are in it.
     pub more: Vec<str> = []
+    /// What the sources of an AI answer are called, in the same order.
+    pub names: Vec<str> = []
+    /// What Google shows in place of the address, if it hides that one: `https://example.com › blog`.
+    pub crumb: str = ""
 }
 
 pub fn search_question(word: str, m: Market, device: str, depth: u64) -> Question {
@@ -256,26 +260,32 @@ pub fn hits_in(j: Json, at: u64, path: str) -> Vec<Hit> {
     let out: Vec<Hit> = []
     for i in j.items(at, path) {
         let kind = j.text(i, "type")
-        let h = Hit { kind: kind.clone(), spot: j.count(i, "rank_absolute"), url: j.text(i, "url"), title: j.text(i, "title"), text: j.text(i, "description") }
+        let h = Hit { kind: kind.clone(), spot: j.count(i, "rank_absolute"), url: clean_address(j.text(i, "url")), title: j.text(i, "title"), text: j.text(i, "description") }
         if kind == "organic" { h.place = j.count(i, "rank_group") }
         h.site = site_of(j, i)
-        // Google hides the address of a page behind one of its own now and then.
-        if is_veiled(h.url) { h.url = if h.site.len() > 0 { "https://${h.site}/" } else { "" } }
+        // Google hides the addresses of pages behind its own. In a browser those do lead there.
+        if is_veiled(h.url) { h.crumb = if j.text(i, "breadcrumb").starts_with("http") || j.text(i, "website_name").len() == 0 { j.text(i, "breadcrumb") } else { j.text(i, "website_name") } }
         match kind {
             "people_also_ask" => h.more = [j.text(x, "title") for x in j.items(i, "items")]
             "related_searches" | "people_also_search" => h.more = j.texts(i, "items")
             "ai_overview" => {
                 let said: Vec<str> = [j.text(x, "text") for x in j.items(i, "items") if j.text(x, "text").len() > 0]
-                h.text = if j.text(i, "markdown").len() > 0 { j.text(i, "markdown") } else { std.text.join(said, "\n") }
-                let pages: Vec<str> = [j.text(x, "url") for x in j.items(i, "references")]
+                let raw = if j.text(i, "markdown").len() > 0 { j.text(i, "markdown") } else { std.text.join(said, "\n") }
+                h.text = neat(raw)
+                let pages: Vec<(str, str)> = [(j.text(x, "url"), j.text(x, "source")) for x in j.items(i, "references")]
                 for part in j.items(i, "items") {
-                    for x in j.items(part, "references") { pages.push(j.text(x, "url")) }
-                    // Cards with a product and its shop aren't in the text, and people do see them.
-                    if j.text(part, "type") == "ai_overview_shopping" { for x in j.items(part, "items") { if j.text(x, "title").len() > 0 { h.text.push("\n- ${j.text(x, "title")}${if j.text(x, "seller").len() > 0 { ", ${j.text(x, "seller")}" } else { "" }}") } } }
+                    for x in j.items(part, "references") { pages.push((j.text(x, "url"), j.text(x, "source"))) }
+                    // People see cards with a product and its shop. Mostly they are in the text already.
+                    if j.text(part, "type") == "ai_overview_shopping" { for x in j.items(part, "items") { if j.text(x, "title").len() > 0 && !h.text.contains(j.text(x, "title")) { h.text.push("\n- ${j.text(x, "title")}${if j.text(x, "seller").len() > 0 { ", ${j.text(x, "seller")}" } else { "" }}") } } }
                 }
                 // A page that the text links to is a source too, also when Google doesn't list it.
-                for u in linked_pages(h.text) { if !(bare_site(u) == "google.com" || bare_site(u).ends_with(".google.com")) { pages.push(u.clone()) } }
-                for u in pages { if u.len() > 0 && !h.more.contains(u) { h.more.push(u.clone()) } }
+                for u in linked_pages(raw) { if !is_veiled(u) && !bare_site(u).ends_with("google.com") { pages.push((u.clone(), "")) } }
+                for (u, name) in pages {
+                    let to = clean_address(u)
+                    if to.len() == 0 || h.more.contains(to) || (is_googles(to) && !is_veiled(to)) { continue }
+                    h.names.push(if name.len() > 0 { tidy(name) } else { bare_site(to) })
+                    h.more.push(to)
+                }
             }
             "local_pack" | "map" => h.title = j.text(i, "title")
             _ => {}
@@ -295,22 +305,26 @@ pub fn linked_pages(text: str) -> Vec<str> {
         if b[i] != ']' { continue }
         let from = open.pop() ?? continue
         if i + 1 >= b.len() || b[i + 1] != '(' || (from > 0 && b[from - 1] == '!') { continue }
-        let end = i + 2
-        while end < b.len() && b[end] != ')' && b[end] != ' ' && b[end] != '\n' { end += 1 }
-        let url = std.text.from_utf8_lossy(b[i + 2..end])
-        if url.starts_with("http://") || url.starts_with("https://") { out.push(url) }
+        let end = end_of_address(text, i + 2)
+        let url = std.text.from_utf8_lossy(b[i + 2..end]).split(" ")[0].clone()
+        if end < b.len() && url.starts_with("http://") || url.starts_with("https://") { out.push(url) }
     }
     out
 }
 
-priv fn is_veiled(url: str) -> bool { url.contains("google.com/goto") || url.contains("google.com/url?") }
+/// Websites with names instead of addresses in the line above the title: `YouTube · Night School`.
+const BIG_NAMES: [(str, str); 9] = [("YouTube", "youtube.com"), ("Reddit", "reddit.com"), ("Facebook", "facebook.com"), ("Instagram", "instagram.com"), ("TikTok", "tiktok.com"), ("LinkedIn", "linkedin.com"), ("Quora", "quora.com"), ("Pinterest", "pinterest.com"), ("X", "x.com")]
 
 /// Whose page it is. If Google hides the address, the line above the title says it: `https://example.com › blog`.
 priv fn site_of(j: Json, at: u64) -> str {
-    let site = bare_site(j.text(at, "domain"))
-    if !is_veiled(j.text(at, "url")) { return site }
+    let (url, site) = (j.text(at, "url"), bare_site(j.text(at, "domain")))
+    if !is_veiled(url) { return if site == "google.com" && url.len() > 0 { bare_site(url) } else { site } }
     let crumb = j.text(at, "breadcrumb")
-    if crumb.starts_with("http") { bare_site(crumb.split(" ")[0].clone()) } else { "" }
+    if crumb.starts_with("http") { return bare_site(crumb.split(" ")[0].clone()) }
+    let name = j.text(at, "website_name")
+    if name.contains(".") && !name.contains(" ") { return bare_site(name) }
+    for (n, s) in BIG_NAMES { if name == n || name.replace("\u{a0}", " ").starts_with("$n ·") { return s.clone() } }
+    ""
 }
 
 /// `https://www.Example.com/shop?x=1` as `example.com`.
@@ -382,10 +396,10 @@ test "ideas from two answers, every keyword once" {
 }
 
 test "links in a text" {
-    assert linked_pages("See [the shop](https://a.example/x) and ![a picture](https://a.example/p.png), [![x](https://b.example/i.png)](https://b.example/y \"t\"), [no](/here) [or] this.") == ["https://a.example/x", "https://b.example/y"]
-    let j = Json.read(r#"{"items":[{"type":"ai_overview","markdown":"Buy at [A](https://a.example/x) or [Google](https://www.google.com/y).","references":[{"url":"https://b.example/"}],"items":[{"type":"ai_overview_element","references":[{"url":"https://c.example/"},{"url":"https://b.example/"}]},{"type":"ai_overview_shopping","items":[{"title":"Stake","seller":"Van Helsing"}]}]}]}"#) ?? Json {}
+    assert linked_pages("See [the shop](https://a.example/x) and ![a picture](https://a.example/p.png), [![x](https://b.example/i.png)](https://b.example/y \"t\"), [no](/here) [or] this, and [a pot](https://c.example/Chemex_(pot)).") == ["https://a.example/x", "https://b.example/y", "https://c.example/Chemex_(pot)"]
+    let j = Json.read(r#"{"items":[{"type":"ai_overview","markdown":"Buy at [A](https://a.example/x) or [Google](https://www.google.com/search?q=y).","references":[{"url":"https://b.example/"}],"items":[{"type":"ai_overview_element","references":[{"url":"https://c.example/"},{"url":"https://b.example/"}]},{"type":"ai_overview_shopping","items":[{"title":"Stake","seller":"Van Helsing"}]}]}]}"#) ?? Json {}
     let h = hits_in(j, 0, "items")[0].clone()
-    assert h.more == ["https://b.example/", "https://c.example/", "https://a.example/x"] && h.text.ends_with("- Stake, Van Helsing")
+    assert h.more == ["https://b.example/", "https://c.example/", "https://a.example/x"] && h.text == "Buy at [A](https://a.example/x) or Google.\n- Stake, Van Helsing"
 }
 
 test "whose page it is" {
@@ -393,6 +407,11 @@ test "whose page it is" {
     assert is_on("shop.example.com", "example.com") && !is_on("badexample.com", "example.com") && !is_on("example.com", "")
     let j = Json.read(r#"{"items":[{"type":"organic","rank_group":3,"rank_absolute":5,"domain":"www.google.com","url":"https://www.google.com/goto?url=abc","breadcrumb":"https://www.stakes.example › shop","title":"Stakes"},{"type":"people_also_ask","rank_absolute":6,"items":[{"title":"Do stakes work?"}]}]}"#) ?? Json {}
     let h = hits_in(j, 0, "items")
-    assert h[0].site == "stakes.example" && h[0].place == 3 && h[0].url == "https://stakes.example/" && h[1].more == ["Do stakes work?"] && h[1].place == 0
+    assert h[0].site == "stakes.example" && h[0].place == 3 && h[0].url == "https://www.google.com/goto?url=abc" && h[0].crumb == "https://www.stakes.example › shop" && h[1].more == ["Do stakes work?"] && h[1].place == 0
+    // What Google gives when it hides everything, and the same with the pages behind it.
+    let hidden = Json.read(r#"{"items":[{"type":"organic","rank_group":1,"domain":"google.com","url":"https://google.com/goto?url=a","breadcrumb":"160+ views · 2 months ago","website_name":"YouTube\u00a0·\u00a0Night School"},{"type":"organic","rank_group":2,"domain":"google.com","url":"https://google.com/goto?url=b","breadcrumb":"1.2K views","website_name":"Night School"},{"type":"organic","rank_group":3,"domain":"google.com","url":"https://www.stakes.example/x?srsltid=1"},{"type":"ai_overview","markdown":"Try Oslo[Oslo](https://google.com/goto?url=c).","references":[{"source":"Night School","domain":"google.com","url":"https://google.com/goto?url=d"},{"source":"Google","url":"https://www.google.com/search?q=product"}]}]}"#) ?? Json {}
+    let x = hits_in(hidden, 0, "items")
+    assert x[0].site == "youtube.com" && x[0].crumb.starts_with("YouTube") && x[1].site == "" && x[1].crumb == "Night School" && x[2].site == "stakes.example" && x[2].url == "https://www.stakes.example/x" && x[2].crumb == ""
+    assert x[3].text == "Try Oslo." && x[3].names == ["Night School"] && x[3].more == ["https://google.com/goto?url=d"]
     assert extra_name("jobs_box") == "Jobs box" && extra_name("ai_overview") == "AI answer"
 }

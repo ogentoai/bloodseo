@@ -11,17 +11,37 @@ pub struct Call {
     pub now: i64
     pub home: str
     pub cost: f64 = 0.0
-    /// It asked something that costs money, or could have.
+    /// It got an answer now that could have cost money.
     pub paid: bool = false
+    /// Something in it was here already.
+    pub known: bool = false
     /// Pictures that go with the answer, as PNG in base64.
     pub pictures: Vec<str> = []
 }
 
 pub fn Call.ask(mut c: Call, q: Question) -> Json needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
-    if q.cost() > 0.0 { c.paid = true }
     let a = ask(q)?
+    if q.cost() > 0.0 { if a.kept { c.known = true } else { c.paid = true } }
     if !a.kept { c.cost += a.cost }
     a.json
+}
+
+/// What is behind the addresses that Google hides, for who wants to read those pages. What doesn't open stays hidden: there
+/// is an answer already, so this never fails.
+pub fn Call.unveil(mut c: Call, urls: Vec<str>) -> Map<str, str> needs { Vault, Source, std.sys.Clock } {
+    let hidden: Vec<str> = []
+    for u in urls { if is_veiled(u) && !hidden.contains(u) { hidden.push(u.clone()) } }
+    let out: Map<str, str> = Map.new()
+    let at: u64 = 0
+    while at < hidden.len() {
+        let some: Vec<str> = [hidden[i].clone() for i in at..std.num.min(at + VEILS, hidden.len())]
+        at += some.len()
+        let (q, began) = (unveil_question(some), now_ms())
+        let j: Option<Json> = try c.ask(q)
+        // Even if it didn't work, it can have cost something, and then that is in the books.
+        if j is .Some(x) { for (from, to) in read_unveiled(x) { out.insert(from.clone(), to.clone()) } } else { for s in spent_in(began) { if s.at >= began && s.path == q.path { c.cost += s.cost } } }
+    }
+    out
 }
 
 pub fn Call.text(c: Call, key: str) -> str { c.a.text(0, key).trim() }
@@ -137,7 +157,7 @@ pub fn call_tool(name: str, args: Json, ask: Ask) -> (str, bool, Vec<str>) needs
     let r: Result<str, NoAnswer> = try use_tool(name, mut c)
     match r {
         .Ok(text) => {
-            let price = if c.cost > 0.0 { "\n\nThis cost ${dollars(c.cost)}. Today ${dollars(spent_today(now_ms()))} of ${dollars(settings().limit)} is spent." } else if c.paid { "\n\nThis was asked before, so it was free." } else { "" }
+            let price = if c.cost > 0.0 { "\n\nThis cost ${dollars(c.cost)}. Today ${dollars(spent_today(now_ms()))} of ${dollars(settings().limit)} is spent." } else if c.paid { "\n\nThis cost nothing." } else if c.known { "\n\nThis was asked before, so it was free." } else { "" }
             ("$text$price", false, c.pictures.clone())
         }
         .Err(e) => (e.say(), true, [])

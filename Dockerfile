@@ -1,6 +1,6 @@
 # docker build -t bloodseo . && docker run -p 7778:7778 -v bloodseo:/data bloodseo
 FROM debian:13-slim AS get
-ARG VERSION=0.1.1
+ARG VERSION=0.1.2
 RUN apt-get update -qq && apt-get install -yqq --no-install-recommends curl ca-certificates >/dev/null
 WORKDIR /get
 RUN name=bloodseo-linux-$([ "$(uname -m)" = aarch64 ] && echo arm64 || echo x64) && from=https://github.com/ogentoai/bloodseo/releases/download/v$VERSION && \

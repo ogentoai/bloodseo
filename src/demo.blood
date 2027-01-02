@@ -20,13 +20,14 @@ pub layer Source.Demo(wait: i64): Source needs { std.sys.Clock, std.tasks.Tasks 
             let tasks: Vec<str> = ["{\"id\":${made[i]},\"status_code\":20100,\"status_message\":\"Task Created.\",\"cost\":${show_num(if i < costs.len() { costs[i] } else { 0.0 })},\"result\":null}" for i in 0..made.len()]
             return Fetched { micro: (sum * 1_000_000.0).round().to_u64(), id: "demo", text: "{\"status_code\":20000,\"tasks\":[${std.text.join(tasks, ",")}]}" }
         }
-        // For these two the price that we count on is the highest one.
+        // For these two the price that we count on is higher than most answers cost.
         let cost = if path.contains("perplexity") { 0.005861 } else if path.contains("claude") { 0.0245 } else { price_of(path, count) }
         if path.contains("serp/google/organic/live") { cost = word_price(j.text(0, "0.keyword"), j.count(0, "0.depth"), false) + (if j.yes(0, "0.load_async_ai_overview") { 0.002 } else { 0.0 }) }
         let micro = (cost * 1_000_000.0).round().to_u64()
         Fetched { micro, id: "demo", text: "{\"status_code\":20000,\"status_message\":\"Ok.\",\"cost\":${show_num(cost)},\"tasks\":[{\"id\":\"demo\",\"status_code\":20000,\"status_message\":\"Ok.\",\"cost\":${show_num(cost)},\"result\":$result}]}" }
     }
     fn purse(_token: str) -> Purse fails { NoAnswer } { Purse { team: "Van Helsing", money: .Some(13.13) } }
+    fn settled(_id: str) -> Option<f64> { .None }
     fn is_demo() -> bool { true }
 }
 

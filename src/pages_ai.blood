@@ -119,7 +119,7 @@ priv fn ai_settings(v: View, a: AiPlan, bad: Option<str>) -> http.Response needs
         if known(suggest_question(v.p)) is .Some(x) { for q in questions_in(read_said(minds()[0], x.json).text) { if !w.prompts.any({ p => p.text.lower() == q.lower() }) { w.prompts.push(Prompt { id: 0, text: q.clone() }) } } }
     }
     let sum: Vec<str> = [per_line("prompts"), per_choice("mind", [(m.id.clone(), if m.queued > 0.0 { m.queued } else { m.price }) for m in minds()]), per_rhythm()]
-    let out = "${ai_top(v, "Questions", a, true)}${no_answer(bad)}<div class=\"stack\"><p class=\"say\">Write down what your customers ask an AI. Blood SEO asks it for them, and looks whether ${esc(v.p.called())} is named, who else is, and which pages it read. Ask the way people do before they know you: “Where can I buy a good wooden stake?”</p><form method=\"post\" class=\"make\"><label class=\"field\">Questions, one on every line<textarea name=\"prompts\" style=\"min-height:190px\" placeholder=\"Where can I buy a good wooden stake?\nWhat do I need for my first night as a vampire hunter?\">${esc(std.text.join([x.text.clone() for x in w.prompts], "\n"))}</textarea></label><div class=\"field\">Whom to ask<div class=\"line\">${mind_boxes(w.minds, false)}</div></div><div class=\"field\">Where<div class=\"line\">${choose_where(w.market)}</div></div><div class=\"field\">How often<div class=\"line\">${choose_rhythm(w.rhythm)}</div><small>One question costs from ${dollars(0.0012)} to ${dollars(0.03)}, by whom you ask. By itself it goes through the queue, which is the cheapest way.</small></div><div class=\"line\">${pay_for("save", "Save", w.month(), sum, "$$ a month")}${pay_for("suggest", "Let ChatGPT think of ten questions", minds()[0].price, [], "$$")}</div></form></div>"
+    let out = "${ai_top(v, "Questions", a, true)}${no_answer(bad)}<div class=\"stack\"><p class=\"say\">Write down what your customers ask an AI. Blood SEO asks it for them, and looks whether ${esc(v.p.called())} is named, who else is, and which pages it read. Ask the way people do before they know you: “Where can I buy a good wooden stake?”</p><form method=\"post\" class=\"make\"><label class=\"field\">Questions, one on every line<textarea name=\"prompts\" style=\"min-height:190px\" placeholder=\"Where can I buy a good wooden stake?\nWhat do I need for my first night as a vampire hunter?\">${esc(std.text.join([x.text.clone() for x in w.prompts], "\n"))}</textarea></label><div class=\"field\">Whom to ask<div class=\"line\">${mind_boxes(w.minds, false)}</div></div><div class=\"field\">Where<div class=\"line\">${choose_where(w.market)}</div></div><div class=\"field\">How often<div class=\"line\">${choose_rhythm(w.rhythm)}</div><small>One question costs from ${dollars(0.0012)} to ${dollars(0.05)}, by whom you ask. By itself it goes through the queue, which is the cheapest way.</small></div><div class=\"line\">${pay_for("save", "Save", w.month(), sum, "$$ a month")}${pay_for("suggest", "Let ChatGPT think of ten questions", minds()[0].price, [], "$$")}</div></form></div>"
     v.page("AI answers", "/ai", out)
 }
 
@@ -193,7 +193,7 @@ priv fn ai_result(v: View, a: AiPlan, bad: Option<str>) -> http.Response needs {
     let asked: Vec<(u64, str)> = []
     for s in said { if !asked.any({ x => x.0 == s.prompt }) { asked.push((s.prompt, s.ask.clone())) } }
     let used = [m.clone() for m in minds() if said.any({ s => s.mind == m.id })]
-    out.push("<section><header><h2>Every question</h2><span class=\"soft\">${ago(v.ask.now - run.at)}, for ${dollars(run.cost)}</span></header><div class=\"scroll\"><table class=\"table answers\"><thead><tr><th>Question</th>${std.text.join(["<th class=\"m\">${m.name.replace("Google ", "")}</th>" for m in used], "")}</tr></thead><tbody>")
+    out.push("<section><header><h2>Every question</h2><span class=\"soft\">${ago(v.ask.now - run.at)}, for ${if run.slow { "at most " } else { "" }}${dollars(run.cost)}</span></header><div class=\"scroll\"><table class=\"table answers\"><thead><tr><th>Question</th>${std.text.join(["<th class=\"m\">${m.name.replace("Google ", "")}</th>" for m in used], "")}</tr></thead><tbody>")
     for (id, text) in asked {
         out.push("<tr><td>${esc(text)}</td>")
         for m in used {
@@ -210,8 +210,32 @@ priv fn ai_result(v: View, a: AiPlan, bad: Option<str>) -> http.Response needs {
     v.page("AI answers", "/ai", out)
 }
 
+/// The start of an answer, cut off at the end of a line, so that no link is cut in two and no heading stays behind alone.
+pub fn clip_answer(text: str, most: u64) -> str {
+    let lines: Vec<str> = []
+    let size: u64 = 0
+    for line in text.split("\n") {
+        if lines.len() > 0 && size + line.len() > most {
+            while lines.len() > 1 && (lines[lines.len() - 1].len() == 0 || lines[lines.len() - 1].starts_with("#")) { lines.truncate(lines.len() - 1) }
+            return "${std.text.join(lines, "\n")} …"
+        }
+        size += line.len() + 1
+        lines.push(line.clone())
+    }
+    text.clone()
+}
+
+test "links in an answer" {
+    assert light_up("**Use** a [pot](https://a.example/Chemex_(pot)), [b](http") == "<b>Use</b> a <a href=\"https://a.example/Chemex_(pot)\" rel=\"noreferrer noopener\" target=\"_blank\">pot</a>, [b](http"
+}
+
+test "the start of an answer" {
+    let text = "Buy [ash](https://a.example).\n\n### Where\n\n- At the shop around the corner"
+    assert clip_answer(text, 100) == text && clip_answer(text, 50) == "Buy [ash](https://a.example). …" && clip_answer(text, 3) == "Buy [ash](https://a.example). …"
+}
+
 /// `**bold**`, `# Headings` and `[links](https://…)` in text that is safe already.
-priv fn light_up(safe: str) -> str {
+pub fn light_up(safe: str) -> str {
     let out: Vec<str> = []
     for raw in safe.split("\n") {
         let line = raw.clone()
@@ -229,9 +253,9 @@ priv fn light_up(safe: str) -> str {
     loop {
         let mid: Option<u64> = try all.find_from("](http", at)
         let .Some(m) = mid else { break }
-        let end: Option<u64> = try all.find_from(")", m)
+        let e = end_of_address(all, m + 2)
         let open: Option<u64> = try all[at..m].rfind("[")
-        if end is .Some(e) && open is .Some(o) && !all[m + 2..e].contains(" ") {
+        if e < all.len() && open is .Some(o) && !all[m + 2..e].contains(" ") {
             done.push("${all[at..at + o]}<a href=\"${all[m + 2..e]}\" rel=\"noreferrer noopener\" target=\"_blank\">${all[at + o + 1..m]}</a>")
             at = e + 1
         } else {
@@ -320,7 +344,7 @@ priv fn ask_once(v: View, a: AiPlan, bad: Option<str>) -> http.Response needs { 
     if picks.len() == 0 { picks = ["chatgpt", "gemini"] }
     // What was asked today is there already, and costs nothing.
     let price = cost_of([mind_question(m, text, v.p.market, true) for m in minds() if picks.contains(m.id)], false, v.ask.now)
-    let out = "${ai_top(v, "Ask something once", a, false)}${no_answer(bad)}<form method=\"post\" action=\"${v.to("/ai")}?tab=ask\" class=\"stack\" style=\"gap:14px;margin-bottom:30px\">${hidden("do", "ask")}<div class=\"line\"><input class=\"grow\" name=\"prompt\" value=\"${esc(text)}\" placeholder=\"Where can I buy a good wooden stake?\" aria-label=\"A question\" maxlength=\"500\" required>${pay_for("", "Ask", price, [per_choice("mind", [(m.id.clone(), m.price) for m in minds()])], "$$")}</div><div class=\"line\">${mind_boxes(picks, true)}</div></form>"
+    let out = "${ai_top(v, "Ask something once", a, false)}${no_answer(bad)}<form method=\"post\" action=\"${v.to("/ai")}?tab=ask\" class=\"stack\" style=\"gap:14px;margin-bottom:30px\">${hidden("do", "ask")}<div class=\"line\"><input class=\"grow\" name=\"prompt\" value=\"${esc(text)}\" placeholder=\"Where can I buy a good wooden stake?\" aria-label=\"A question\" maxlength=\"500\" required>${pay_for("", "Ask", price, [per_choice("mind", [(m.id.clone(), m.price) for m in minds()])], "$$")}</div><div class=\"line\">${mind_boxes(picks, true)}</div><small class=\"soft\">Google AI Overviews takes a minute or two. Google hides which pages it read, and they are opened one by one.</small></form>"
     if text.len() > 0 {
         out.push("<div class=\"halves\">")
         for m in minds() {
