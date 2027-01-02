@@ -9,7 +9,7 @@ Blood SEO has the same tools with the same inputs, and the same workflows. This 
 - **An agent inside the app.** Connect your own.
 - **Notices**, and a report by e-mail every week. The result is there when you look.
 - **Reports inside another website**, and changes that go straight to Webflow.
-- **Other sources of data than DataForSEO and treg.** SEO data comes directly from DataForSEO or through treg. You can't use a key of Moz or cloro, and Analytics is only Google's, not Plausible, Umami or PostHog. Search Console, Analytics and the research routes still go through treg.
+- **Other sources of data.** Everything comes through treg or from [your own account at DataForSEO](costs.md#your-own-account-at-dataforseo). You can't use a key of Moz or cloro, and Analytics is only Google's, not Plausible, Umami or PostHog.
 - **A look back at the year**, which OpenSEO calls Wrapped.
 
 ## The same, in another way
@@ -25,7 +25,7 @@ Blood SEO has the same tools with the same inputs, and the same workflows. This 
 
 ## Better in Blood SEO
 
-- **An answer that gets lost isn't paid twice**, also if the program stops halfway. [How that works](costs.md)
+- **With treg, an answer that gets lost isn't paid twice**, also if the program stops halfway. [How that works](costs.md)
 - **There is a limit for every day** in dollars, for you and your agents.
 - **The price is on the button**, and nothing is asked if it isn't right anymore.
 - **The skills come with the server.** There is nothing to install or update next to it.

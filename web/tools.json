@@ -2,7 +2,7 @@
  {
   "name": "whoami",
   "title": "Who am I",
-  "description": "What this server is, whether it has a token of treg.to, and what was spent today of how much is allowed. Free.",
+  "description": "What this server is, where its data comes from, and what was spent today of how much is allowed. Free.",
   "inputSchema": {
    "type": "object",
    "properties": {}

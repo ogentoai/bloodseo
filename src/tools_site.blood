@@ -2,8 +2,9 @@
 namespace bloodseo
 
 pub fn tool_whoami(c: Call) -> str needs { Vault, Source } {
-    let s = settings()
-    "Blood SEO $VERSION, on ${c.home}. ${if Source.is_demo() { "This is the demo: the shop and all numbers are made up." } else if s.provider == "dataforseo" && s.dfs_login.len() > 0 { "It has a DataForSEO login." } else if s.provider == "dataforseo" { "It has no DataForSEO login in its settings yet. A person can paste one on ${c.home}/setup." } else if s.token.len() > 0 { "It has a token of treg.to." } else { "It has no token of treg.to in its settings yet. A person can paste one on ${c.home}/setup." }} Today ${dollars(spent_today(c.now))} of at most ${dollars(s.limit)} is spent. A credit is a thousandth of a dollar."
+    let (s, k) = (settings(), Source.keys())
+    let from = if Source.is_demo() { "This is the demo: the shop and all numbers are made up." } else if k.own { "It asks DataForSEO with an account of its own${if k.treg { ", and has a token of treg.to for the rest." } else { ". It has no token of treg.to, so Search Console, Analytics, searching the web, companies and people don't work yet." }}" } else if k.treg { "It has a token of treg.to." } else { "It has no token of treg.to yet. A person can paste one on ${c.home}/setup." }
+    "Blood SEO $VERSION, on ${c.home}. $from Today ${dollars(spent_today(c.now))} of at most ${dollars(s.limit)} is spent. A credit is a thousandth of a dollar."
 }
 
 pub fn tool_list_projects(c: Call) -> str needs { Vault } {

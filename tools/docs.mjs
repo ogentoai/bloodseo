@@ -14,7 +14,7 @@ const groups = {
   'The web': 'scrape_page map_website crawl_website search_web research_web search_news search_google_jobs get_brand_profile get_website_styleguide search_companies search_people enrich_person',
   'Reports': 'get_report_format save_report list_reports get_report set_report_sharing delete_report list_report_templates save_report_template delete_report_template',
 };
-let out = `# All ${tools.length} tools\n\nThey have the names and inputs of [OpenSEO's tools](https://github.com/every-app/open-seo). Free means that nothing is asked of treg, or that treg gives it for nothing. [Connect your agent](ai-agents.md)\n`;
+let out = `# All ${tools.length} tools\n\nThey have the names and inputs of [OpenSEO's tools](https://github.com/every-app/open-seo). Free means that nobody charges for it. [Connect your agent](ai-agents.md)\n`;
 const left = new Set(by.keys());
 for (const [title, names] of Object.entries(groups)) {
   out += `\n## ${title}\n\n| Tool | What it does |\n| --- | --- |\n`;

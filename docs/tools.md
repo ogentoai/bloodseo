@@ -1,12 +1,12 @@
 # All 106 tools
 
-They have the names and inputs of [OpenSEO's tools](https://github.com/every-app/open-seo). Free means that nothing is asked of treg, or that treg gives it for nothing. [Connect your agent](ai-agents.md)
+They have the names and inputs of [OpenSEO's tools](https://github.com/every-app/open-seo). Free means that nobody charges for it. [Connect your agent](ai-agents.md)
 
 ## The project
 
 | Tool | What it does |
 | --- | --- |
-| `whoami` | What this server is, whether it has a token of treg.to, and what was spent today of how much is allowed. Free. |
+| `whoami` | What this server is, where its data comes from, and what was spent today of how much is allowed. Free. |
 | `list_projects` | The projects with their IDs, websites and markets. Other tools want a projectId from here. Pass domain to find the one of a website. Free. |
 | `create_project` | Make a project for a website. Free. |
 | `archive_project` | Put a project away. Its scheduled checks stop, and its data is kept. A person can bring it back. Free. |

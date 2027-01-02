@@ -40,7 +40,7 @@ Each ends with a report that they can read, print and send on.
 ## Where numbers come from
 
 - **Search Console and Analytics** are Google's own numbers about this website. They are measured and free. Always start there.
-- **Searches, difficulty, places and links** come from DataForSEO through treg.to. The places are looked up. Searches a month and visits of other websites are estimates.
+- **Searches, difficulty, places and links** come from DataForSEO. The places are looked up. Searches a month and visits of other websites are estimates.
 - **The audit** reads the website itself.
 - **AI answers** are single answers. The next one can be different.
 

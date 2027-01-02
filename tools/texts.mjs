@@ -1,6 +1,6 @@
 // What Blood SEO says about each tool. The names and the inputs are OpenSEO's, see openseo.mjs.
 export const tools = {
-  whoami: 'What this server is, whether it has a token of treg.to, and what was spent today of how much is allowed. Free.',
+  whoami: 'What this server is, where its data comes from, and what was spent today of how much is allowed. Free.',
   list_projects: 'The projects with their IDs, websites and markets. Other tools want a projectId from here. Pass domain to find the one of a website. Free.',
   create_project: 'Make a project for a website. Free.',
   archive_project: 'Put a project away. Its scheduled checks stop, and its data is kept. A person can bring it back. Free.',

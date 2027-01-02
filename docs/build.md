@@ -11,7 +11,7 @@ blood build -o bloodseo --opt z --lto full
 
 ```bash
 python3 bench/parity.py ./bloodseo   # all tools next to OpenSEO's, each of them called, and every page
-python3 bench/live.py ./bloodseo     # with a treg that loses answers, while the program is killed
+python3 bench/live.py ./bloodseo     # with a treg and a DataForSEO that lose answers, while the program is killed
 ```
 
 Both take less than a minute, need nothing but Python, and nothing leaves your computer. They run after every change, on Linux and on a Mac.
@@ -25,14 +25,14 @@ cd tools && npm install && node openseo.mjs ../open-seo
 
 ## Try the real mode without paying
 
-The demo answers questions in the way of treg too, so you can try it without an account: start it, and let another Blood SEO ask it. For real data, put the token of treg or your DataForSEO login and password on the page **Set up**, or pass them as environment variables.
+The demo answers questions in the way of treg too. Start it, and let another Blood SEO ask it:
 
 ```bash
 ./bloodseo demo --port 7779 &
 TREG_URL=http://localhost:7779 TREG_API_TOKEN=x ./bloodseo
 ```
 
-`TREG_URL` is also for a treg of your own.
+`TREG_URL` is also for a treg of your own. `DATAFORSEO_URL` does the same for DataForSEO.
 
 ## Change the pages and the skills
 

@@ -317,6 +317,7 @@ priv fn put_in_queue(p: Project, t: Tracker, mut c: Checking, list: Vec<Queued>)
             .Ok(a) => {
                 c.cost += a.cost
                 c.sent = now_ms()
+                if c.why.len() == 0 { c.why = why_not(a.json) }
                 task_ids(a.json, c.batch.len())
             }
             .Err(NoAnswer.Down { why }) => fail NoAnswer.Down { why }

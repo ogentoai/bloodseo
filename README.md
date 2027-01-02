@@ -2,7 +2,7 @@
 
 > The open source alternative to Semrush and Ahrefs that is one program and a 3 MB download. Written in [Blood](https://blood-lang.org).
 
-Blood SEO is [OpenSEO](https://github.com/every-app/open-seo), rebuilt. It has the same workflows, and the same 106 tools and 12 skills for AI agents. Its data comes from [DataForSEO](https://dataforseo.com), directly with your own account or through [treg.to](https://treg.to), where you pay cents for what you ask, and nothing by the month.
+Blood SEO is [OpenSEO](https://github.com/every-app/open-seo), rebuilt. It has the same workflows, and the same 106 tools and 12 skills for AI agents. Its data comes from [treg.to](https://treg.to), where you pay cents for what you ask, and nothing by the month. [Your own account at DataForSEO](docs/costs.md#your-own-account-at-dataforseo) works too.
 
 - Find out what people search for, and which of it you can win.
 - Follow your places in Google, and see who stands above you.
@@ -25,7 +25,7 @@ Blood SEO is [OpenSEO](https://github.com/every-app/open-seo), rebuilt. It has t
 
 - One program and one folder, on your own machine.
 - Only a red button costs money, and its price is on it. You say how much it may spend in a day.
-- An answer that gets lost on the way isn't paid twice, also if the program stops halfway.
+- With treg, an answer that gets lost on the way isn't paid twice, also if the program stops halfway.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/ai-dark.png"><img src="docs/ai.png" alt="Six tubes of blood, one for each AI, that show how often it names the shop"></picture>
 
@@ -52,16 +52,16 @@ curl -fsSL https://raw.githubusercontent.com/ogentoai/bloodseo/main/install.sh |
 This opens a made-up shop for vampire hunters, where you can press every button without paying. For your own website:
 
 1. Run `./bloodseo` and open the address that it shows.
-2. Make an account at [DataForSEO](https://dataforseo.com), and paste your API login and password on the page **Set up**. Direct DataForSEO covers all the SEO data. Google Search Console, Google Analytics and the research routes still go through [treg.to](https://treg.to), where you can make an account and paste its API key on the same page. A new account at treg starts with $1.
+2. Make an account at [treg.to](https://treg.to), and paste its API key on the page **Set up**. A new account starts with $1. If you have an account at DataForSEO, [use that](docs/costs.md#your-own-account-at-dataforseo).
 3. Type your website, and press the first red button.
 
 It runs on Macs with Apple silicon and macOS 15, and on Linux with glibc 2.34, such as Ubuntu 22.04 and Debian 12, or newer. For a team or for checks at night, put it [on a server](docs/server.md). There is a [Dockerfile](Dockerfile) too.
 
-> **Blood SEO is new.** Version 0.1.2 came out on 2 January 2027, and Blood itself is still in early development. We tested it with a real account at treg: 61 questions of nearly every kind, for $0.90 together. [What each of them cost](docs/costs.md#what-we-really-paid). Search Console and Google Analytics still have to be tried with a connected Google account, and nobody from outside has checked its security yet.
+> **Blood SEO is new.** Version 0.1.2 came out on 2 January 2027, and Blood itself is still in early development. We tested it with a real account at treg: 61 questions of nearly every kind, for $0.90 together. [What each of them cost](docs/costs.md#what-we-really-paid). Search Console, Google Analytics and an account of your own at DataForSEO still have to be tried with a real account, and nobody from outside has checked its security yet.
 
 ## What it costs
 
-Blood SEO is free. You pay treg for what you ask:
+Blood SEO is free. You pay treg for what you ask, or DataForSEO, for the same prices:
 
 | You ask | You pay |
 | --- | --- |
@@ -78,7 +78,7 @@ Blood SEO is free. You pay treg for what you ask:
 
 ## Compatible with OpenSEO
 
-After every change, [a script](bench/parity.py) compares all 106 tools and their inputs with OpenSEO 0.1.38, calls each of them, and opens every page. A few inputs have no effect here, such as a choice of provider, and their text says so. [Another one](bench/live.py) works with a treg that loses answers, and kills the program in the middle of its work, to see that nothing is paid twice.
+After every change, [a script](bench/parity.py) compares all 106 tools and their inputs with OpenSEO 0.1.38, calls each of them, and opens every page. A few inputs have no effect here, such as a choice of provider, and their text says so. [Another one](bench/live.py) works with a treg and a DataForSEO that lose answers, and kills the program in the middle of its work, to see that it pays nothing twice by itself.
 
 | OpenSEO feature | Blood SEO |
 | --- | --- |
@@ -103,8 +103,9 @@ After every change, [a script](bench/parity.py) compares all 106 tools and their
 | [Agent tools (MCP)](docs/tools.md), all 106 | 🩸&nbsp;Supported |
 | [Agent skills](skills), all 12 | 🩸&nbsp;Supported |
 | treg.to | 🩸&nbsp;Supported |
+| [Your own account at DataForSEO](docs/costs.md#your-own-account-at-dataforseo) | 🩸&nbsp;Supported |
 
-OpenSEO also has a hosted version, accounts for a team, notices, a chat with an agent inside the app, and data from other places than treg. [All differences](docs/differences.md)
+OpenSEO also has a hosted version, accounts for a team, notices, a chat with an agent inside the app, and data from other places, such as Moz. [All differences](docs/differences.md)
 
 ## Docs
 

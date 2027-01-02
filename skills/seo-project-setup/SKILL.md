@@ -9,7 +9,7 @@ One short conversation. The answers go into the project with `update_project_con
 
 ## Steps
 
-1. **The project.** `whoami` says whether there is a token of treg.to and what was spent today. `list_projects` with the website's `domain` finds the project, and `create_project` makes one with its country and language. If the tools aren't there, help the person to connect Blood SEO first: the command is on its page Set up.
+1. **The project.** `whoami` says whether there is a token of treg.to or an account at DataForSEO, and what was spent today. `list_projects` with the website's `domain` finds the project, and `create_project` makes one with its country and language. If the tools aren't there, help the person to connect Blood SEO first: the command is on its page Set up.
 2. **What is known.** Read `get_project_context`. Say in a few lines what is there and what is missing. Check what is there instead of asking it again.
 3. **What the business does.** `research_project_website` reads the first page and finds competitors. Write from that what the business does, for whom, and in which countries, and ask whether it is right. Save it as `business_overview`.
 4. **The goal.** Ask what search has to bring: customers, bookings, sales, sign-ups, readers, or getting back what was lost. Ask for a number and a moment. "More traffic" becomes "ten more bookings a month by June". Save it as `current_goal`.

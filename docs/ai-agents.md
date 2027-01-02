@@ -59,7 +59,7 @@ They are plain text in the folder [`skills`](../skills). If your agent should pi
 
 ## What it costs
 
-Every answer of a tool that asked treg something says what it cost, and how much of today's limit is spent. The limit is on the page **Costs**, and an agent can't change it. [What things cost](costs.md)
+Every answer of a tool that asked something says what it cost, and how much of today's limit is spent. The limit is on the page **Costs**, and an agent can't change it. [What things cost](costs.md)
 
 ## Things to know
 

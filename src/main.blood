@@ -4,7 +4,7 @@ pub const VERSION: str = "0.1.2"
 pub const PORT: u64 = 7778
 
 const HELP: str = "Blood SEO finds out what people search for, where you stand, and what is wrong with your website.
-Its data comes from DataForSEO, directly or through treg.to: you pay for every question, and nobody else.
+Its data comes from treg.to: you pay treg for every question, and nobody else.
 
   bloodseo                start, and keep everything in ./bloodseo-data
   bloodseo demo           start with a made-up shop and made-up numbers, to look around
@@ -14,9 +14,8 @@ Its data comes from DataForSEO, directly or through treg.to: you pay for every q
   --public        accept connections from outside, not only from this computer
   --version
 
-Set BLOODSEO_KEY to choose the key to the pages yourself.
-TREG_API_TOKEN gives the token of treg; DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD give
-a direct DataForSEO account. Choose one with BLOODSEO_PROVIDER=treg or dataforseo.
+Set BLOODSEO_KEY to choose the key to the pages yourself, and TREG_API_TOKEN to give the token of treg.
+DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD are for an account of your own at DataForSEO, if you have one.
 "
 
 priv struct Options {
@@ -118,14 +117,15 @@ priv fn serve(o: Options) needs { std.sys.Host, std.tasks.Tasks } fails { std.sy
     // Only on your own computer may an audit read a website on your own computer.
     let reach = http.ClientReactorConfig { allow_http: true, allow_private_ips: !o.public_ }
     provide { Vault.Disk(o.data.clone()), Claims.Here, Browser.Chrome(find_chrome(), "${o.data}/chrome"), http.DnsLookup, Lookup.Kept, tls.Unaudited, http.Client.Reactor(reach), http.Client.Decompress(64 * 1024 * 1024) } {
-        // What Chrome left behind if this program ended in the middle.
+        // What Chrome left behind if this program ended in the middle, and the answers that never came.
         Vault.remove("chrome")
+        close_lost()
         change<Settings, ()>("settings.json", Settings {}, { mut s => if s.key.len() == 0 { s.key = "key_${random_name(32)}" } })?
         if std.sys.Env.var("BLOODSEO_KEY") is .Some(key) && key.len() > 0 { change<Settings, ()>("settings.json", Settings {}, { mut s => s.key = key.clone() })? }
         let token = std.sys.Env.var("TREG_API_TOKEN") ?? std.sys.Env.var("TREG_TOKEN") ?? ""
         let curl = find_curl()
         if curl is .Some(zips) { provide { Web.Curl(zips, "${o.data}/chrome") } { choose_source(o, token, signals)? } } else {
-            std.sys.Stdio.eprintln("There is no curl here, so Blood SEO talks to treg with Blood's own TLS, which is new and unchecked.")
+            std.sys.Stdio.eprintln("There is no curl here, so Blood SEO talks to treg and DataForSEO with Blood's own TLS, which is new and unchecked.")
             provide { Web.Own("${o.data}/chrome") } { choose_source(o, token, signals)? }
         }
     }
@@ -141,19 +141,23 @@ priv fn choose_source(o: Options, token: str, signals: std.sys.SignalWatcher) ne
             listen(o, signals)?
         }
     } else {
-        let provider = (std.sys.Env.var("BLOODSEO_PROVIDER") ?? settings().provider).trim().lower()
-        if provider == "dataforseo" {
-            let login = (std.sys.Env.var("DATAFORSEO_LOGIN") ?? settings().dfs_login).trim()
-            let password = (std.sys.Env.var("DATAFORSEO_PASSWORD") ?? settings().dfs_password).trim()
-            provide { Source.DataForSEO(login, password, DFS.clone()) } { listen(o, signals)? }
-        } else {
-            // treg can run on your own server too. Its own tools read the same name.
-            let door = (std.sys.Env.var("TREG_URL") ?? "").trim()
-            if door.ends_with("/") { door = door[0..door.len() - 1].clone() }
-            if door.len() == 0 { door = TREG }
-            provide { Source.Treg(token.trim(), door) } { listen(o, signals)? }
-        }
+        // treg can run on your own server too. Its own tools read the same name.
+        let (door, mine) = (door_of("TREG_URL", TREG), own_login())
+        provide { Source.Treg(token.trim(), door), Source.DataForSEO(mine.0.clone(), mine.1.clone(), door_of("DATAFORSEO_URL", DATAFORSEO)) } { listen(o, signals)? }
     }
+}
+
+priv fn door_of(name: str, usual: str) -> str needs { std.sys.Env } {
+    let door = (std.sys.Env.var(name) ?? "").trim()
+    if door.ends_with("/") { door = door[0..door.len() - 1].clone() }
+    if door.len() == 0 { usual.clone() } else { door }
+}
+
+/// The account at DataForSEO in the environment. OpenSEO wants the login and the password in one line, and that works too.
+priv fn own_login() -> (str, str) needs { std.sys.Env } {
+    let login = (std.sys.Env.var("DATAFORSEO_LOGIN") ?? "").trim()
+    if login.len() > 0 { return (login, (std.sys.Env.var("DATAFORSEO_PASSWORD") ?? "").trim()) }
+    read_basic((std.sys.Env.var("DATAFORSEO_API_KEY") ?? "").trim()) ?? ("", "")
 }
 
 priv fn listen(o: Options, signals: std.sys.SignalWatcher) needs { Vault, Claims, Browser, Source, Web, http.Client, std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, http.WorkerLimitExceeded } {
@@ -231,7 +235,7 @@ priv fn keep_time(stop: std.sync.Atomic<bool>) needs { Vault, Source, std.sys.Cl
 
 /// Files that were made for somebody stay for a day, and answers that nobody asked for again for half a year.
 priv fn throw_away(now: i64) needs { Vault } {
-    for name in Vault.list("downloads") { if now - Vault.written("downloads/$name") > DAY_MS { Vault.remove("downloads/$name") } }
+    for folder in ["downloads", "asked"] { for name in Vault.list(folder) { if now - Vault.written("$folder/$name") > DAY_MS { Vault.remove("$folder/$name") } } }
     for name in Vault.list("answers") { if now - Vault.written("answers/$name") > 180 * DAY_MS { Vault.remove("answers/$name") } }
     // Answers stay in the queue of DataForSEO for a month.
     for name in Vault.list("queue") { if now - Vault.written("queue/$name") > 32 * DAY_MS { Vault.remove("queue/$name") } }

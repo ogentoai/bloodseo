@@ -1,0 +1,378 @@
+/// Your own account at DataForSEO, if you have one. Then its data comes straight from there, and treg does the rest: Search
+/// Console, Analytics, searching the web, companies and people.
+namespace bloodseo
+
+/// Where DataForSEO answers.
+pub const DATAFORSEO: str = "https://api.dataforseo.com"
+
+// treg gives an answer again for who sends the same label. DataForSEO has no labels: who asks twice, pays twice. So this
+// remembers for itself what it asked with one, for a day. What came here is given again for free, and what got lost on the
+// way isn't asked again.
+priv fn memory(label: str) -> str { "asked/$label" }
+
+/// It went out, and there is no answer yet.
+const SENT: str = "sent"
+
+/// What became of a question: it never went out, its answer is here, or the answer didn't come.
+pub enum Was { Never, Here, Lost }
+
+pub fn sent(label: str) -> Was needs { Vault } {
+    let was = Vault.read_packed(memory(label))
+    if was.len() == 0 { .Never } else if was == SENT { .Lost } else { .Here }
+}
+
+const LOST_HERE: str = "So the answer is lost, and it may be paid. If you ask again, you pay again."
+const NO_MONEY: str = "There is not enough money left at DataForSEO for this. Add some at app.dataforseo.com, then ask again."
+
+/// `login` and `password` are from the environment, for when there are none in the settings, and `door` is the address of
+/// DataForSEO. Everything that isn't for DataForSEO goes on to the source under this one, and so does all of it without a login.
+pub layer Source.DataForSEO(move login: str, move password: str, move door: str): Source needs { Source, Vault, Web, Claims, std.sys.Clock } {
+    fn fetch(path: str, body: str, most: f64, secs: u64, label: str) -> Fetched fails { NoAnswer } {
+        let pass = pass_or(login, password)
+        if pass.len() == 0 || !path.starts_with("dataforseo/") { return Source.fetch(path, body, most, secs, label)? }
+        let l = letter(door, path[11..].clone(), pass, body, secs)
+        if label.len() > 0 {
+            // Somebody else in this program can be asking the same, such as when a button is pressed twice. DataForSEO would
+            // let both of them pay, so this one waits. Whoever was first also writes down first what it cost.
+            let file = memory(label)
+            let second = false
+            while !Claims.take(file) {
+                second = true
+                std.sys.Clock.sleep(std.time.millis(250))
+            }
+            if second { std.sys.Clock.sleep(std.time.millis(250)) }
+            let r: Result<Fetched, NoAnswer> = try ask_labelled(file, l, path)
+            Claims.give_back(file)
+            return r?
+        }
+        // This is free: a list of places, or an answer from the queue.
+        let r: Result<Fetched, NoAnswer> = try { read_own(send(l)?, path)? }
+        if path.contains("/task_get/") {
+            // What treg asked before there was a login here is in the account of treg.
+            let gone = match r { .Ok(f) => is_anothers(f.text), .Err(e) => e is .Refused { .. } }
+            if gone {
+                let other: Result<Fetched, NoAnswer> = try Source.fetch(path, body, most, secs, label)
+                // If treg doesn't answer right now, the task is still there later.
+                if !(other is .Err(NoAnswer.NoToken { .. })) { return other? }
+            }
+        }
+        r?
+    }
+    fn purse(token: str) -> Purse fails { NoAnswer } { Source.purse(token)? }
+    fn account(name: str, word: str) -> Purse fails { NoAnswer } {
+        let pass = if name.len() > 0 { basic(name, word) } else { pass_or(login, password) }
+        if pass.len() == 0 { fail NoAnswer.NoToken { why: "There is no account at DataForSEO yet." } }
+        let j = Json.read(read_own(send(letter(door, "appendix/user_data", pass, "", 20))?, "appendix/user_data")?.text) ?? Json {}
+        Purse { team: j.text(0, "$RESULT.login"), money: j.maybe(0, "$RESULT.money.balance") }
+    }
+    fn keys() -> Keys {
+        let k = Source.keys()
+        k.own = pass_or(login, password).len() > 0
+        k
+    }
+    fn settled(id: str) -> Option<f64> { Source.settled(id) }
+    fn is_demo() -> bool { Source.is_demo() }
+}
+
+/// A login the way DataForSEO wants it. On its page API Access it is called Base64.
+pub fn basic(login: str, password: str) -> str { std.enc.base64_str(std.bytes.of_str("$login:$password"), .Standard) }
+
+/// The login and the password in such a line.
+pub fn read_basic(line: str) -> Option<(str, str)> {
+    let bytes: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(line), .Standard)
+    let text = std.text.from_utf8_lossy(bytes ?? return .None)
+    let cut: Option<u64> = try text.find(":")
+    let .Some(i) = cut else { return .None }
+    let login = text[0..i].clone()
+    let password = text[i + 1..].clone()
+    if login.len() == 0 || password.len() == 0 { .None } else { .Some((login, password)) }
+}
+
+priv fn pass_or(login: str, password: str) -> str needs { Vault } {
+    let s = settings()
+    if s.dataforseo_login.len() > 0 { basic(s.dataforseo_login, s.dataforseo_password) } else if login.len() > 0 { basic(login, password) } else { "" }
+}
+
+priv fn letter(door: str, path: str, pass: str, body: str, secs: u64) -> Letter {
+    let l = Letter { method: if body.len() > 0 { "POST" } else { "GET" }, url: "$door/v3/$path", body: body.clone(), secs, headers: [("Authorization", "Basic $pass"), ("Accept", "application/json")] }
+    if body.len() > 0 { l.headers.push(("Content-Type", "application/json")) }
+    l
+}
+
+/// Whether DataForSEO is too busy to take a question. Then nobody was asked, and nothing was paid.
+priv fn too_busy(b: Back) -> bool {
+    if b.status == 429 || b.status == 503 { return true }
+    if b.body.len() > 4000 { return false }
+    let j = Json.read(b.body) ?? return false
+    let one = j.items(0, "tasks").len() == 1 && j.count(0, "status_code") == 20000
+    is_busy(j.count(0, if one { "tasks.0.status_code" } else { "status_code" })) && j.num(0, "cost") <= 0.0
+}
+
+/// Sends a question, and again when there was no line or nobody took it. What may have arrived is never sent twice.
+priv fn send(l: Letter) -> Back needs { Web, std.sys.Clock } fails { NoAnswer } {
+    let tries: u64 = 0
+    loop {
+        tries += 1
+        let r: Result<Back, Unreachable> = try Web.send(l)
+        match r {
+            .Ok(b) => {
+                if tries >= 4 || !too_busy(b) { return b }
+                std.sys.Clock.sleep(std.time.millis(1000 * tries.to_i64()))
+            }
+            .Err(e) => {
+                if !e.never || tries >= 3 { fail NoAnswer.Broken { sent: !e.never, why: if e.late { "DataForSEO took longer than ${l.secs} seconds." } else { "DataForSEO can't be reached: ${e.why}." } } }
+                std.sys.Clock.sleep(std.time.millis(1000))
+            }
+        }
+    }
+}
+
+/// Asks something that costs money, and only once: who comes with the same label gets the first answer again.
+priv fn ask_labelled(file: str, l: Letter, path: str) -> Fetched needs { Vault, Web, std.sys.Clock } fails { NoAnswer } {
+    let was = Vault.read_packed(file)
+    if was == SENT { fail NoAnswer.Lost { why: "DataForSEO's answer never came. $LOST_HERE" } }
+    if was.len() > 0 {
+        let f = read_own(Back { status: 200, body: was }, path)?
+        f.back = true
+        return f
+    }
+    let noted: Option<()> = try Vault.write_packed(file, SENT)
+    if noted is .None { fail NoAnswer.Down { why: "The disk of this computer doesn't take anything anymore, so nothing was asked." } }
+    let r: Result<Fetched, NoAnswer> = try { read_own(send(l)?, path)? }
+    match r {
+        .Ok(f) => {
+            if f.micro > 0 { Vault.write_packed(file, f.text) ?? () } else { Vault.remove(file) }
+            f
+        }
+        .Err(NoAnswer.Broken { why, sent: true }) => fail NoAnswer.Lost { why: "$why $LOST_HERE" }
+        .Err(e) => {
+            // It never got there, or DataForSEO took nothing for it.
+            Vault.remove(file)
+            fail e
+        }
+    }
+}
+
+/// Reads an answer. DataForSEO says in it what it cost, and mostly also what went wrong: the status is 200 all the same.
+priv fn read_own(b: Back, path: str) -> Fetched fails { NoAnswer } {
+    let j = Json.read(b.body) ?? Json {}
+    let top = j.count(0, "status_code")
+    if top == 0 {
+        // This isn't DataForSEO, but something in front of it, or half an answer.
+        let why = if b.status < 400 { "DataForSEO's answer didn't come whole." } else { "DataForSEO can't answer right now (${b.status})." }
+        if b.status == 429 || b.status == 503 { fail NoAnswer.Down { why: "$why Try again in a minute." } }
+        if b.status >= 400 && b.status < 500 { fail NoAnswer.Refused { why: "DataForSEO says no (${b.status})." } }
+        fail NoAnswer.Broken { why, sent: true }
+    }
+    let tasks = j.items(0, "tasks")
+    // Fetching an answer from the queue is free, also when it says again what the task cost.
+    let cost = if path.contains("/task_get/") { 0.0 } else { j.num(0, "cost") }
+    let f = Fetched { text: b.body.clone(), micro: std.f64.clamp((cost * 1_000_000.0).round(), 0.0, FAR).to_u64(), id: if tasks.len() > 0 { j.text(tasks[0], "id") } else { "" }, own: true }
+    // A list of tasks can go wrong as a whole. Then the first one says why.
+    let well = tasks.any({ t => j.count(t, "status_code") / 10_000 == 2 })
+    let (code, said) = if top != 20000 || tasks.len() == 0 || well { (top, j.text(0, "status_message")) } else { (j.count(tasks[0], "status_code"), j.text(tasks[0], "status_message")) }
+    let no: Option<NoAnswer> = match code {
+        40100 => .Some(.NoToken { why: "DataForSEO doesn't take this login and password. Check them on the page Set up." })
+        40200 | 40210 => .Some(.Refused { why: NO_MONEY })
+        // The account still has to be confirmed, is closed for a while, or takes no questions from here. Each says what to do.
+        40104 | 40201 | 40207 => .Some(.NoToken { why: "DataForSEO says: $said" })
+        _ => if b.status >= 500 { .Some(.Down { why: "DataForSEO can't answer right now (${b.status}): $said" }) } else if b.status >= 400 { .Some(.Refused { why: "DataForSEO says no (${b.status}): $said" }) } else { .None }
+    }
+    if f.micro == 0 { if no is .Some(e) { fail again(e) } } else { f.wrong = no }
+    f
+}
+
+/// Whether an answer says that a task isn't one of yours.
+priv fn is_anothers(text: str) -> bool {
+    if text.len() > 4000 { return false }
+    let j = Json.read(text) ?? return false
+    [40001u64, 40400, 40401].any({ c => c == j.count(0, "tasks.0.status_code") })
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Tests
+
+/// A stand-in for DataForSEO that writes down what it is asked. With status 0 the line breaks after that, and with 1 there
+/// is no line.
+priv layer Web.Tells(status: u64, move body: str): Web needs { Vault, std.sys.Clock } {
+    fn reads(_bytes: [u8], _name: str) -> Option<str> { .None }
+    fn send(l: Letter) -> Back fails { Unreachable } {
+        if status == 1 { fail Unreachable { why: "(7) Couldn't connect to server", never: true } }
+        let pass = ""
+        for (k, v) in l.headers { if k == "Authorization" { pass = v.clone() } }
+        Vault.append("sent", "${l.method} ${l.url} $pass") ?? ()
+        std.sys.Clock.sleep(std.time.millis(200))
+        if status == 0 { fail Unreachable { why: "(52) Empty reply from server" } }
+        Back { status, body: body.clone() }
+    }
+}
+
+/// The source under it, which writes down what comes through.
+priv layer Source.Under: Source needs { Vault } {
+    fn fetch(path: str, _body: str, _most: f64, _secs: u64, _label: str) -> Fetched fails { NoAnswer } {
+        Vault.append("under", path) ?? ()
+        Fetched { text: r#"{"status_code":20000,"tasks":[{"status_code":20000,"result":[{"n":1}]}]}"#, micro: 7000, id: "u1" }
+    }
+    fn purse(_token: str) -> Purse fails { NoAnswer } { Purse { team: "treg" } }
+    fn account(_login: str, _password: str) -> Purse fails { NoAnswer } { Purse {} }
+    fn keys() -> Keys { Keys { treg: true } }
+    fn settled(_id: str) -> Option<f64> { .None }
+    fn is_demo() -> bool { false }
+}
+
+priv fn lines_in(name: str) -> u64 needs { Vault } { Vault.read(name).split("\n").len() - 1 }
+
+const GOOD: str = r#"{"status_code":20000,"cost":0.02,"tasks":[{"id":"t1","status_code":20000,"cost":0.02,"result":[{"n":7}]}]}"#
+
+test "your own account answers for DataForSEO, and treg does the rest" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } { provide { Vault.Disk("/d"), Claims.Here, Source.Under, Web.Tells(200, GOOD.clone()) } {
+        // Without a login all of it goes on.
+        provide { Source.DataForSEO("", "", "https://d.example") } {
+            assert Source.fetch("dataforseo/backlinks/summary/live", "[]", 0.0, 9, "a")?.micro == 7000 && !Source.keys().own && Source.keys().treg
+            let none: Result<Purse, NoAnswer> = try Source.account("", "")
+            assert none is .Err(NoAnswer.NoToken { .. }) && lines_in("under") == 1 && lines_in("sent") == 0
+        }
+        provide { Source.DataForSEO("u", "p", "https://d.example") } {
+            let f = Source.fetch("dataforseo/backlinks/summary/live", "[]", 0.0, 9, "b")?
+            assert f.micro == 20_000 && f.id == "t1" && f.own && !f.back && !f.held && f.wrong is .None
+            assert Vault.read("sent").trim() == "POST https://d.example/v3/backlinks/summary/live Basic dTpw" && lines_in("under") == 1
+            let _ = Source.fetch("google-search-console/webmasters/v3/sites", "", 0.0, 9, "")?
+            assert lines_in("under") == 2 && lines_in("sent") == 1 && Source.keys().own && Source.purse("")?.team == "treg"
+            // What is in the settings goes before what is in the environment.
+            change<Settings, ()>("settings.json", Settings {}, { mut s =>
+                s.dataforseo_login = "me@a.example"
+                s.dataforseo_password = "x:y"
+            })?
+            let _ = Source.fetch("dataforseo/serp/google/locations/us", "", 0.0, 9, "")?
+            assert Vault.read("sent").trim().ends_with("GET https://d.example/v3/serp/google/locations/us Basic ${basic("me@a.example", "x:y")}")
+        }
+        assert read_basic(basic("me@a.example", "x:y")) == .Some(("me@a.example", "x:y")) && read_basic("nothing") is .None && read_basic("") is .None && read_basic(basic("me", "")) is .None
+    } }
+}
+
+test "the same label is paid once at DataForSEO too" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { Vault.Disk("/d"), Claims.Here, Source.Under, Web.Tells(200, GOOD.clone()) } { provide { Source.DataForSEO("u", "p", "https://d.example") } {
+        // A button is pressed three times at once.
+        let q = Question { path: "dataforseo/backlinks/summary/live", body: "[]", why: "Links" }
+        let all = std.tasks.run_workers(3, { _ =>
+            let r: Option<Answered> = try ask(q)
+            if r is .Some(a) { a.json.num(0, "$RESULT.n") } else { 0.0 }
+        })
+        assert all == [7.0, 7.0, 7.0] && lines_in("sent") == 1 && spent_in(now_ms()).len() == 1 && spent_in(now_ms())[0].own && spent_today(now_ms()) == 0.02
+        // The program stops after the answer came, and before anybody wrote down what was in it. Then it comes back for free.
+        let task = Question { path: "dataforseo/serp/google/maps/task_post", body: "[1]", price: .Some(0.02), keep: 0, hold: true, once: true, salt: "9" }
+        let _ = ask(task)?
+        close_lost()
+        assert lines_in("sent") == 2 && ask(task)?.json.num(0, "$RESULT.n") == 7.0 && lines_in("sent") == 2
+        let_go(task)
+        assert load<Vec<Open>>(OPEN, []).len() == 0 && !spent_in(now_ms()).any({ s => s.maybe })
+    } } }
+}
+
+test "what gets lost at DataForSEO isn't asked again by itself" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } { provide { Vault.Disk("/d"), Claims.Here, Source.Under } {
+        let now = now_ms()
+        let q = Question { path: "dataforseo/backlinks/summary/live", body: "[]", why: "Links" }
+        let by_itself = Question { path: q.path.clone(), body: "[1]", once: true, salt: "1" }
+        provide { Web.Tells(0, "") } { provide { Source.DataForSEO("u", "p", "https://d.example") } {
+            let r: Result<Answered, NoAnswer> = try ask(q)
+            assert r is .Err(NoAnswer.Refused { why }) && why == "DataForSEO can't be reached: (52) Empty reply from server. $LOST_HERE"
+            // It is in the books right away, and not open anymore.
+            assert lines_in("sent") == 1 && load<Vec<Open>>(OPEN, []).len() == 0 && spent_in(now).len() == 1 && spent_in(now)[0].maybe && spent_in(now)[0].own && spent_today(now) == 0.024
+            for _ in 0..2u64 {
+                let r: Result<Answered, NoAnswer> = try ask(by_itself)
+                assert r is .Err(NoAnswer.Refused { .. }) && lines_in("sent") == 2
+            }
+        } }
+        // A person who presses the button again does pay again. What nobody presses isn't asked.
+        provide { Web.Tells(200, GOOD.clone()) } { provide { Source.DataForSEO("u", "p", "https://d.example") } {
+            assert !ask(q)?.kept && lines_in("sent") == 3 && spent_in(now).len() == 3
+            let r: Result<Answered, NoAnswer> = try ask(by_itself)
+            assert r is .Err(NoAnswer.Refused { why }) && why == LOST && lines_in("sent") == 3
+            // The program stopped while it waited.
+            let halfway = Question { path: q.path.clone(), body: "[2]", once: true, salt: "1" }
+            let _ = set_aside(halfway, true, 0.024, 5.0, now)?
+            let label = load<Vec<Open>>(OPEN, [])[0].label.clone()
+            Vault.write_packed(memory(label), SENT)?
+            close_lost()
+            assert load<Vec<Open>>(OPEN, []).len() == 0 && spent_in(now).count({ s => s.maybe }) == 3
+            let again: Result<Answered, NoAnswer> = try ask(halfway)
+            assert again is .Err(NoAnswer.Refused { .. }) && lines_in("sent") == 3
+            // Or before it even asked.
+            let _ = set_aside(Question { path: q.path.clone(), body: "[4]" }, true, 0.024, 5.0, now)?
+            close_lost()
+            assert load<Vec<Open>>(OPEN, []).len() == 0 && spent_in(now).count({ s => s.maybe }) == 3
+        } }
+        // Without a line nothing was sent, so nothing is lost either.
+        provide { Web.Tells(1, "") } { provide { Source.DataForSEO("u", "p", "https://d.example") } {
+            let r: Result<Answered, NoAnswer> = try ask(Question { path: q.path.clone(), body: "[3]" })
+            assert r is .Err(NoAnswer.Down { .. }) && load<Vec<Open>>(OPEN, []).len() == 0 && spent_in(now).len() == 4 && Vault.list("asked").len() == 4
+        } }
+    } }
+}
+
+test "fetching from the queue is free, and treg still has what it asked" {
+    let task = "dataforseo/serp/google/organic/task_get/advanced/t1"
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } { provide { Vault.Disk("/d"), Claims.Here, Source.Under } {
+        provide { Web.Tells(200, GOOD.clone()) } { provide { Source.DataForSEO("u", "p", "https://d.example") } {
+            // It says what it cost, and that was paid when it was asked.
+            assert Source.fetch(task, "", 0.0, 9, "")?.micro == 0 && lines_in("under") == 0
+        } }
+        let anothers = r#"{"status_code":20000,"cost":0,"tasks":[{"id":"t1","status_code":40001,"status_message":"This ID Is Used by Another Client, Check the ID.","cost":0}]}"#
+        provide { Web.Tells(200, anothers.clone()) } { provide { Source.DataForSEO("u", "p", "https://d.example") } {
+            assert Source.fetch(task, "", 0.0, 9, "")?.id == "u1" && lines_in("under") == 1
+        } }
+        // treg doesn't answer for a moment, and that says nothing about the task.
+        provide { Source.Breaks(false), Web.Tells(200, anothers.clone()) } { provide { Source.DataForSEO("u", "p", "https://d.example") } {
+            let r: Result<Fetched, NoAnswer> = try Source.fetch(task, "", 0.0, 9, "")
+            assert r is .Err(NoAnswer.Broken { sent: false, .. })
+        } }
+    } }
+}
+
+test "what DataForSEO says when it says no" {
+    let no: fn(u64, str) -> Result<Fetched, NoAnswer> = { status, body => try read_own(Back { status, body: body.clone() }, "backlinks/summary/live") }
+    // This is what the real one answers to a wrong login.
+    assert no(401, r#"{"version":"0.1.20261229","status_code":40100,"status_message":"You are not authorized to access this resource.","cost":0,"tasks":null}"#) is .Err(NoAnswer.NoToken { why }) && why.contains("doesn't take this login")
+    assert no(402, r#"{"status_code":40200,"status_message":"Payment Required.","cost":0}"#) is .Err(NoAnswer.Refused { why }) && why == NO_MONEY
+    assert no(200, r#"{"status_code":20000,"cost":0,"tasks":[{"status_code":40210,"status_message":"Insufficient Funds."},{"status_code":40210}]}"#) is .Err(NoAnswer.Refused { why }) && why == NO_MONEY
+    assert no(403, r#"{"status_code":40104,"status_message":"Please verify your account before using the API.","cost":0}"#) is .Err(NoAnswer.NoToken { why }) && why.contains("verify your account")
+    assert no(404, r#"{"status_code":40400,"status_message":"Not Found.","cost":0}"#) is .Err(NoAnswer.Refused { .. }) && no(500, r#"{"status_code":50000,"status_message":"Internal Error.","cost":0}"#) is .Err(NoAnswer.Down { .. })
+    // Something in front of it says nothing about what is paid. Only when it is too busy, nothing got through.
+    assert no(504, "<html>") is .Err(NoAnswer.Broken { sent: true, .. }) && no(200, "{\"status_code\":200") is .Err(NoAnswer.Broken { sent: true, .. }) && no(503, "") is .Err(NoAnswer.Down { .. }) && no(413, "") is .Err(NoAnswer.Refused { .. })
+    // Then it is asked again a few times, and only then.
+    let busy: fn(u64, str) -> bool = { status, body => too_busy(Back { status, body: body.clone() }) }
+    assert busy(429, "") && busy(503, "<html>") && busy(200, r#"{"status_code":40202,"cost":0}"#) && busy(200, r#"{"status_code":20000,"cost":0,"tasks":[{"status_code":40209}]}"#)
+    assert !busy(200, GOOD) && !busy(504, "<html>") && !busy(200, r#"{"status_code":20000,"cost":0.01,"tasks":[{"status_code":40209}]}"#) && !busy(401, r#"{"status_code":40100}"#) && !busy(200, r#"{"status_code":20000,"cost":0.01,"tasks":[{"status_code":20100},{"status_code":40202}]}"#)
+    // A question that is wrong can cost something, and a part of a list can be refused.
+    assert no(200, r#"{"status_code":20000,"cost":0.01,"tasks":[{"id":"t","status_code":40501,"status_message":"Invalid Field: 'target'."}]}"#) is .Ok(f) && f.micro == 10_000
+    let half = r#"{"status_code":20000,"cost":0.0006,"tasks":[{"id":"t","status_code":20100},{"status_code":40210,"status_message":"Insufficient Funds."}]}"#
+    assert no(200, half) is .Ok(g) && g.micro == 600 && g.wrong is .None && why_not(Json.read(half) ?? Json {}) == "DataForSEO says: Insufficient Funds." && why_not(Json {}) == ""
+}
+
+test "what is left in your account" {
+    let told = r#"{"status_code":20000,"cost":0,"tasks":[{"status_code":20000,"result":[{"login":"me@a.example","money":{"total":50,"balance":41.5}}]}]}"#
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } { provide { Vault.Disk("/d"), Claims.Here, Source.Under, Web.Tells(200, told.clone()) } { provide { Source.DataForSEO("", "", "https://d.example") } {
+        let p = Source.account("me@a.example", "x")?
+        assert p.team == "me@a.example" && p.money == .Some(41.5) && Vault.read("sent").starts_with("GET https://d.example/v3/appendix/user_data Basic ")
+    } } }
+}
+
+test "what was open at treg isn't forgotten when your own account comes" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } { provide { Vault.Disk("/d"), Claims.Here } {
+        let now = now_ms()
+        let q = Question { path: "dataforseo/backlinks/summary/live", body: "[]", why: "Links" }
+        let by_itself = Question { path: q.path.clone(), body: "[1]", once: true, salt: "1" }
+        provide { Source.Breaks(true) } { for x in [q.clone(), by_itself.clone()] { let _: Option<Answered> = try ask(x) } }
+        assert load<Vec<Open>>(OPEN, []).len() == 2 && spent_in(now).len() == 0
+        provide { Source.Under, Web.Tells(200, GOOD.clone()) } { provide { Source.DataForSEO("u", "p", "https://d.example") } {
+            // It asks DataForSEO, and what treg got may be paid too.
+            let a = ask(q)?
+            let all = spent_in(now)
+            assert !a.kept && lines_in("sent") == 1 && all.len() == 2 && all[0].maybe && !all[0].own && !all[1].maybe && all[1].own
+            // Nobody asks the other one again by itself.
+            let r: Result<Answered, NoAnswer> = try ask(by_itself)
+            assert r is .Err(NoAnswer.Refused { why }) && why == LOST && lines_in("sent") == 1
+        } }
+    } }
+}

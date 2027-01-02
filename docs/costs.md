@@ -1,6 +1,6 @@
 # What it costs
 
-Blood SEO is free. The data isn't: it comes from [DataForSEO](https://dataforseo.com), and [treg.to](https://treg.to) sells it by the question, without adding anything to the price, it says. A new account at treg starts with $1, and there is nothing to pay by the month.
+Blood SEO is free. The data isn't: it comes from [DataForSEO](https://dataforseo.com), and [treg.to](https://treg.to) sells it by the question, for DataForSEO's own prices. A new account at treg starts with $1, and there is nothing to pay by the month.
 
 ## Prices
 
@@ -57,12 +57,21 @@ Claude was the one that cost more, so version 0.1.2 says $0.05. We also sent two
 - **The queue does what can wait.** Rankings, maps and AI questions on a schedule cost less than a third there, and take a few minutes.
 - **treg gets a ceiling with every question**: half more than we expect, and $0.002. If treg thinks that it will cost more than that, it doesn't ask. Two questions have a higher one, because their price depends on the answer: $0.10 for Claude, and $0.055 for data out of a page.
 - **What is left over comes back.** For a question in the queue, treg holds the highest price, and takes less if it cost less. Blood SEO looks a few minutes later, and corrects the page **Costs**.
-- **An answer that gets lost isn't paid twice.** Every question has a label. If the line breaks or the program stops halfway, it asks again with the same label, and treg gives the answer that you paid for. What was going on by itself does that by itself. Something that you asked yourself, you ask again within 20 hours: after that treg forgets the label. Until then it is on the page **Costs** as maybe paid. If treg is gone for longer than that, nothing asks it again without you. [A script](../bench/live.py) loses one answer in twenty and kills the program seven times, and in the end every question was paid once.
+- **With treg, an answer that gets lost isn't paid twice.** Every question has a label. If the line breaks or the program stops halfway, it asks again with the same label, and treg gives the answer that you paid for. What was going on by itself does that by itself. Something that you asked yourself, you ask again within 20 hours: after that treg forgets the label. Until then it is on the page **Costs** as maybe paid. If treg is gone for longer than that, nothing asks it again without you. [A script](../bench/live.py) loses one answer in twenty and kills the program seven times, and in the end every question was paid once.
 - **The audit is its own.** It reads websites from your computer, so nobody charges for it.
 
-## Direct DataForSEO
+## Your own account at DataForSEO
 
-You can also use your own account at [DataForSEO](https://dataforseo.com) instead of treg. On the page **Set up**, paste your API login and password, or start with `BLOODSEO_PROVIDER=dataforseo DATAFORSEO_LOGIN=... DATAFORSEO_PASSWORD=...`. The prices above are the same, and there is no markup and no balance API, so the page **Costs** shows no balance number. There is no idempotent replay either: if the line breaks in the middle of a question, Blood SEO's ledger still keeps local answers and marks open questions as maybe paid, but DataForSEO cannot give back an answer that it already billed. Google Search Console, Google Analytics and the research routes still need treg.
+treg gets most of its data from DataForSEO. If you have an account there, Blood SEO can ask DataForSEO itself, for the same prices. You don't need one: DataForSEO wants at least $50 when you add money, and treg starts with $1.
+
+On the page **Set up**, open **I have an account at DataForSEO**, and paste the login and the API password from [API Access](https://app.dataforseo.com/api-access). You can also start Blood SEO with `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD`, or with the `DATAFORSEO_API_KEY` that you have for OpenSEO.
+
+- **treg does the rest**: Search Console, Analytics, searching the web, companies, people, brands, and data out of a page. Without a token of treg, only those don't work.
+- **An answer that gets lost may be paid for nothing.** treg gives it again, and DataForSEO doesn't. So Blood SEO never asks it again by itself, and puts it on the page **Costs** as maybe paid. If you press the button again, you pay again.
+- **There is no ceiling for one question**, because DataForSEO doesn't have that. The price on the button and the limit of a day work the same.
+- **What DataForSEO gives back**, such as for an AI answer that Google didn't show, isn't in the list of costs. It is in the amount that is left, and that is on the page too.
+
+Nobody has tried this with a real account yet. We do know that DataForSEO has every address that we ask, and that it gets the same questions as through treg. If something is wrong, [tell us](https://github.com/ogentoai/bloodseo/issues).
 
 ## Good to know
 

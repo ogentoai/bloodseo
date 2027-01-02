@@ -9,7 +9,7 @@ curl -fsSL https://raw.githubusercontent.com/ogentoai/bloodseo/main/install.sh |
 sudo mv bloodseo /usr/local/bin/
 ```
 
-It uses `curl` to talk to treg, and Chrome or Chromium for pages that are empty without scripts, if there is one.
+It uses `curl` to talk to treg and DataForSEO, and Chrome or Chromium for pages that are empty without scripts, if there is one.
 
 ## 2. Keep it running
 
@@ -62,8 +62,9 @@ One of the lines is the address with your key.
 
 - **Your key** starts with `key_` and opens everything: the pages, and the tools for agents. There is one key for everybody. To choose it yourself, set `BLOODSEO_KEY`.
 - **The token of treg** pays. Paste it on the page **Set up**, or give it as `TREG_API_TOKEN`. It goes to treg only.
+- **An account at DataForSEO** pays too, [if you have one](costs.md#your-own-account-at-dataforseo). Paste it on the page **Set up**, or give it as `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD`. It goes to DataForSEO only.
 
-Both are in `settings.json` in the data folder, which only the user that runs Blood SEO can open.
+What you paste is in `settings.json` in the data folder, which only the user that runs Blood SEO can open.
 
 Whoever has the key can also audit websites inside your own network, such as a test server. With `--public`, and so with Docker, that isn't possible.
 

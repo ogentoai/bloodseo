@@ -2,13 +2,17 @@
 """Works with a stand-in for treg that loses answers, says no and is slow, and kills the program in the middle of its work.
 In the end the books have to agree: every question was paid once, and every cent is on the page Costs.
 
-    python3 bench/live.py ./bloodseo [first|ranks|lost|capped|changed|limit|rounds]
+    python3 bench/live.py ./bloodseo [first|ranks|lost|capped|changed|limit|rounds|own|alone]
 
-Nothing leaves this computer. The seven parts run next to each other, each with its own stand-in, in about a minute."""
-import collections, concurrent.futures, http.cookiejar, json, os, re, signal, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+The last two have an account of their own at DataForSEO. That one can't give an answer again that got lost, so there the rule is
+another one: nothing is asked again by itself, and what got lost is on the page Costs as maybe paid.
+
+Nothing leaves this computer. The nine parts run next to each other, each with its own stand-in, in about a minute."""
+import base64, collections, concurrent.futures, http.cookiejar, json, os, re, signal, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 program, here = os.path.abspath(sys.argv[1]), os.path.dirname(os.path.abspath(__file__))
-PARTS = ('first', 'ranks', 'lost', 'capped', 'changed', 'limit', 'rounds')
+PARTS = ('first', 'ranks', 'lost', 'capped', 'changed', 'limit', 'rounds', 'own', 'alone')
+OWN = {'login': 'dracula@vanhelsing.example', 'password': 'garlic'}
 if len(sys.argv) < 3:
     all_ = [subprocess.Popen([sys.executable, '-I', __file__, program, x]) for x in PARTS]
     sys.exit(max(x.wait() for x in all_))
@@ -29,7 +33,7 @@ def up(port, path='/health'):
 
 
 def start(**env):
-    running['real'] = subprocess.Popen([program, '--data', folder, '--port', str(REAL)], env={**os.environ, 'TREG_URL': f'http://localhost:{TREG}', **env}, stdout=subprocess.DEVNULL, stderr=open(root + '/real.log', 'a'))
+    running['real'] = subprocess.Popen([program, '--data', folder, '--port', str(REAL)], env={**{k: v for k, v in os.environ.items() if not k.startswith(('DATAFORSEO_', 'TREG_'))}, 'TREG_URL': f'http://localhost:{TREG}', 'DATAFORSEO_URL': f'http://localhost:{TREG}', **env}, stdout=subprocess.DEVNULL, stderr=open(root + '/real.log', 'a'))
     up(REAL)
 
 
@@ -80,19 +84,32 @@ try:
     running['demo'] = subprocess.Popen([program, 'demo', '--data', root + '/demo', '--port', str(DEMO)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); up(DEMO)
     running['treg'] = subprocess.Popen([sys.executable, '-I', here + '/treg.py', str(TREG), str(DEMO)], **quiet); up(TREG, '/books')
 
-    # One part works without curl, with the program's own way to talk to treg
-    bare = dict(PATH='/nowhere') if part == 'lost' else {}
+    # Two parts work without curl, with the program's own way to talk to others
+    bare = dict(PATH='/nowhere') if part in ('lost', 'alone') else {}
     start(**bare); key = json.load(open(folder + '/settings.json'))['key']
     jar = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
     want('the first page asks for a website', 'Which website is it about?' in page(f'/login?key={key}')[1])
     s, body = page('/new', site='https://www.vanhelsing.example/shop', name='', brand='Van Helsing Supplies', country='2826', lang='en'); want('a new project', s == 200 and 'Take a first look' in body, body)
     P = json.load(open(folder + '/projects.json'))[0]['id']; p = {'projectId': str(P)}
     want('no token yet', 'needs a token' in page(f'/{P}', do='look')[1])
-    want('a wrong token', 'know this token' in page('/setup', token='wrong')[1]); want('a right token', 'that ends with <code>oken' in page('/setup', token=' treg_test_token ')[1])
+    if part != 'alone': want('a wrong token', 'know this token' in page('/setup', token='wrong')[1]); want('a right token', 'that ends with <code>oken' in page('/setup', token=' treg_test_token ')[1])
 
-    if part == 'first':
-        want('what is left', '$0.87' in page('/costs')[1])
-        s, body = page(f'/{P}', do='look'); want('the first look', 'visits a month from Google' in body, body)
+    if part == 'own':
+        # A check is going on through treg when the account comes, and what treg asked is still fetched there
+        t = re.search(r'tracker (\d+)', call('create_rank_tracker', **p)[0])[1]; call('add_rank_tracking_keywords', trackerId=t, keywords=['hawthorn', 'mirror', 'crossbow'], **p); call('run_rank_tracker', trackerId=t, maxCostCredits=5000, **p); until('the tasks at treg', lambda: paid('organic/task_post'))
+        text = page('/setup', do='own', **{**OWN, 'password': 'wrong'})[1]; want('a wrong login', 'take this login' in text and OWN['login'] in text and 'details class="aside" open' in text, text)
+        text = page('/setup', do='own', **OWN)[1]; want('a right login', f'asks DataForSEO as <code>{OWN["login"]}' in text and 'garlic' not in text, text)
+        log = f'{folder}/p{P}/ranks/{t}.log'; until('the check', lambda: os.path.exists(log)); x = json.loads(open(log).read()); want('the check is whole', len(x['rows']) == 3 and not x['missed'] and [y.get('own') for y in paid('organic/task_post')] == [None], x)
+        text = page('/costs')[1]; want('what is left in both', '$0.87' in text and 'left at treg' in text and '$41.50' in text and 'left at DataForSEO' in text, text)
+        text = call('whoami')[0]; want('whoami', 'an account of its own, and has a token of treg.to' in text, text)
+
+    if part in ('first', 'own'):
+        if part == 'first': want('what is left', '$0.87' in page('/costs')[1])
+        # An answer that gets lost at DataForSEO is asked again by whoever presses the button again
+        for _ in range(1 if part == 'first' else 9):
+            s, body = page(f'/{P}', do='look')
+            if os.path.exists(f'{folder}/p{P}/audits.json'): break
+        want('the first look', 'visits a month from Google' in body, body)
         # The audit of a website that doesn't exist ends by itself
         until('the audit', lambda: 'answer' in call('get_audit_status', auditId=str(json.load(open(f'{folder}/p{P}/audits.json'))[0]['id']), **p)[0])
 
@@ -105,9 +122,10 @@ try:
                  ('get_local_rank_grid', dict(keyword='holy water', target={'name': 'Van Helsing Supplies'}, center={'latitude': 54.4863, 'longitude': -0.6133}, gridSize=5, spacingKm=1)), ('list_google_analytics_properties', {}), ('search_news', dict(query='vampires')), ('search_google_jobs', dict(keyword='night watch')), ('search_web', dict(query='vampire hunters')), ('get_brand_profile', dict(domain='vanhelsing.example')), ('get_website_styleguide', dict(domain='vanhelsing.example')), ('scrape_page', dict(url='https://vanhelsing.example/', jsonInstructions='The name and the year')),
                  ('search_web', dict(query='vampire hunters', freshness='last_month')), ('get_serp_results', dict(queries=['garlic', 'how to kill a vampire'], finalUrls=True))]
         def one(x):
-            for _ in range(3):
+            for _ in range(3 if part == 'first' else 9):
                 text, wrong = call(x[0], **p, **x[1])
-                if not wrong and 'pending' not in text[:20]: return True, text
+                # What opens hidden addresses can get lost too, and is asked again with the next call
+                if not wrong and 'pending' not in text[:20] and (part == 'first' or 'goto?' not in text and ('finalUrls' not in x[1] or '/vanhelsing.example/' in text)): return True, text
             return False, text
         for x, (ok, text) in zip(tools, concurrent.futures.ThreadPoolExecutor(6).map(one, tools)):
             want(x[0], ok, text)
@@ -117,6 +135,7 @@ try:
         # These need each other
         for x in (('list_search_console_sites', {}), ('set_search_console_site', dict(siteUrl='sc-domain:vanhelsing.example')), ('get_search_console_performance', {})): ok, text = one(x); want(x[0], ok, text)
 
+    if part == 'first':
         # Answers get lost after they were paid. The next time they are free.
         n = len(treg('/books')['paid']); treg('/mode/lossy'); text, wrong = call('get_backlinks_overview', target='holywaterdirect.example', **p); treg('/mode/fine')
         text, wrong = call('get_backlinks_overview', target='holywaterdirect.example', **p); want('a lost answer', not wrong and 'referringDomains' in text, text); prints = collections.Counter(x['print'] for x in treg('/books')['paid'][n:]); want('it was paid once', prints and max(prints.values()) == 1, prints)
@@ -192,6 +211,34 @@ try:
         until('the reviews', lambda: os.path.exists(f'{folder}/p{P}/maps/reviews.json')); want('reviews', len(json.load(open(f'{folder}/p{P}/maps/reviews.json'))['rows']) > 5)
         want('one map and one time the reviews, although both buttons were pressed twice', [len(paid(x + '/task_post')) for x in ('maps', 'reviews')] == [1, 1], [len(paid(x + '/task_post')) for x in ('maps', 'reviews')])
 
+    if part == 'own':
+        # What people read when it can't be done
+        treg('/mode/poor'); text, wrong = call('get_domain_overview', domain='garlicworld.example', **p); want('no money', wrong and 'not enough money left at DataForSEO' in text, text)
+        treg('/mode/lossy'); n = len(treg('/books')['paid']); text, wrong = call('get_backlinks_overview', target='holywaterdirect.example', **p); want('a lost answer', wrong and 'If you ask again, you pay again' in text, text)
+        want('it was asked once', max(collections.Counter(x['print'] for x in treg('/books')['paid'][n:]).values()) == 1); want('it is in the costs', 'no answer, maybe paid' in page('/costs')[1])
+        treg('/mode/fine')
+        # Without the account treg does everything again
+        want('the account is forgotten', 'I have an account at DataForSEO' in page('/setup', do='forget_own')[1] and 'dataforseo_login": ""' in open(folder + '/settings.json').read()); n = len(treg('/books')['paid']); text, wrong = call('get_domain_overview', domain='batwatch.example', **p); new = treg('/books')['paid'][n:]; want('treg does it again', not wrong and new and not any(x.get('own') for x in new), (text, new))
+
+    if part == 'alone':
+        # Only an account at DataForSEO, given as OpenSEO wants it, and no token of treg
+        kill(signal.SIGTERM); start(**bare, DATAFORSEO_API_KEY=base64.b64encode(':'.join(OWN.values()).encode()).decode())
+        want('the account comes from the environment', 'from the environment' in page('/setup')[1] and not json.load(open(folder + '/settings.json'))['dataforseo_login'])
+        text, wrong = call('search_web', query='vampire hunters', **p); want('treg is missing for the rest', wrong and 'needs a token of treg.to' in text, text)
+        # The answer to the first batch gets lost. Nobody asks it again, also after a restart, until somebody presses the button
+        words = [f'{a} {b}'.strip() for a in ('wooden stake', 'holy water', 'garlic') for b in ('', *(f'number {i}' for i in range(25)))]
+        t = re.search(r'tracker (\d+)', call('create_rank_tracker', devices='both', **p)[0])[1]; call('add_rank_tracking_keywords', trackerId=t, keywords=words, **p); treg('/mode/lossy')
+        call('run_rank_tracker', trackerId=t, maxCostCredits=5000, **p); until('the check gives up', lambda: 'you pay again' in page(f'/{P}/rankings?id={t}')[1]); kill(); start(**bare, DATAFORSEO_LOGIN=OWN['login'], DATAFORSEO_PASSWORD=OWN['password']); time.sleep(3)
+        want('it was asked once', len(paid('organic/task_post')) == 1, len(paid('organic/task_post')))
+        # Now it works, and the program is killed twice
+        treg('/mode/fine'); n = len(paid('organic/task_post')); call('run_rank_tracker', trackerId=t, maxCostCredits=5000, **p)
+        until('the first tasks', lambda: len(paid('organic/task_post')) > n); kill(); start(**bare, DATAFORSEO_LOGIN=OWN['login'], DATAFORSEO_PASSWORD=OWN['password']); time.sleep(1); kill(); start(**bare, DATAFORSEO_LOGIN=OWN['login'], DATAFORSEO_PASSWORD=OWN['password'])
+        call('save_ai_visibility_tracker', engines=['chatgpt', 'gemini', 'perplexity', 'claude'], prompts=[{'text': f'Is a {w} enough against {n} vampires?'} for w in ('stake', 'bottle of holy water') for n in ('two', 'three', 'four')], **p); call('run_ai_visibility_check', maxCostUsd=1, **p)
+        log = f'{folder}/p{P}/ranks/{t}.log'; why = lambda: next(x for x in json.load(open(f'{folder}/p{P}/trackers.json')) if str(x['id']) == t)['why']; until('the check ends', lambda: os.path.exists(log) or why()); rows = [json.loads(l) for l in open(log)] if os.path.exists(log) else []
+        want('every keyword has a place, or the page says why not', why() if not rows else sum(len(x['rows']) + x['missed'] for x in rows) >= 2 * len(words) and (why() or not any(x['missed'] for x in rows)), ([(len(x['rows']), x['missed']) for x in rows], why()))
+        runs = lambda: json.load(open(f'{folder}/p{P}/airuns.json'))[-1]; until('the round', lambda: runs()['state'] != 'running'); want('every question has an answer, or says why not', runs()['done'] == 24, runs())
+        again = collections.Counter(x['print'] for x in paid('') if 'task_post' not in x['path'] or 'llm_scraper' in x['path']); want('nothing of the round was asked twice', max(again.values()) == 1, again)
+
     until('no more jobs', lambda: not os.listdir(folder + '/todo'))
     # What treg held and didn't take comes off the books. Mostly the program looks after a minute, and here right away
     def settled():
@@ -204,8 +251,13 @@ try:
     # The books
     books = treg('/books'); theirs = sum(x['micro'] for x in books['paid'])
     ours = [json.loads(l) for f in os.listdir(folder + '/spent') for l in open(f'{folder}/spent/{f}')]
-    want('every cent is written down', abs(theirs - sum(x['cost'] for x in ours) * 1e6) < 1, (theirs, sum(x['cost'] for x in ours) * 1e6))
-    twice = {k: v for k, v in collections.Counter((x['path'], x['print']) for x in books['paid']).items() if v > 1}; want('nothing was paid twice', not twice, twice)
+    # What came here is in the books to the cent. What got lost at DataForSEO is there too, and says that it is maybe paid
+    came, lost = [x for x in books['paid'] if not x.get('lost')], [x for x in books['paid'] if x.get('lost')]; maybe = [x for x in ours if x['maybe']]
+    want('every cent is written down', abs(sum(x['micro'] for x in came) - sum(x['cost'] for x in ours if not x['maybe']) * 1e6) < 1, (sum(x['micro'] for x in came), sum(x['cost'] for x in ours if not x['maybe']) * 1e6))
+    want('whose bill it is on', all(sum(x['micro'] for x in came if bool(x.get('own')) == own) - 1 < sum(x['cost'] for x in ours if x['own'] == own and not x['maybe']) * 1e6 < sum(x['micro'] for x in came if bool(x.get('own')) == own) + 1 for own in (True, False)))
+    # A program that is killed can't know whether its question got there
+    want('what got lost is maybe paid', len(lost) <= len(maybe) <= len(lost) + (3 if part == 'alone' else 0) and sum(x['cost'] for x in maybe) * 1e6 >= sum(x['micro'] for x in lost) - 1, ([(x['path'], x['micro']) for x in lost], [(x['path'], x['cost']) for x in maybe]))
+    twice = {k: v for k, v in collections.Counter((x['path'], x['print']) for x in came).items() if v > 1}; want('nothing was paid twice', not twice, twice)
     want('no question is still open', json.load(open(folder + '/open.json')) == [], open(folder + '/open.json').read())
     want('nothing cost more than the most that treg expected', 'TOO DEAR' not in open(root + '/treg.log').read(), open(root + '/treg.log').read())
     print(f"{part}: {len(books['paid'])} questions paid, ${theirs / 1e6:.2f} together. treg said {', '.join(f'{v} times {k}' for k, v in sorted(books['said'].items()))}.")

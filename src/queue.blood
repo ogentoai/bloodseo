@@ -64,6 +64,7 @@ pub fn from_queue(base: str, bodies: Vec<str>, each: f64, why: str, salt: str, w
             }
         }
         out.cost += a.cost
+        if out.why.len() == 0 { out.why = why_not(a.json) }
         for id in task_ids(a.json, some.len()) { line.tasks.push(id.clone()) }
         let kept: Option<()> = try Vault.write(file, std.json.encode(line))
         if kept is .None { fail NoAnswer.Down { why: "The disk of this computer doesn't take anything anymore." } }
@@ -88,6 +89,12 @@ pub fn from_queue(base: str, bodies: Vec<str>, each: f64, why: str, salt: str, w
     // What broke on the way may be asked again.
     if !line.tasks.any({ x => x.len() > 0 }) { Vault.remove(file) }
     out
+}
+
+/// Why DataForSEO didn't take some tasks, or nothing if it took all of them.
+pub fn why_not(j: Json) -> str {
+    for t in j.items(0, "tasks") { if j.count(t, "status_code") != 20100 { return "DataForSEO says: ${j.text(t, "status_message")}" } }
+    ""
 }
 
 /// The numbers of new tasks. Nothing is one that DataForSEO didn't take.
@@ -184,6 +191,8 @@ priv layer Source.Patchy: Source {
         Fetched { text: r#"{"status_code":20000,"tasks":[{"status_code":40602,"status_message":"Task In Queue."}]}"#, id: "c1" }
     }
     fn purse(_token: str) -> Purse fails { NoAnswer } { Purse {} }
+    fn account(_login: str, _password: str) -> Purse fails { NoAnswer } { Purse {} }
+    fn keys() -> Keys { Keys {} }
     fn settled(_id: str) -> Option<f64> { .None }
     fn is_demo() -> bool { true }
 }
@@ -204,6 +213,8 @@ priv layer Source.Half: Source needs { Vault } {
         Fetched { text: r#"{"status_code":20000,"tasks":[{"status_code":20100,"id":"t1"}]}"#, micro: 600, id: "c1" }
     }
     fn purse(_token: str) -> Purse fails { NoAnswer } { Purse {} }
+    fn account(_login: str, _password: str) -> Purse fails { NoAnswer } { Purse {} }
+    fn keys() -> Keys { Keys {} }
     fn settled(_id: str) -> Option<f64> { .None }
     fn is_demo() -> bool { true }
 }

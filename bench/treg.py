@@ -7,10 +7,15 @@ The numbers come from `bloodseo demo` on DEMO_PORT. Rules from treg's own source
 what the real one did on 2 January 2027: a token in X-Treg-Token, a refusal before anything is sent when a question can cost
 more than X-Treg-Route-Max-Cost, one payment for one Idempotency-Key for a day, X-Treg-Error on its own refusals. For what goes in the queue it holds the highest price, and
 takes less when the first answer is there. In answers that come right away, Google hides the address of every page. It keeps
-books: GET /books."""
-import base64, hashlib, http.server, json, random, re, socket, socketserver, sys, threading, time, urllib.error, urllib.request
+books: GET /books.
+
+Behind /v3/ it is DataForSEO itself, for who has an account there. That one works by other rules, from its docs and from what the
+real one answers to a wrong login: a login and a password, the cost in the answer, status 200 for nearly everything, and no labels,
+so who asks twice pays twice."""
+import base64, hashlib, http.server, json, os, random, re, socket, socketserver, sys, threading, time, urllib.error, urllib.request
 
 TOKEN = 'treg_test_token'
+LOGIN = 'dracula@vanhelsing.example', 'garlic'
 OPERATOR = re.compile(r'\b(?:allinanchor|allintext|allintitle|allinurl|cache|define|definition|filetype|id|inanchor|info|intext|intitle|inurl|link|site):', re.I)
 
 
@@ -74,10 +79,10 @@ def unhide(urls):
 
 class Books:
     def __init__(self):
-        self.lock, self.labels, self.tasks, self.paid, self.said, self.mode, self.n = threading.RLock(), {}, {}, [], {}, 'fine', 0
+        self.lock, self.labels, self.tasks, self.mine, self.paid, self.said, self.mode, self.n = threading.RLock(), {}, {}, {}, [], {}, 'fine', 0
 
 
-books, dice, calm = Books(), random.Random(13), False
+books, dice, calm = Books(), random.Random(int(os.environ.get('DICE', 13))), False
 
 
 class Door(http.server.BaseHTTPRequestHandler):
@@ -105,6 +110,7 @@ class Door(http.server.BaseHTTPRequestHandler):
         if self.path.startswith('/mode/'):
             books.mode = self.path[6:]; return self.answer(200, {})
         if books.mode == 'gone': return self.break_off()
+        if self.path.startswith('/v3/'): return self.dataforseo(self.path[4:], body)
         if self.headers.get('X-Treg-Token') != TOKEN: return self.refuse(401, 'unauthorized')
         if self.path == '/auth/me': return self.answer(200, {'org_id': 7, 'org': 'Test'})
         if self.path.startswith('/orgs/7/balance'): return self.answer(200, {'balance_micro': 870000})
@@ -172,6 +178,47 @@ class Door(http.server.BaseHTTPRequestHandler):
         # It was paid, and the answer gets lost on the way.
         if luck > .95 and not calm or books.mode == 'lossy' and micro: return self.break_off()
         self.answer(200, data, X_Treg_Cost_Micro=micro, X_Treg_Call_Id=f'c{n}', **({'X_Treg_Reserved_Micro': micro} if queued and micro else {}))
+
+
+    def dataforseo(self, path, body):
+        say = lambda status, code, text, tasks=None: self.answer(status, {'version': 'stand-in', 'status_code': code, 'status_message': text, 'cost': 0, 'tasks': tasks})
+        if self.headers.get('Authorization') != 'Basic ' + base64.b64encode(':'.join(LOGIN).encode()).decode(): return say(401, 40100, 'You are not authorized to access this resource.')
+        if path == 'appendix/user_data':
+            with books.lock: left = 41.5 - sum(x['micro'] for x in books.paid if x.get('own')) / 1e6
+            return say(200, 20000, 'Ok.', [{'status_code': 20000, 'result': [{'login': LOGIN[0], 'money': {'total': 50, 'balance': round(left, 6)}}]}])
+        if not path.startswith(('serp/', 'dataforseo_labs/', 'backlinks/', 'keywords_data/', 'business_data/', 'on_page/', 'ai_optimization/', 'appendix/')): return say(404, 40400, 'Not Found.')
+        with books.lock:
+            books.n += 1; luck = 1 if calm else dice.random()
+        m = re.search(r'/task_get/(?:advanced/)?(.+)$', path)
+        if m:
+            with books.lock: ready = books.mine.get(m[1])
+            if ready is None: return say(200, 20000, 'Ok.', [{'id': m[1], 'status_code': 40001, 'status_message': 'This ID Is Used by Another Client, Check the ID.', 'cost': 0, 'result': None}])
+            if time.time() < ready: return say(200, 20000, 'Ok.', [{'id': m[1], 'status_code': 40602, 'status_message': 'Task In Queue.', 'cost': 0, 'result': None}])
+        # Nobody asked anybody yet, so this is free
+        if body and books.mode == 'poor': return say(402, 40200, 'Payment Required.')
+        if luck < .03: return say(200, 40202, 'Rate limit per minute exceeded.')
+        if luck < .06: return self.answer(503, b'<html>503 Service Temporarily Unavailable</html>')
+        tasks = json.loads(body) if body else []
+        try:
+            if path.endswith('goto_url_converter'): data, micro = json.loads(unhide(tasks[0]['goto_urls'])), 1000
+            else:
+                r = urllib.request.urlopen(urllib.request.Request(f'http://localhost:{demo}/call/dataforseo/{path}', body or None, {'Content-Type': 'application/json'}), timeout=60)
+                data, micro = json.loads(r.read()), int(r.headers.get('X-Treg-Cost-Micro') or 0)
+                if path.endswith(('organic/live/advanced', 'news/live/advanced')) and not tasks[0].get('resolve_goto_urls'): data = hide(data)
+        except urllib.error.HTTPError as e: return say(200, 20000, 'Ok.', [{'status_code': 40501, 'status_message': 'Invalid Field: ' + e.read().decode()[:80], 'cost': 0, 'result': None}])
+        # It says again what a task cost when somebody fetches it, and that isn't another payment
+        if m: micro = 0
+        data['cost'] = .0042 if m else micro / 1e6
+        with books.lock:
+            ref = f'own-{books.n}-{len(books.paid)}'
+            if path.endswith('/task_post'):
+                for x in data['tasks']: books.mine[x['id']] = time.time() + dice.choice((0, 1, 3, 6))
+            elif not m: data['tasks'][0]['id'] = ref
+            # Something in front of it gives up, or the line breaks, and it was paid all the same
+            lost = bool(micro) and (luck < .08 or luck > .95 and not calm or books.mode == 'lossy')
+            if micro: books.paid.append({'path': 'dataforseo/' + path, 'micro': micro, 'print': hashlib.sha256(path.encode() + b'\n' + body).hexdigest(), 'id': data['tasks'][0]['id'], 'own': True, 'lost': lost})
+        if lost: return self.answer(504, b'<html>504 Gateway Time-out</html>') if luck < .08 else self.break_off()
+        self.answer(200, data)
 
 
 class Server(http.server.ThreadingHTTPServer):
