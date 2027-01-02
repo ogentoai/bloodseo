@@ -30,7 +30,7 @@ pub fn console_page(v: View) -> http.Response needs { Vault, Source, Web, http.C
 }
 
 /// treg says no in the same way when a token is wrong and when no Google account is connected.
-pub fn google_no(e: NoAnswer) -> str { match e { .NoToken { why } => "$why Is your Google account connected at treg.to?", _ => e.say() } }
+pub fn google_no(e: NoAnswer) -> str { match e { .NoToken { why } => if why.contains(CONNECT) { why.clone() } else { "$why Is your Google account connected at treg.to?" }, _ => e.say() } }
 
 priv fn connect_google(v: View, bad: Option<str>) -> http.Response needs { Vault } {
     let sites = if known(console_sites_question()) is .Some(a) { read_console_sites(a.json) } else { [] }

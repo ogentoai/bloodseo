@@ -112,7 +112,8 @@ class Door(http.server.BaseHTTPRequestHandler):
         tasks = json.loads(body) if body else []
         if not isinstance(tasks, list): tasks = []
         # The names in the catalog of treg start with whose they are, and its paths with who sells it. Those aren't the same.
-        if path.startswith('contextdev/'): return self.refuse(404, 'target_not_found')
+        # And of Google Analytics it only knows the names
+        if path.startswith(('contextdev/', 'google-analytics/')): return self.refuse(404, 'target_not_found')
         most = held(path, tasks)
         with books.lock:
             books.n += 1; n = books.n; luck = 1 if calm else dice.random()

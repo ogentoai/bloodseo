@@ -332,8 +332,8 @@ pub fn tool_ga_audience(mut c: Call) -> str needs { Vault, Source, std.sys.Clock
 pub fn tool_ga_health(mut c: Call) -> str needs { Vault, Source, std.sys.Clock } fails { NoAnswer } {
     let p = c.analytics()?
     let out = "Google Analytics, property $p."
-    for (name, path, list, fields) in [("Data streams", "dataStreams", "dataStreams", "displayName type webStreamData.measurementId webStreamData.defaultUri"), ("Key events", "keyEvents", "keyEvents", "eventName countingMethod"), ("Custom dimensions", "customDimensions", "customDimensions", "displayName parameterName scope"), ("Custom metrics", "customMetrics", "customMetrics", "displayName parameterName scope")] {
-        let r: Result<Json, NoAnswer> = try c.google(Question { path: "google-analytics/v1beta/properties/$p/$path", price: .Some(0.0), keep: HOUR_MS })
+    for (name, what, list, fields) in [("Data streams", "datastreams", "dataStreams", "displayName type webStreamData.measurementId webStreamData.defaultUri"), ("Key events", "keyevents", "keyEvents", "eventName countingMethod"), ("Custom dimensions", "customdimensions", "customDimensions", "displayName parameterName scope"), ("Custom metrics", "custommetrics", "customMetrics", "displayName parameterName scope")] {
+        let r: Result<Json, NoAnswer> = try c.google(analytics_setup_question(p, what))
         match r {
             .Ok(j) => {
                 let rows: Vec<Vec<str>> = [[j.text(i, f) for f in fields.split(" ")] for i in j.items(0, list)]

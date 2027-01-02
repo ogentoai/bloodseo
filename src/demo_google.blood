@@ -15,10 +15,10 @@ pub fn google_answer(path: str, body: str, now: i64) -> Option<str> {
         let bad = roll(url) > 0.8
         return .Some("{\"inspectionResult\":{\"indexStatusResult\":{\"verdict\":\"${if bad { "NEUTRAL" } else { "PASS" }}\",\"coverageState\":\"${if bad { "Crawled - currently not indexed" } else { "Submitted and indexed" }}\",\"robotsTxtState\":\"ALLOWED\",\"indexingState\":\"INDEXING_ALLOWED\",\"lastCrawlTime\":\"${iso_time(now - (1.0 + roll("$url t") * 20.0).to_i64() * DAY_MS)}\",\"pageFetchState\":\"SUCCESSFUL\",\"googleCanonical\":${std.json.encode(url)},\"userCanonical\":${std.json.encode(url)}}}}")
     }
-    if path.ends_with("accountSummaries") { return .Some("{\"accountSummaries\":[{\"account\":\"accounts/1897\",\"displayName\":\"$SHOP_NAME\",\"propertySummaries\":[{\"property\":\"properties/18970526\",\"displayName\":\"$SHOP\"}]}]}") }
-    if path.ends_with("/dataStreams") { return .Some("{\"dataStreams\":[{\"displayName\":\"$SHOP\",\"type\":\"WEB_DATA_STREAM\",\"webStreamData\":{\"measurementId\":\"G-DRACULA97\",\"defaultUri\":\"https://$SHOP\"}}]}") }
-    if path.ends_with("/keyEvents") { return .Some("{\"keyEvents\":[{\"eventName\":\"purchase\",\"countingMethod\":\"ONCE_PER_EVENT\"},{\"eventName\":\"ask_for_advice\",\"countingMethod\":\"ONCE_PER_SESSION\"}]}") }
-    if path.contains(":runReport") { return .Some(visits_answer(j, now)) }
+    if path.contains("accountsummaries") { return .Some("{\"accountSummaries\":[{\"account\":\"accounts/1897\",\"displayName\":\"$SHOP_NAME\",\"propertySummaries\":[{\"property\":\"properties/18970526\",\"displayName\":\"$SHOP\"}]}]}") }
+    if path.contains("-datastreams-") { return .Some("{\"dataStreams\":[{\"displayName\":\"$SHOP\",\"type\":\"WEB_DATA_STREAM\",\"webStreamData\":{\"measurementId\":\"G-DRACULA97\",\"defaultUri\":\"https://$SHOP\"}}]}") }
+    if path.contains("-keyevents-") { return .Some("{\"keyEvents\":[{\"eventName\":\"purchase\",\"countingMethod\":\"ONCE_PER_EVENT\"},{\"eventName\":\"ask_for_advice\",\"countingMethod\":\"ONCE_PER_SESSION\"}]}") }
+    if path.starts_with("google-analytics.report") { return .Some(visits_answer(j, now)) }
     .Some("{}")
 }
 

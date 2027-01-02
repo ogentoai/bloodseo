@@ -69,7 +69,12 @@ pub fn stretch(days: i64, now: i64) -> (str, str, str, str) {
 // ---------------------------------------------------------------------------------------------------------
 // Analytics
 
-pub fn analytics_list_question() -> Question { free_question("google-analytics/v1beta/accountSummaries", "", HOUR_MS) }
+// Google has these on two servers, and a path at treg leads to one of them. The names in treg's catalog lead to both.
+
+pub fn analytics_list_question() -> Question { free_question("google-analytics.analyticsadmin-accountsummaries-list?pageSize=200", "", HOUR_MS) }
+
+/// How Analytics is set up: `datastreams`, `keyevents`, `customdimensions` or `custommetrics`.
+pub fn analytics_setup_question(property: str, what: str) -> Question { free_question("google-analytics.analyticsadmin-properties-$what-list?propertiesId=${encode(property)}", "", HOUR_MS) }
 
 /// Number, name, and the account it is in.
 pub fn read_analytics_list(j: Json) -> Vec<(str, str, str)> {
@@ -100,7 +105,7 @@ pub fn visits_question(property: str, a: VisitAsk) -> Question {
     if a.also.len() > 0 { conditions.push(a.also.clone()) }
     let filter = if conditions.len() == 0 { "" } else if conditions.len() == 1 { ",\"dimensionFilter\":${conditions[0]}" } else { ",\"dimensionFilter\":{\"andGroup\":{\"expressions\":[${std.text.join(conditions, ",")}]}}" }
     let order = if a.order.len() > 0 { a.order.clone() } else if a.by.contains("date") { "{\"dimension\":{\"dimensionName\":\"date\"}}" } else { "{\"metric\":{\"metricName\":\"${a.count[0]}\"},\"desc\":true}" }
-    free_question("google-analytics/v1beta/properties/$property:runReport", "{\"dateRanges\":[{\"startDate\":\"${a.from}\",\"endDate\":\"${a.to}\"}],\"dimensions\":[${std.text.join(["{\"name\":\"$n\"}" for n in a.by], ",")}],\"metrics\":[${std.text.join(["{\"name\":\"$n\"}" for n in a.count], ",")}]$filter,\"orderBys\":[$order],\"limit\":${a.rows},\"offset\":${a.start}}", 6 * HOUR_MS)
+    free_question("google-analytics.report?property_id=${encode(property)}", "{\"dateRanges\":[{\"startDate\":\"${a.from}\",\"endDate\":\"${a.to}\"}],\"dimensions\":[${std.text.join(["{\"name\":\"$n\"}" for n in a.by], ",")}],\"metrics\":[${std.text.join(["{\"name\":\"$n\"}" for n in a.count], ",")}]$filter,\"orderBys\":[$order],\"limit\":${a.rows},\"offset\":${a.start}}", 6 * HOUR_MS)
 }
 
 /// The names and the numbers of every row.
@@ -156,7 +161,7 @@ test "questions for Google" {
     assert q.path == "google-search-console/webmasters/v3/sites/sc-domain%3Aa.example/searchAnalytics/query" && Json.read(q.body) is .Some(_) && q.cost() == 0.0
     let v = visits_question("123", VisitAsk { from: "2026-12-01", to: "2026-12-28", by: ["landingPage"], count: ["sessions"] })
     let j = Json.read(v.body) ?? Json {}
-    assert j.text(0, "dimensionFilter.filter.fieldName") == "sessionDefaultChannelGroup" && j.text(0, "orderBys.0.metric.metricName") == "sessions" && v.path.ends_with("/properties/123:runReport")
+    assert j.text(0, "dimensionFilter.filter.fieldName") == "sessionDefaultChannelGroup" && j.text(0, "orderBys.0.metric.metricName") == "sessions" && v.path == "google-analytics.report?property_id=123"
     let r = read_console(Json.read(r#"{"rows":[{"keys":["stake"],"clicks":5,"impressions":50,"position":4.2}]}"#) ?? Json {})
     assert r[0].rate() == 0.1 && r[0].keys == ["stake"]
 }
