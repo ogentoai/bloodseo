@@ -177,7 +177,7 @@ pub layer Web.Own(move room: str): Web needs { http.Client, std.sys.Process, std
         match got {
             .Ok(x) => {
                 let b = body_back(x.status.to_u64(), x.body)
-                for name in ["content-type", "x-treg-cost-micro", "x-treg-original-cost-micro", "x-treg-idempotent-replay", "x-treg-call-id", "x-treg-error", "x-treg-error-code", "retry-after"] {
+                for name in ["content-type", "x-treg-cost-micro", "x-treg-original-cost-micro", "x-treg-reserved-micro", "x-treg-idempotent-replay", "x-treg-call-id", "x-treg-error", "x-treg-error-code", "retry-after"] {
                     if x.header(name) is .Some(v) { b.headers.push((name.clone(), v)) }
                 }
                 b

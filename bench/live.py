@@ -80,7 +80,9 @@ try:
     running['demo'] = subprocess.Popen([program, 'demo', '--data', root + '/demo', '--port', str(DEMO)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); up(DEMO)
     running['treg'] = subprocess.Popen([sys.executable, '-I', here + '/treg.py', str(TREG), str(DEMO)], **quiet); up(TREG, '/books')
 
-    start(); key = json.load(open(folder + '/settings.json'))['key']
+    # One part works without curl, with the program's own way to talk to treg
+    bare = dict(PATH='/nowhere') if part == 'lost' else {}
+    start(**bare); key = json.load(open(folder + '/settings.json'))['key']
     jar = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
     want('the first page asks for a website', 'Which website is it about?' in page(f'/login?key={key}')[1])
     s, body = page('/new', site='https://www.vanhelsing.example/shop', name='', brand='Van Helsing Supplies', country='2826', lang='en'); want('a new project', s == 200 and 'Take a first look' in body, body)
@@ -144,7 +146,7 @@ try:
         t = re.search(r'tracker (\d+)', call('create_rank_tracker', devices='both', **p)[0])[1]; call('add_rank_tracking_keywords', trackerId=t, keywords=words, **p)
         treg('/mode/lossy'); press = lambda _: page(f'/{P}/rankings?id={t}', do='check', id=t); list(concurrent.futures.ThreadPoolExecutor(3).map(press, range(3)))
         until('a batch without an answer', lambda: paid('organic/task_post')); call('add_rank_tracking_keywords', trackerId=t, keywords=['hawthorn', 'mirror'], **p); kill()
-        now = f'{folder}/p{P}/ranks/{t}.now.json'; x = json.load(open(now)); x['at'] -= 4 * 3600_000; json.dump(x, open(now, 'w')); treg('/mode/fine'); start()
+        now = f'{folder}/p{P}/ranks/{t}.now.json'; x = json.load(open(now)); x['at'] -= 4 * 3600_000; json.dump(x, open(now, 'w')); treg('/mode/fine'); start(**bare)
         log = f'{folder}/p{P}/ranks/{t}.log'; until('the check', lambda: os.path.exists(log) and open(log).read().count('\n') == 2); rows = [json.loads(l) for l in open(log)]
         want('the check is whole', all(len(x['rows']) >= len(words) and not x['missed'] for x in rows), [(len(x['rows']), x['missed']) for x in rows])
         want('the batch that got lost was paid once', len(paid('organic/task_post')) == 1 + (len(rows[0]['rows']) > len(words)), len(paid('organic/task_post')))

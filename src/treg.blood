@@ -208,7 +208,8 @@ pub fn settle(now: i64) needs { Vault, Source, std.sys.Clock } {
         if h.next > now { continue }
         // A treg that doesn't answer shouldn't keep the rest waiting.
         if now_ms() - now > 5000 { return }
-        let done = now - h.at > 4 * DAY_MS
+        // A laptop can sleep for days, so it also has to have looked some times.
+        let done = now - h.at > 4 * DAY_MS && h.looks > 10
         if Source.settled(h.id) is .Some(cost) {
             // Only what isn't in the books yet: this program can have stopped right after it wrote that down.
             let had: f64 = 0.0
@@ -216,12 +217,13 @@ pub fn settle(now: i64) needs { Vault, Source, std.sys.Clock } {
             let said: Option<()> = if std.f64.abs(cost - had) < 0.0000005 { .Some(()) } else { try Vault.append(month_file(h.at), std.json.encode(Spent { at: h.at, path: h.path.clone(), why: h.why.clone(), cost: cost - had, id: h.id.clone(), back: true })) }
             done = said is .Some(_)
         }
-        let _: Option<()> = try change<Vec<Held>, ()>(HELD, [], { mut all =>
+        let saved: Option<()> = try change<Vec<Held>, ()>(HELD, [], { mut all =>
             if done { all.retain({ x => x.id != h.id }) } else { for i in 0..all.len() { if all[i].id == h.id {
                 all[i].looks += 1
                 all[i].next = now + std.num.min(60_000 << std.num.min(h.looks, 6).to_i64(), HOUR_MS)
             } } }
         })
+        if saved is .None { return }
     }
 }
 
@@ -381,7 +383,7 @@ pub fn ask(q: Question) -> Answered needs { Vault, Source, std.sys.Clock } fails
     }
     let cost = f.micro.to_f64() / 1_000_000.0
     // An answer that comes back for free can be in the list already.
-    if f.micro > 0 && !(f.back && spent_in(now).any({ s => s.id == f.id })) {
+    if f.micro > 0 && !(f.back && [now, now - DAY_MS].any({ at => spent_in(at).any({ s => s.id == f.id }) })) {
         // This comes first: if the program stops right after it, `settle` puts in the books what isn't there.
         if f.held { let _: Option<()> = try change<Vec<Held>, ()>(HELD, [], { mut all => all.push(Held { id: f.id.clone(), at: now, path: q.path.clone(), why: q.why.clone(), next: now + 60_000 }) }) }
         Vault.append(month_file(now), std.json.encode(Spent { at: now, path: q.path.clone(), why: q.why.clone(), cost, id: f.id.clone() })) ?? ()
@@ -476,21 +478,21 @@ pub layer Source.Treg(move other: str, move door: str): Source needs { Vault, We
     fn purse(token: str) -> Purse fails { NoAnswer } {
         let mine = if token.len() > 0 { token.clone() } else { token_or(other) }
         if mine.len() == 0 { fail NoAnswer.NoToken { why: "There is no token yet." } }
-        let me = look(door, "auth/me", mine)?
+        let me = look(door, "auth/me", mine, 10)?
         let p = Purse { team: me.text(0, "org") }
         let org = me.count(0, "org_id")
         if org > 0 {
-            let r: Result<Json, NoAnswer> = try look(door, "orgs/$org/balance?limit=1", mine)
+            let r: Result<Json, NoAnswer> = try look(door, "orgs/$org/balance?limit=1", mine, 10)
             if r is .Ok(j) { if j.maybe(0, "balance_micro") is .Some(n) { p.money = .Some(n / 1_000_000.0) } }
         }
         p
     }
     fn settled(id: str) -> Option<f64> {
-        let r: Option<Json> = try look(door, "calls/${encode(id)}", token_or(other))
+        let r: Option<Json> = try look(door, "calls/${encode(id)}", token_or(other), 3)
         let .Some(j) = r else { return .None }
         if is_one_of(["", "pending"], j.text(0, "async_task.status")) { return .None }
         let .Some(n) = j.maybe(0, "async_task.settled_micro") else { return .None }
-        .Some(n / 1_000_000.0)
+        if n < 0.0 { .None } else { .Some(n / 1_000_000.0) }
     }
     fn is_demo() -> bool { false }
 }
@@ -501,8 +503,8 @@ priv fn token_or(other: str) -> str needs { Vault } {
 }
 
 /// Reads something about the account itself.
-priv fn look(door: str, path: str, token: str) -> Json needs { Web } fails { NoAnswer } {
-    let r: Result<Back, Unreachable> = try Web.send(Letter { url: "$door/$path", secs: 10, headers: [("X-Treg-Token", token.clone()), ("Accept", "application/json")] })
+priv fn look(door: str, path: str, token: str, secs: u64) -> Json needs { Web } fails { NoAnswer } {
+    let r: Result<Back, Unreachable> = try Web.send(Letter { url: "$door/$path", secs, headers: [("X-Treg-Token", token.clone()), ("Accept", "application/json")] })
     match r {
         .Ok(b) => {
             if b.status == 401 || b.status == 403 { fail NoAnswer.NoToken { why: "treg doesn't know this token." } }
@@ -780,10 +782,10 @@ test "what treg gives back is gone from the books" {
             assert std.f64.abs(spent_today(now) - 0.0108) < 0.0000001 && spent_in(now)[0].cost < 0.0000001
         }
         provide { Source.Holds(.None) } {
-            let two: Vec<Held> = [Held { id: "c2", at: now }]
+            let two: Vec<Held> = [Held { id: "c2", at: now }, Held { id: "c3", at: now, looks: 11 }]
             Vault.write(HELD, std.json.encode(two))?
             settle(now + 5 * DAY_MS)
-            assert waiting().len() == 0
+            assert waiting().len() == 1 && waiting()[0].id == "c2" && waiting()[0].looks == 1
         }
     } }
 }

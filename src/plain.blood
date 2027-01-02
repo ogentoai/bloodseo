@@ -93,7 +93,7 @@ pub fn neat(text: str) -> str {
             out.push(s[at..i])
             let stop = i + 3
             while stop < n && std.text.byte(s, stop) != '\n' && !(std.text.byte(s, stop) == '[' && stop + 1 < n && std.text.byte(s, stop + 1) == '[') { stop += 1 }
-            let is_name = stop < n && std.text.byte(s, stop) == '[' && stop - i < 160 && !s[i + 3..stop].contains(". ")
+            let is_name = stop < n && std.text.byte(s, stop) == '[' && stop - i < 160 && (!s[i + 3..stop].contains(". ") || counts_more(s[i + 3..stop].clone()))
             at = if is_name { stop } else { i + 3 }
             i = at
             continue
@@ -104,7 +104,7 @@ pub fn neat(text: str) -> str {
     let lines: Vec<str> = []
     let in_code = false
     for raw in out.replace("\r", "").split("\n") {
-        let fence = raw.trim_start().starts_with("```")
+        let fence = is_fence(raw)
         if fence { in_code = !in_code }
         if fence || in_code {
             lines.push(raw.clone())
@@ -117,6 +117,22 @@ pub fn neat(text: str) -> str {
         lines.push("${if line.len() > 0 { " ".repeat(raw.len() - raw.trim_start().len()) } else { "" }}$line")
     }
     std.text.join(lines, "\n").trim_end().clone()
+}
+
+/// Whether it ends with how many more there are: `Mr. Coffee +2`.
+priv fn counts_more(s: str) -> bool {
+    let plus: Option<u64> = try s.rfind("+")
+    let .Some(i) = plus else { return false }
+    let n = s[i + 1..].trim().clone()
+    n.len() > 0 && std.bytes.of_str(n).all({ b => std.text.is_ascii_digit(b) })
+}
+
+/// A line that begins or ends a piece of code: three of these signs, and then at most its language.
+priv fn is_fence(line: str) -> bool {
+    let t = line.trim().clone()
+    if !t.starts_with("```") { return false }
+    while t.starts_with("`") { t = t[1..].clone() }
+    !t.contains("`")
 }
 
 /// A sign that somebody puts a `\` before, so that it is only a sign.
@@ -172,5 +188,6 @@ test "an answer as people see it" {
     assert neat("Price\u{2060} is $$20 and it is good.") == "Price is $$20 and it is good." && neat("Price\u{2060} is $$20. It is [good](https://a.example).") == "Price is $$20. It is [good](https://a.example)."
     let code = "Use `a\\.b  [x](http://a.example)`:\n\n```js\nif (a &amp;&amp; b)  { c\\.d }\n---\n\n\n```\n\nDone\\."
     assert neat(code) == "Use `a\\.b [x](http://a.example)`:\n\n```js\nif (a &amp;&amp; b)  { c\\.d }\n---\n\n\n```\n\nDone."
+    assert neat("```npm i```\nTea &amp; coffee") == "```npm i```\nTea & coffee" && neat("It lasts.\u{2060}Mr. Coffee +2[[1]](https://a.example)") == "It lasts. [a.example](https://a.example)"
     assert neat("") == "" && neat("[a](http") == "[a](http" && neat("café ☕ [") == "café ☕ ["
 }
