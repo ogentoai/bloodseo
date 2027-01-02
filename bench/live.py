@@ -18,7 +18,7 @@ if len(sys.argv) < 3:
     sys.exit(max(x.wait() for x in all_))
 part = sys.argv[2]
 root = tempfile.mkdtemp(prefix=f'bloodseo-{part}-'); folder = root + '/real'
-DEMO, TREG, REAL = (7992 + 3 * PARTS.index(part) + i for i in range(3))
+DEMO, TREG, REAL = (int(os.environ.get('PORTS', 7992)) + 3 * PARTS.index(part) + i for i in range(3))
 home, bad, done = f'http://localhost:{REAL}', [], 0
 quiet = dict(stdout=subprocess.DEVNULL, stderr=open(root + '/treg.log', 'w'))
 running, began = {}, time.time()
@@ -227,9 +227,10 @@ try:
         text, wrong = call('search_web', query='vampire hunters', **p); want('treg is missing for the rest', wrong and 'needs a token of treg.to' in text, text)
         # The answer to the first batch gets lost. Nobody asks it again, also after a restart, until somebody presses the button
         words = [f'{a} {b}'.strip() for a in ('wooden stake', 'holy water', 'garlic') for b in ('', *(f'number {i}' for i in range(25)))]
-        t = re.search(r'tracker (\d+)', call('create_rank_tracker', devices='both', **p)[0])[1]; call('add_rank_tracking_keywords', trackerId=t, keywords=words, **p); treg('/mode/lossy')
-        call('run_rank_tracker', trackerId=t, maxCostCredits=5000, **p); until('the check gives up', lambda: 'you pay again' in page(f'/{P}/rankings?id={t}')[1]); kill(); start(**bare, DATAFORSEO_LOGIN=OWN['login'], DATAFORSEO_PASSWORD=OWN['password']); time.sleep(3)
-        want('it was asked once', len(paid('organic/task_post')) == 1, len(paid('organic/task_post')))
+        t = re.search(r'tracker (\d+)', call('create_rank_tracker', devices='both', **p)[0])[1]; call('add_rank_tracking_keywords', trackerId=t, keywords=words, **p)
+        for n, how in enumerate(('lossy', 'halfway')):
+            treg('/mode/' + how); call('run_rank_tracker', trackerId=t, maxCostCredits=5000, **p); until(f'the check gives up when DataForSEO is {how}', lambda: len(paid('organic/task_post')) > n and 'you pay again' in page(f'/{P}/rankings?id={t}')[1]); kill(); start(**bare, DATAFORSEO_LOGIN=OWN['login'], DATAFORSEO_PASSWORD=OWN['password']); time.sleep(2)
+            want(f'it was asked once when DataForSEO is {how}', len(paid('organic/task_post')) == n + 1, len(paid('organic/task_post')))
         # Now it works, and the program is killed twice
         treg('/mode/fine'); n = len(paid('organic/task_post')); call('run_rank_tracker', trackerId=t, maxCostCredits=5000, **p)
         until('the first tasks', lambda: len(paid('organic/task_post')) > n); kill(); start(**bare, DATAFORSEO_LOGIN=OWN['login'], DATAFORSEO_PASSWORD=OWN['password']); time.sleep(1); kill(); start(**bare, DATAFORSEO_LOGIN=OWN['login'], DATAFORSEO_PASSWORD=OWN['password'])

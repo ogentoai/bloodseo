@@ -164,6 +164,8 @@ priv fn read_own(b: Back, path: str) -> Fetched fails { NoAnswer } {
         if b.status >= 400 && b.status < 500 { fail NoAnswer.Refused { why: "DataForSEO says no (${b.status})." } }
         fail NoAnswer.Broken { why, sent: true }
     }
+    // If it breaks down halfway a list of tasks, some of them can be in the queue and paid, whatever it says here.
+    if path.ends_with("/task_post") && (b.status >= 500 || top / 10_000 == 5) { fail NoAnswer.Broken { why: "DataForSEO can't answer right now: ${j.text(0, "status_message")}", sent: true } }
     let tasks = j.items(0, "tasks")
     // Fetching an answer from the queue is free, also when it says again what the task cost.
     let cost = if path.contains("/task_get/") { 0.0 } else { j.num(0, "cost") }
@@ -340,6 +342,11 @@ test "what DataForSEO says when it says no" {
     assert no(404, r#"{"status_code":40400,"status_message":"Not Found.","cost":0}"#) is .Err(NoAnswer.Refused { .. }) && no(500, r#"{"status_code":50000,"status_message":"Internal Error.","cost":0}"#) is .Err(NoAnswer.Down { .. })
     // Something in front of it says nothing about what is paid. Only when it is too busy, nothing got through.
     assert no(504, "<html>") is .Err(NoAnswer.Broken { sent: true, .. }) && no(200, "{\"status_code\":200") is .Err(NoAnswer.Broken { sent: true, .. }) && no(503, "") is .Err(NoAnswer.Down { .. }) && no(413, "") is .Err(NoAnswer.Refused { .. })
+    // Halfway a list of tasks it can have taken some of them.
+    for path in ["serp/google/organic/task_post", "serp/google/organic/live/advanced"] { for (status, body) in [(500u64, r#"{"status_code":50000,"status_message":"Internal Error.","cost":0}"#), (200, r#"{"status_code":50301,"status_message":"Internal Error.","cost":0}"#)] {
+        let r: Result<Fetched, NoAnswer> = try read_own(Back { status, body: body.clone() }, path)
+        assert (r is .Err(NoAnswer.Broken { sent: true, .. })) == path.ends_with("task_post")
+    } }
     // Then it is asked again a few times, and only then.
     let busy: fn(u64, str) -> bool = { status, body => too_busy(Back { status, body: body.clone() }) }
     assert busy(429, "") && busy(503, "<html>") && busy(200, r#"{"status_code":40202,"cost":0}"#) && busy(200, r#"{"status_code":20000,"cost":0,"tasks":[{"status_code":40209}]}"#)

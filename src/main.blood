@@ -143,6 +143,8 @@ priv fn choose_source(o: Options, token: str, signals: std.sys.SignalWatcher) ne
     } else {
         // treg can run on your own server too. Its own tools read the same name.
         let (door, mine) = (door_of("TREG_URL", TREG), own_login())
+        // It costs money there, so nobody should find out later.
+        if mine.0.len() > 0 && settings().dataforseo_login.len() == 0 { std.sys.Stdio.eprintln("Blood SEO asks DataForSEO with the account from the environment.") }
         provide { Source.Treg(token.trim(), door), Source.DataForSEO(mine.0.clone(), mine.1.clone(), door_of("DATAFORSEO_URL", DATAFORSEO)) } { listen(o, signals)? }
     }
 }

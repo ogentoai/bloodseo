@@ -215,8 +215,10 @@ class Door(http.server.BaseHTTPRequestHandler):
                 for x in data['tasks']: books.mine[x['id']] = time.time() + dice.choice((0, 1, 3, 6))
             elif not m: data['tasks'][0]['id'] = ref
             # Something in front of it gives up, or the line breaks, and it was paid all the same
-            lost = bool(micro) and (luck < .08 or luck > .95 and not calm or books.mode == 'lossy')
+            lost = bool(micro) and (luck < .08 or luck > .95 and not calm or books.mode in ('lossy', 'halfway'))
             if micro: books.paid.append({'path': 'dataforseo/' + path, 'micro': micro, 'print': hashlib.sha256(path.encode() + b'\n' + body).hexdigest(), 'id': data['tasks'][0]['id'], 'own': True, 'lost': lost})
+        # Or it breaks down halfway a list of tasks, and says that nothing was paid
+        if books.mode == 'halfway' and lost: return say(500, 50000, 'Internal Error.')
         if lost: return self.answer(504, b'<html>504 Gateway Time-out</html>') if luck < .08 else self.break_off()
         self.answer(200, data)
 

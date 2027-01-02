@@ -445,6 +445,8 @@ pub fn ask(q: Question) -> Answered needs { Vault, Source, std.sys.Clock } fails
     match r {
         .Err(e) => {
             let_go(q)
+            // What went wrong and was paid all the same isn't asked again by itself either.
+            if q.once && f.micro > 0 && e is .Down { .. } { fail NoAnswer.Refused { why: e.say() } }
             fail e
         }
         .Ok(j) => {
@@ -693,6 +695,11 @@ test "an answer is paid once, and there is a limit for a day" {
             let r: Result<Answered, NoAnswer> = try ask(Question { path: "dataforseo/x", body: "[]" })
             assert r is .Err(NoAnswer.Refused { why }) && why == "DataForSEO says: Invalid Field: 'limit'."
         }
+        // Something that is wrong for a moment is asked again by itself, unless it was paid.
+        for micro in [0u64, 500] { provide { Source.Says(r#"{"status_code":20000,"tasks":[{"status_code":50000,"status_message":"Internal Error."}]}"#, micro) } {
+            let r: Result<Answered, NoAnswer> = try ask(Question { path: "dataforseo/x", body: "[]", once: true })
+            assert (r is .Err(NoAnswer.Down { .. })) == (micro == 0) && (r is .Err(NoAnswer.Refused { .. })) == (micro > 0)
+        } }
     } }
 }
 
